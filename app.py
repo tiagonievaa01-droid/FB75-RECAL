@@ -734,7 +734,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "End Function",
         "",
         "Function SetCellDirect(tbl, techName, rowIdx, valText)",
-        "    Dim cellObj, c, colObj, cTitle, cName, cId, canEdit",
+        "    Dim cellObj, c, cName, cId, canEdit",
         "    On Error Resume Next",
         "    ' 1. Busca em todas as colunas visiveis pelo ID tecnico exato (prefixo txt ou ctxt)",
         "    For c = 0 To tbl.Columns.Count - 1",
@@ -921,7 +921,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        If chkIva.Selected Then chkIva.Selected = False",
         "    End If",
         "",
-        "    ' 2. Grade de Itens (SAPLFSKBTABLE): Atribuicao = Previsao Pagto | Pula Dt. efetiva | Texto = Operadora CSV",
+        "    ' 2. Grade de Itens (SAPLFSKBTABLE): Atribuicao = Bandeira + Previsao Pagto | Pula Dt. efetiva | Texto = Operadora CSV",
         "    Dim tbl, visRows, idx, linVis, arrParc, arrAtrib, arrTxtItem, hPosOrig",
         "    Dim okCta, okVal, okAtrib, okTxtItem",
         '    Set tbl = FindControlByName(usr, "SAPLFSKBTABLE")',
@@ -1444,6 +1444,11 @@ if arquivo_xlsm and arquivo_csv:
         operadora_exibicao = ", ".join(sorted(set(operadoras_itens_lista)))
         texto_cabecalho = f"CRÉDITO {band_norm}"[:50]
 
+        # Atribuicao da grade inferior do SAP FB75: BANDEIRA + DATA (dd/mm/aaaa) (max 18 chars do campo ZUONR)
+        atribuicoes_itens_lista = [
+            f"{band_norm} {d}"[:18] for d in datas_prev_br
+        ]
+
         lote_conciliado.append(
             {
                 "Linha_Excel": linha_excel,
@@ -1463,8 +1468,8 @@ if arquivo_xlsm and arquivo_csv:
                 "qtd_parcelas": qtd_parcelas,
                 "valores_parcelas": resumir_parcelas_brl(parcelas_csv_vals),
                 "parcelas_lista": parcelas_csv_vals,
-                "atribuicao_parcelas": " | ".join(datas_prev_br),
-                "atribuicoes_lista": datas_prev_br,
+                "atribuicao_parcelas": " | ".join(atribuicoes_itens_lista),
+                "atribuicoes_lista": atribuicoes_itens_lista,
                 "texto_parcelas_csv": operadora_exibicao,
                 "textos_itens_lista": operadoras_itens_lista,
                 "frm_pgto": "8",
