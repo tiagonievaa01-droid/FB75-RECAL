@@ -219,7 +219,7 @@ def normalizar_texto(valor) -> str:
 
 
 def normalizar_codigo_chave(valor) -> str:
-    """Normaliza códigos como Pedido, Autorização, Comprovante e REF. HOST2."""
+    """Normaliza códigos como Pedido e Número de Autorização."""
     txt = normalizar_texto(valor).upper()
     txt = re.sub(r"\s+", "", txt)
     return txt
@@ -231,8 +231,84 @@ def chave_sem_zeros(valor) -> str:
     return sem_zeros if sem_zeros else txt
 
 
+def interpretar_comprovante_10(valor) -> dict:
+    """
+    Lê REF. HOST2 (XLSM) ou N° DO COMPROVANTE DE VENDAS (CSV), mesmo em notação
+    científica (ex.: 4,35E+13), extraindo até os 10 primeiros caracteres da esquerda para a direita.
+    """
+    if pd.isna(valor):
+        return {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
+
+    if isinstance(valor, (int, float)):
+        if isinstance(valor, float) and valor.is_integer():
+            txt = f"{int(valor)}"
+        else:
+            txt = str(valor).strip()
+    else:
+        txt = str(valor).strip()
+
+    if not txt:
+        return {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
+
+    txt_sci = txt.replace(" ", "").replace(",", ".")
+    match_sci = re.match(r"^([+-]?\d+(?:\.\d+)?)[eE]([+-]?\d+)$", txt_sci)
+    if match_sci:
+        try:
+            mantissa_str = match_sci.group(1).lstrip("+")
+            exp_val = int(match_sci.group(2))
+            dec_val = Decimal(txt_sci)
+            inteiro_str = format(dec_val.quantize(Decimal("1")), "f")
+            digitos_reais = re.sub(r"\D", "", inteiro_str)
+            sig_digits = re.sub(r"\D", "", mantissa_str)
+            total_len = len(digitos_reais)
+            prefixo_10 = digitos_reais[:10]
+            is_sci_trunc = (exp_val >= 0) and (len(sig_digits) < min(10, total_len))
+            return {
+                "raw": txt,
+                "prefixo_10": prefixo_10,
+                "sig_digits": sig_digits[:10],
+                "total_len": total_len,
+                "is_sci_trunc": is_sci_trunc,
+            }
+        except Exception:
+            pass
+
+    if re.match(r"^\d+\.0+$", txt):
+        txt = txt.split(".")[0]
+
+    limpo = re.sub(r"\s+", "", txt).upper()
+    return {
+        "raw": txt,
+        "prefixo_10": limpo[:10],
+        "sig_digits": limpo[:10],
+        "total_len": len(limpo),
+        "is_sci_trunc": False,
+    }
+
+
+def comprovantes_batem(info_xlsm: dict, info_csv: dict) -> bool:
+    """Compara os 10 primeiros caracteres da esquerda para a direita entre REF. HOST2 e Comprovante CSV."""
+    p_xlsm = info_xlsm["prefixo_10"]
+    p_csv = info_csv["prefixo_10"]
+    if not p_xlsm or not p_csv:
+        return False
+
+    if p_xlsm == p_csv:
+        return True
+
+    if info_csv["is_sci_trunc"] and info_csv["sig_digits"]:
+        if info_xlsm["total_len"] == info_csv["total_len"] and p_xlsm.startswith(info_csv["sig_digits"]):
+            return True
+
+    if info_xlsm["is_sci_trunc"] and info_xlsm["sig_digits"]:
+        if info_xlsm["total_len"] == info_csv["total_len"] and p_csv.startswith(info_xlsm["sig_digits"]):
+            return True
+
+    return False
+
+
 def normalizar_adquirente(valor) -> str:
-    """Normaliza nomes de adquirentes/operadoras (ex.: Pagar.me -> PAGARME, Getnet -> GETNET)."""
+    """Normaliza operadora/adquirente em maiúsculo sem pontos ou traços (ex.: GETNET, PAGARME, STONE)."""
     txt = remover_acentos(normalizar_texto(valor)).upper()
     txt = re.sub(r"[^A-Z0-9]", "", txt)
     if "GETNET" in txt:
@@ -245,7 +321,7 @@ def normalizar_adquirente(valor) -> str:
         return "REDE"
     if "CIELO" in txt:
         return "CIELO"
-    return txt
+    return txt[:50]
 
 
 def normalizar_bandeira(valor) -> str:
@@ -325,18 +401,6 @@ def converter_data_segura(valor):
     if re.match(r"^\d{4}-\d{2}-\d{2}", txt):
         return pd.to_datetime(txt, errors="coerce")
     return pd.to_datetime(txt, dayfirst=True, errors="coerce")
-
-
-def calcular_parcelas(valor_total: float, qtd_parcelas: int) -> list[float]:
-    """Divide o valor total pelas parcelas e ajusta eventual diferença de centavos na última parcela."""
-    qtd = max(1, int(qtd_parcelas))
-    total_dec = Decimal(str(valor_total)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    base_dec = (total_dec / Decimal(qtd)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-    lista = [base_dec for _ in range(qtd)]
-    diferenca = total_dec - sum(lista)
-    lista[-1] = (lista[-1] + diferenca).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    return [float(x) for x in lista]
 
 
 def resumir_parcelas_brl(parcelas_lista: list[float]) -> str:
@@ -720,7 +784,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "    On Error GoTo 0",
         "End Sub",
         "",
-        "Sub ProcessarFB75(linhaEx, empresa, cliente, dd, mm, aaaa, refPed, valTotStr, txtCab, ctaRazao, parcelasLista, atribuicoesLista)",
+        "Sub ProcessarFB75(linhaEx, empresa, cliente, dd, mm, aaaa, refPed, valTotStr, txtCab, ctaRazao, parcelasLista, atribuicoesLista, textosItensLista)",
         "    On Error Resume Next",
         "    Err.Clear",
         '    session.findById("wnd[0]/tbar[0]/okcd").text = "/nFB75"',
@@ -752,7 +816,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         '    If InStr(dataTela, "/") > 0 Then sep = "/" Else sep = "."',
         "    dataSap = dd & sep & mm & sep & aaaa",
         "",
-        "    ' 1. Aba Dados Basicos",
+        "    ' 1. Aba Dados Basicos (Cabecalho)",
         '    okCli = SetFieldText(usr, "INVFO-ACCNT", cliente)',
         '    Call SetFieldText(usr, "INVFO-BLDAT", dataSap)',
         '    okRef = SetFieldText(usr, "INVFO-XBLNR", refPed)',
@@ -774,9 +838,9 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        If chkIva.Selected Then chkIva.Selected = False",
         "    End If",
         "",
-        "    ' 2. Grade de Itens (SAPLFSKBTABLE) com Previsao de Pagamento por Parcela",
-        "    Dim tbl, colCta, colDc, colVal, colAtrib, visRows, idx, linVis, arrParc, arrAtrib",
-        "    Dim okCta, okVal, okAtrib",
+        "    ' 2. Grade de Itens (SAPLFSKBTABLE): Atribuicao = Previsao Pagto | Texto = Operadora CSV",
+        "    Dim tbl, colCta, colDc, colVal, colAtrib, colTextoItem, visRows, idx, linVis, arrParc, arrAtrib, arrTxtItem",
+        "    Dim okCta, okVal, okAtrib, okTxtItem",
         '    Set tbl = FindControlByName(usr, "SAPLFSKBTABLE")',
         "    If tbl Is Nothing Then",
         '        logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";0;;ERRO_GRADE;Tabela SAPLFSKBTABLE nao localizada"',
@@ -788,11 +852,13 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         '    colCta = GetColIndex(tbl, "HKONT", "Raz", 1)',
         '    colDc = GetColIndex(tbl, "SHKZG", "D/C", 3)',
         '    colVal = GetColIndex(tbl, "WRBTR", "moeda doc", 4)',
-        '    colAtrib = GetColIndex(tbl, "ZUONR", "Atrib", 9)',
+        '    colAtrib = GetColIndex(tbl, "ZUONR", "Atrib", 5)',
+        '    colTextoItem = GetColIndex(tbl, "SGTXT", "", 7)',
         "    visRows = tbl.VisibleRowCount",
         "    If visRows <= 0 Then visRows = 4",
         '    arrParc = Split(parcelasLista, "|")',
         '    arrAtrib = Split(atribuicoesLista, "|")',
+        '    arrTxtItem = Split(textosItensLista, "|")',
         "",
         "    For idx = 0 To UBound(arrParc)",
         "        If idx > 0 And (idx Mod visRows = 0) Then",
@@ -808,9 +874,10 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        Call SetComboDebito(tbl, colDc, linVis)",
         '        okVal = SetCellDirect(tbl, "txt", "ACGL_ITEM-WRBTR", colVal, linVis, arrParc(idx))',
         '        okAtrib = SetCellDirect(tbl, "txt", "ACGL_ITEM-ZUONR", colAtrib, linVis, arrAtrib(idx))',
+        '        okTxtItem = SetCellDirect(tbl, "txt", "ACGL_ITEM-SGTXT", colTextoItem, linVis, arrTxtItem(idx))',
         "",
-        "        If (Not okCta) Or (Not okVal) Or (Not okAtrib) Then",
-        '            logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";;ERRO_CELULA;Parcela=" & (idx + 1) & " | CtaOk=" & okCta & " | ValOk=" & okVal & " | AtribOk=" & okAtrib',
+        "        If (Not okCta) Or (Not okVal) Or (Not okAtrib) Or (Not okTxtItem) Then",
+        '            logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";;ERRO_CELULA;Parcela=" & (idx + 1) & " | CtaOk=" & okCta & " | ValOk=" & okVal & " | AtribOk=" & okAtrib & " | TextoItemOk=" & okTxtItem',
         "            totalErro = totalErro + 1",
         "            On Error GoTo 0",
         "            Exit Sub",
@@ -912,7 +979,8 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
     for item in itens_prontos:
         dt = item["data_venda_dt"]
         parcelas_str = "|".join(formatar_valor_brl(v) for v in item["parcelas_lista"])
-        atribuicoes_str = "|".join(item["atribuicoes_lista"])
+        atribuicoes_str = "|".join(esc_vbs(a) for a in item["atribuicoes_lista"])
+        textos_itens_str = "|".join(esc_vbs(t) for t in item["textos_itens_lista"])
         chamada = (
             f'ProcessarFB75 "{item["Linha_Excel"]}", '
             f'"{esc_vbs(item["empresa"])}", '
@@ -923,7 +991,8 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
             f'"{esc_vbs(item["texto"][:50])}", '
             f'"{esc_vbs(item["conta_razao"])}", '
             f'"{parcelas_str}", '
-            f'"{atribuicoes_str}"'
+            f'"{atribuicoes_str}", '
+            f'"{textos_itens_str}"'
         )
         linhas.append(chamada)
 
@@ -1054,7 +1123,13 @@ if arquivo_xlsm and arquivo_csv:
             cols_csv,
             index=localizar_coluna_padrao(
                 cols_csv,
-                ["NO DO COMPROVANTE DE VENDAS", "N DO COMPROVANTE DE VENDAS", "NUMERO DO COMPROVANTE DE VENDAS", "COMPROVANTE DE VENDAS", "COMPROVANTE"],
+                [
+                    "NO DO COMPROVANTE DE VENDAS",
+                    "N DO COMPROVANTE DE VENDAS",
+                    "NUMERO DO COMPROVANTE DE VENDAS",
+                    "COMPROVANTE DE VENDAS",
+                    "COMPROVANTE",
+                ],
             ),
         )
 
@@ -1084,9 +1159,8 @@ if arquivo_xlsm and arquivo_csv:
     df_csv_proc = df_csv_raw.copy()
     df_csv_proc["_AUTH_EXATA"] = df_csv_proc[col_csv_autorizacao].apply(normalizar_codigo_chave)
     df_csv_proc["_AUTH_SEM_ZERO"] = df_csv_proc[col_csv_autorizacao].apply(chave_sem_zeros)
-    df_csv_proc["_COMP_EXATO"] = df_csv_proc[col_csv_comprovante].apply(normalizar_codigo_chave)
-    df_csv_proc["_COMP_SEM_ZERO"] = df_csv_proc[col_csv_comprovante].apply(chave_sem_zeros)
-    df_csv_proc["_COMP_RAW"] = df_csv_proc[col_csv_comprovante].apply(normalizar_texto)
+    df_csv_proc["_COMP_INFO"] = df_csv_proc[col_csv_comprovante].apply(interpretar_comprovante_10)
+    df_csv_proc["_COMP_10"] = df_csv_proc["_COMP_INFO"].apply(lambda d: d["prefixo_10"])
     df_csv_proc["_DT_VENDA"] = df_csv_proc[col_csv_data_venda].apply(converter_data_segura)
     df_csv_proc["_DT_PREV"] = df_csv_proc[col_csv_prev_pagto].apply(converter_data_segura)
     df_csv_proc["_VALOR_NUM"] = df_csv_proc[col_csv_valor_bruto].apply(limpar_valor_brl)
@@ -1117,9 +1191,12 @@ if arquivo_xlsm and arquivo_csv:
         auth_exata = normalizar_codigo_chave(row["PEDIDOS"])
         auth_sem_zero = chave_sem_zeros(row["PEDIDOS"])
 
-        ref_host2_raw = normalizar_texto(row[col_xlsm_ref_host2]) if col_xlsm_ref_host2 else ""
-        ref_host2_exata = normalizar_codigo_chave(ref_host2_raw)
-        ref_host2_sem_zero = chave_sem_zeros(ref_host2_raw)
+        info_host2 = (
+            interpretar_comprovante_10(row[col_xlsm_ref_host2])
+            if col_xlsm_ref_host2
+            else {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
+        )
+        ref_host2_10 = info_host2["prefixo_10"]
 
         dt_venda_xlsm = converter_data_segura(row["TRANSACAO"])
         data_venda_xlsm_br = dt_venda_xlsm.strftime("%d/%m/%Y") if pd.notna(dt_venda_xlsm) else ""
@@ -1151,8 +1228,8 @@ if arquivo_xlsm and arquivo_csv:
                     "Linha_Excel": linha_excel,
                     "Cliente_SAP": cliente,
                     "Pedido_Autorizacao": pedido_raw,
-                    "Ref_Host2_XLSM": ref_host2_raw,
-                    "Comprovante_CSV": "Não encontrado",
+                    "Ref_Host2_XLSM_10": ref_host2_10,
+                    "Comprovante_CSV_10": "Não encontrado",
                     "Adquirente_XLSM": adq_xlsm_raw,
                     "Operadora_CSV": "Não encontrado",
                     "Bandeira_XLSM": band_xlsm_raw,
@@ -1170,22 +1247,20 @@ if arquivo_xlsm and arquivo_csv:
             )
             continue
 
-        # 2. Conferencia Nº DO COMPROVANTE DE VENDAS (CSV) == REF. HOST2 (XLSM)
+        # 2. Conferencia Nº DO COMPROVANTE DE VENDAS (CSV) == REF. HOST2 (XLSM) (10 primeiros caracteres)
         grupo_csv = grupo_auth.copy()
-        if col_xlsm_ref_host2 and ref_host2_exata:
-            sub_comp = grupo_auth[
-                (grupo_auth["_COMP_EXATO"] == ref_host2_exata)
-                | (grupo_auth["_COMP_SEM_ZERO"] == ref_host2_sem_zero)
-            ].copy()
+        if col_xlsm_ref_host2 and ref_host2_10:
+            mask_comp = grupo_auth["_COMP_INFO"].apply(lambda d: comprovantes_batem(info_host2, d))
+            sub_comp = grupo_auth[mask_comp].copy()
             if not sub_comp.empty:
                 grupo_csv = sub_comp
             else:
-                comp_csv_encontrados = ", ".join(sorted({c for c in grupo_auth["_COMP_RAW"] if c}))
+                comp_csv_encontrados = ", ".join(sorted({c for c in grupo_auth["_COMP_10"] if c}))
                 motivos.append(
-                    f"Comprovante divergente (REF. HOST2 XLSM: '{ref_host2_raw}' vs CSV: '{comp_csv_encontrados or 'Vazio'}')"
+                    f"Comprovante divergente nos 10 primeiros caracteres (REF. HOST2 XLSM: '{ref_host2_10}' vs CSV: '{comp_csv_encontrados or 'Vazio'}')"
                 )
 
-        comp_csv_str = ", ".join(sorted({c for c in grupo_csv["_COMP_RAW"] if c}))
+        comp_csv_10_str = ", ".join(sorted({c for c in grupo_csv["_COMP_10"] if c}))
 
         # 3. Conferencia DATA DA VENDA (CSV) == TRANSACAO (XLSM)
         datas_csv_validas = grupo_csv["_DT_VENDA"].dropna()
@@ -1247,8 +1322,8 @@ if arquivo_xlsm and arquivo_csv:
                     "Linha_Excel": linha_excel,
                     "Cliente_SAP": cliente,
                     "Pedido_Autorizacao": pedido_raw,
-                    "Ref_Host2_XLSM": ref_host2_raw,
-                    "Comprovante_CSV": comp_csv_str,
+                    "Ref_Host2_XLSM_10": ref_host2_10,
+                    "Comprovante_CSV_10": comp_csv_10_str,
                     "Adquirente_XLSM": adq_xlsm_raw,
                     "Operadora_CSV": operadoras_csv_raw,
                     "Bandeira_XLSM": band_xlsm_raw,
@@ -1272,6 +1347,11 @@ if arquivo_xlsm and arquivo_csv:
             ajuste_centavos = round(valor_xlsm - sum(parcelas_csv_vals), 2)
             parcelas_csv_vals[-1] = round(parcelas_csv_vals[-1] + ajuste_centavos, 2)
 
+        # Operadora CSV em maiusculas, sem pontos ou tracos (ex.: GETNET, PAGARME, STONE) para coluna Texto das parcelas
+        operadoras_itens_lista = [
+            op if op else adq_xlsm_norm for op in grupo_csv["_OPERADORA_NORM"].tolist()
+        ]
+        operadora_exibicao = ", ".join(sorted(set(operadoras_itens_lista)))
         texto_cabecalho = f"CRÉDITO {band_norm}"[:50]
 
         lote_conciliado.append(
@@ -1279,13 +1359,14 @@ if arquivo_xlsm and arquivo_csv:
                 "Linha_Excel": linha_excel,
                 "empresa": empresa,
                 "cliente_sap": cliente,
-                "adquirente": adq_xlsm_raw or operadoras_csv_raw,
-                "comprovante_host2": ref_host2_raw or comp_csv_str,
+                "adquirente": operadora_exibicao,
+                "comprovante_10_chars": ref_host2_10 or comp_csv_10_str,
                 "data_venda_dt": dt_venda_xlsm,
                 "data_doc_e_lcto": data_venda_xlsm_br,
                 "referencia": pedido_raw,
                 "valor_total": formatar_valor_brl(valor_xlsm),
                 "valor_total_num": valor_xlsm,
+                "texto_cabecalho": texto_cabecalho,
                 "texto": texto_cabecalho,
                 "conta_razao": conta_razao,
                 "dc": "Débito",
@@ -1294,6 +1375,8 @@ if arquivo_xlsm and arquivo_csv:
                 "parcelas_lista": parcelas_csv_vals,
                 "atribuicao_parcelas": " | ".join(datas_prev_br),
                 "atribuicoes_lista": datas_prev_br,
+                "texto_parcelas_csv": operadora_exibicao,
+                "textos_itens_lista": operadoras_itens_lista,
                 "frm_pgto": "8",
                 "atrib_detalhe": "CONCILIAÇÃO CAR",
                 "Status_Conciliacao": "OK - Batido",
@@ -1345,11 +1428,15 @@ if arquivo_xlsm and arquivo_csv:
             if df_ok.empty:
                 st.warning("Nenhum lançamento bateu 100% entre o Excel e o CSV. Verifique a aba de Divergências ao lado.")
             else:
-                cols_exibir_ok = [
-                    c
-                    for c in df_ok.columns
-                    if c not in ("data_venda_dt", "parcelas_lista", "atribuicoes_lista", "valor_total_num")
-                ]
+                cols_ocultar = {
+                    "data_venda_dt",
+                    "parcelas_lista",
+                    "atribuicoes_lista",
+                    "textos_itens_lista",
+                    "valor_total_num",
+                    "texto",
+                }
+                cols_exibir_ok = [c for c in df_ok.columns if c not in cols_ocultar]
                 st.dataframe(df_ok[cols_exibir_ok], use_container_width=True)
 
                 itens_validos = [r.to_dict() for _, r in df_ok.iterrows()]
