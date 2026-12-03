@@ -97,18 +97,44 @@ def injetar_css_base():
     st.markdown(css, unsafe_allow_html=True)
 
 
-def obter_credenciais_configuradas() -> tuple[str, str]:
-    """Lê credenciais de st.secrets se configuradas; bloqueia acesso se não houver segredo."""
+def _comparar_seguro(val_a: str, val_b: str) -> bool:
+    """Compara strings em tempo constante com suporte completo a UTF-8."""
+    if not val_a or not val_b:
+        return False
+    return hmac.compare_digest(val_a.encode("utf-8"), val_b.encode("utf-8"))
+
+
+def obter_senha_cofre() -> str:
+    """
+    Lê a senha exclusivamente de st.secrets (ou variável de ambiente),
+    sem nenhuma credencial armazenada no código-fonte.
+    Aceita [auth] -> password/senha ou chave na raiz de st.secrets.
+    """
+    chaves_pass = ("password", "senha", "pass", "pwd")
     try:
-        user_cfg = st.secrets["auth"]["username"]
-        pass_cfg = st.secrets["auth"]["password"]
-        return str(user_cfg).strip().lower(), str(pass_cfg)
+        secrets_dict = dict(st.secrets)
     except Exception:
-        return "", ""
+        secrets_dict = {}
+
+    secao_auth = None
+    for k, v in secrets_dict.items():
+        if str(k).strip().lower() == "auth" and hasattr(v, "items"):
+            secao_auth = dict(v)
+            break
+
+    fontes = [secao_auth, secrets_dict] if secao_auth is not None else [secrets_dict]
+    for fonte in fontes:
+        fonte_lower = {str(k).strip().lower(): v for k, v in fonte.items()}
+        for chave in chaves_pass:
+            val = fonte_lower.get(chave)
+            if isinstance(val, (str, int, float)) and str(val):
+                return str(val)
+
+    return os.getenv("APP_PASSWORD", "")
 
 
 def verificar_autenticacao():
-    """Bloqueia o acesso a qualquer dado ou funcionalidade até a validação de login e senha."""
+    """Permite qualquer usuário identificado e valida a senha configurada em st.secrets."""
     if st.session_state.get("autenticado", False):
         return
 
@@ -130,7 +156,7 @@ def verificar_autenticacao():
                 '<div style="text-align:center;">',
                 '<span class="sin-badge">Acesso Restrito • Contas a Receber</span>',
                 '<h2 style="color:#005288; margin:4px 0 4px 0; font-size:22px; font-weight:800;">Automação SAP ECC (FB75)</h2>',
-                '<p style="color:#526377; font-size:13px; margin-bottom:0;">Informe suas credenciais para liberar o painel e o processamento de arquivos</p>',
+                '<p style="color:#526377; font-size:13px; margin-bottom:0;">Informe seu usuário e a senha de acesso para liberar o painel</p>',
                 "</div>",
                 "</div>",
             ]
@@ -138,22 +164,30 @@ def verificar_autenticacao():
         st.markdown(card_login, unsafe_allow_html=True)
 
         with st.form("form_login_sin", clear_on_submit=False):
-            usuario_inp = st.text_input("Usuário", placeholder="Digite seu login (ex.: tnieva)")
+            usuario_inp = st.text_input("Usuário", placeholder="Digite seu usuário (ex.: tnieva)")
             senha_inp = st.text_input("Senha", type="password", placeholder="Digite a senha de acesso")
             entrar = st.form_submit_button("🔐 Acessar Painel SAP FB75")
 
         if entrar:
-            user_ok, pass_ok = obter_credenciais_configuradas()
-            user_valido = bool(user_ok) and hmac.compare_digest(usuario_inp.strip().lower(), user_ok)
-            senha_valida = bool(pass_ok) and hmac.compare_digest(senha_inp, pass_ok)
+            u_dig = usuario_inp.strip().lower()
+            senha_cofre = obter_senha_cofre()
 
-            if user_valido and senha_valida:
+            if not u_dig:
+                st.warning("Informe seu usuário para identificar a sessão.")
+            elif not senha_cofre:
+                st.error(
+                    "Nenhuma senha configurada em `st.secrets`. No Streamlit Cloud, acesse "
+                    "Settings → Secrets e cadastre `[auth]` com `password = \"...\"`."
+                )
+            elif _comparar_seguro(senha_inp, senha_cofre) or _comparar_seguro(
+                senha_inp.strip(), senha_cofre.strip()
+            ):
                 st.session_state["autenticado"] = True
-                st.session_state["usuario_logado"] = usuario_inp.strip().lower()
+                st.session_state["usuario_logado"] = u_dig
                 st.session_state["hora_login"] = datetime.now().strftime("%d/%m/%Y %H:%M")
                 st.rerun()
             else:
-                st.error("Usuário ou senha inválidos. Verifique suas credenciais e tente novamente.")
+                st.error("Senha inválida. Verifique a senha e tente novamente.")
 
         st.markdown(
             '<div style="text-align:center; color:#6B7B8F; font-size:12px; margin-top:10px;">'
