@@ -1,5 +1,4 @@
 import base64
-import hmac
 import io
 import os
 import re
@@ -9,6 +8,8 @@ from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
+
+from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 
 st.set_page_config(
     page_title="S.I.N. Implant System | Automação SAP FB75",
@@ -97,76 +98,9 @@ def injetar_css_base():
     st.markdown(css, unsafe_allow_html=True)
 
 
-def obter_credenciais_configuradas() -> tuple[str, str]:
-    """Lê credenciais de st.secrets se configuradas; bloqueia acesso se não houver segredo."""
-    try:
-        user_cfg = st.secrets["auth"]["username"]
-        pass_cfg = st.secrets["auth"]["password"]
-        return str(user_cfg).strip().lower(), str(pass_cfg)
-    except Exception:
-        return "", ""
-
-
-def verificar_autenticacao():
-    """Bloqueia o acesso a qualquer dado ou funcionalidade até a validação de login e senha."""
-    if st.session_state.get("autenticado", False):
-        return
-
-    st.markdown(
-        "<style>section[data-testid='stSidebar'] { display: none; }</style>",
-        unsafe_allow_html=True,
-    )
-
-    logo_login = obter_logo_html(altura_px=52)
-    _, col_centro, _ = st.columns([1, 1.35, 1])
-
-    with col_centro:
-        st.markdown("<div style='height: 36px;'></div>", unsafe_allow_html=True)
-        card_login = "\n".join(
-            [
-                '<div class="sin-login-box">',
-                '<div class="sin-tricolor-bar"></div>',
-                f'<div style="display:flex; justify-content:center; margin-bottom:14px;">{logo_login}</div>',
-                '<div style="text-align:center;">',
-                '<span class="sin-badge">Acesso Restrito • Contas a Receber</span>',
-                '<h2 style="color:#005288; margin:4px 0 4px 0; font-size:22px; font-weight:800;">Automação SAP ECC (FB75)</h2>',
-                '<p style="color:#526377; font-size:13px; margin-bottom:0;">Informe suas credenciais para liberar o painel e o processamento de arquivos</p>',
-                "</div>",
-                "</div>",
-            ]
-        )
-        st.markdown(card_login, unsafe_allow_html=True)
-
-        with st.form("form_login_sin", clear_on_submit=False):
-            usuario_inp = st.text_input("Usuário", placeholder="Digite seu login (ex.: tnieva)")
-            senha_inp = st.text_input("Senha", type="password", placeholder="Digite a senha de acesso")
-            entrar = st.form_submit_button("🔐 Acessar Painel SAP FB75")
-
-        if entrar:
-            user_ok, pass_ok = obter_credenciais_configuradas()
-            user_valido = bool(user_ok) and hmac.compare_digest(usuario_inp.strip().lower(), user_ok)
-            senha_valida = bool(pass_ok) and hmac.compare_digest(senha_inp, pass_ok)
-
-            if user_valido and senha_valida:
-                st.session_state["autenticado"] = True
-                st.session_state["usuario_logado"] = usuario_inp.strip().lower()
-                st.session_state["hora_login"] = datetime.now().strftime("%d/%m/%Y %H:%M")
-                st.rerun()
-            else:
-                st.error("Usuário ou senha inválidos. Verifique suas credenciais e tente novamente.")
-
-        st.markdown(
-            '<div style="text-align:center; color:#6B7B8F; font-size:12px; margin-top:10px;">'
-            "🔒 Sessão protegida • Nenhum arquivo fica armazenado no servidor"
-            "</div>",
-            unsafe_allow_html=True,
-        )
-
-    st.stop()
-
-
 injetar_css_base()
-verificar_autenticacao()
+if not verificar_autenticacao():
+    st.stop()
 
 
 def renderizar_cabecalho_executivo():
@@ -764,7 +698,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        Err.Clear",
         "        Set cellObj = tbl.GetCell(rowIdx, c)",
         "        If Err.Number = 0 And Not cellObj Is Nothing Then",
-        "            canEdit = False : cName = \"\" : cId = \"\"",
+        '            canEdit = False : cName = "" : cId = ""',
         "            canEdit = cellObj.Changeable",
         "            cName = cellObj.Name",
         "            cId = cellObj.Id",
@@ -785,7 +719,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "Function SetTextoItemCell(tbl, rowIdx, valText)",
         "    Dim c, cellObj, colObj, cTitle, cName, cId, canEdit, colDtEfetiva, nextCell, nName, nCanEdit",
         "    ' NUNCA preenche Dt. efetiva (VALUT) nem Domicilio fiscal (TXJCD) - apenas Texto (SGTXT) ao lado de Dt. efetiva",
-        "    If SetCellDirect(tbl, \"ACGL_ITEM-SGTXT\", rowIdx, valText) Then",
+        '    If SetCellDirect(tbl, "ACGL_ITEM-SGTXT", rowIdx, valText) Then',
         "        SetTextoItemCell = True",
         "        Exit Function",
         "    End If",
@@ -795,14 +729,14 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        Err.Clear",
         "        Set cellObj = tbl.GetCell(rowIdx, c)",
         "        If Err.Number = 0 And Not cellObj Is Nothing Then",
-        "            canEdit = False : cName = \"\" : cId = \"\" : cTitle = \"\"",
+        '            canEdit = False : cName = "" : cId = "" : cTitle = ""',
         "            canEdit = cellObj.Changeable",
         "            cName = cellObj.Name",
         "            cId = cellObj.Id",
         "            Set colObj = tbl.Columns.ElementAt(c)",
         "            If Not colObj Is Nothing Then cTitle = Trim(colObj.Title)",
-        "            If canEdit And InStr(1, cName, \"TXJCD\", vbTextCompare) = 0 And InStr(1, cName, \"VALUT\", vbTextCompare) = 0 Then",
-        "                If InStr(1, cName, \"SGTXT\", vbTextCompare) > 0 Or InStr(1, cId, \"SGTXT\", vbTextCompare) > 0 Or LCase(cTitle) = \"texto\" Then",
+        '            If canEdit And InStr(1, cName, "TXJCD", vbTextCompare) = 0 And InStr(1, cName, "VALUT", vbTextCompare) = 0 Then',
+        '                If InStr(1, cName, "SGTXT", vbTextCompare) > 0 Or InStr(1, cId, "SGTXT", vbTextCompare) > 0 Or LCase(cTitle) = "texto" Then',
         "                    cellObj.text = valText",
         "                    If Err.Number = 0 Then",
         "                        SetTextoItemCell = True",
@@ -819,10 +753,10 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        Err.Clear",
         "        Set cellObj = tbl.GetCell(rowIdx, c)",
         "        If Err.Number = 0 And Not cellObj Is Nothing Then",
-        "            cName = cellObj.Name : cTitle = \"\"",
+        '            cName = cellObj.Name : cTitle = ""',
         "            Set colObj = tbl.Columns.ElementAt(c)",
         "            If Not colObj Is Nothing Then cTitle = Trim(colObj.Title)",
-        "            If InStr(1, cName, \"VALUT\", vbTextCompare) > 0 Or InStr(1, LCase(cTitle), \"efetiva\") > 0 Then",
+        '            If InStr(1, cName, "VALUT", vbTextCompare) > 0 Or InStr(1, LCase(cTitle), "efetiva") > 0 Then',
         "                colDtEfetiva = c",
         "                Exit For",
         "            End If",
@@ -832,10 +766,10 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        Err.Clear",
         "        Set nextCell = tbl.GetCell(rowIdx, colDtEfetiva + 1)",
         "        If Err.Number = 0 And Not nextCell Is Nothing Then",
-        "            nCanEdit = False : nName = \"\"",
+        '            nCanEdit = False : nName = ""',
         "            nCanEdit = nextCell.Changeable",
         "            nName = nextCell.Name",
-        "            If nCanEdit And InStr(1, nName, \"TXJCD\", vbTextCompare) = 0 And InStr(1, nName, \"VALUT\", vbTextCompare) = 0 Then",
+        '            If nCanEdit And InStr(1, nName, "TXJCD", vbTextCompare) = 0 And InStr(1, nName, "VALUT", vbTextCompare) = 0 Then',
         "                nextCell.text = valText",
         "                If Err.Number = 0 Then",
         "                    SetTextoItemCell = True",
@@ -1105,11 +1039,7 @@ with st.sidebar:
         "</div>",
         unsafe_allow_html=True,
     )
-    usuario_atual = st.session_state.get("usuario_logado", "tnieva").upper()
-    st.markdown(f"👤 **Sessão ativa:** `{usuario_atual}`")
-    if st.button("🔒 Sair / Limpar Sessão", use_container_width=True):
-        st.session_state.clear()
-        st.rerun()
+    renderizar_controle_usuario_sidebar()
 
     st.markdown("---")
     st.markdown("### ⚙️ Parâmetros SAP ECC")
