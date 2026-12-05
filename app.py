@@ -17,6 +17,14 @@ st.set_page_config(
     layout="wide",
 )
 
+from tema_sin import (
+    aplicar_tema_sin,
+    renderizar_cabecalho_sin,
+    renderizar_logo_sidebar,
+    renderizar_rodape_sin,
+)
+
+aplicar_tema_sin()
 
 def encontrar_arquivo_logo() -> str | None:
     """Procura o PNG oficial da S.I.N. em qualquer pasta do repositorio."""

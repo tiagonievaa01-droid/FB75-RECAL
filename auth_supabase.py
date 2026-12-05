@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 import requests
 import streamlit as st
+from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin
 
 LOGO_SIN = "s.i.n.-logo-rgb-colorido.png"
 
@@ -91,31 +92,14 @@ def salvar_senha_supabase(usuario: str, salt: str, senha_hash: str) -> None:
 
 
 def _renderizar_topo_login(subtitulo: str) -> None:
-    c_logo, c_tit = st.columns([1.2, 5.8])
-    with c_logo:
-        if os.path.exists(LOGO_SIN):
-            st.image(LOGO_SIN, use_container_width=True)
-    with c_tit:
-        st.markdown(
-            f"""
-            <div style="background: linear-gradient(90deg, #1667AE 0%, #1A75C4 85%, #F9942E 100%);
-                        padding: 16px 24px; border-radius: 10px; color: #FFFFFF; margin-bottom: 18px;">
-                <h2 style="color:#FFFFFF; margin:0; font-size:1.4rem;">Portal de Conciliação e Baixa SAP ECC — FB75</h2>
-                <p style="color:#EEF5FC; margin:4px 0 0 0; font-size:0.88rem;">{subtitulo}</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    aplicar_tema_sin()
+    renderizar_cabecalho_sin(
+        titulo="Portal de Conciliação e Baixa SAP ECC — FB75",
+        subtitulo=subtitulo,
+    )
 
 
 def verificar_autenticacao() -> bool:
-    """
-    Fluxo hibrido TOML + Supabase:
-    1. Lista branca de usuarios autorizados fica em st.secrets["auth"] (TOML).
-    2. Se o usuario estiver com "" no TOML e ainda nao existir no Supabase,
-       exibe a tela de Primeiro Acesso para criar e gravar a senha no Supabase.
-    3. Nos proximos acessos (mesmo apos reiniciar o Streamlit), valida o hash salvo no Supabase.
-    """
     chaves_ok = ("autenticado", "authenticated", "logged_in", "logado", "auth_ok")
     if any(bool(st.session_state.get(k)) for k in chaves_ok):
         return True
@@ -136,7 +120,6 @@ def verificar_autenticacao() -> bool:
     with c_form:
         usuario_pendente = st.session_state.get("primeiro_acesso_usuario")
 
-        # TELA 2: CADASTRO DE SENHA NO PRIMEIRO ACESSO (SALVA NO SUPABASE)
         if usuario_pendente:
             with st.form("form_criar_senha_supabase"):
                 st.subheader("Primeiro Acesso • Criar Senha")
@@ -171,7 +154,6 @@ def verificar_autenticacao() -> bool:
                             st.error(f"Erro ao gravar senha no Supabase: {exc}")
             return False
 
-        # TELA 1: LOGIN PADRÃO
         with st.form("form_login_supabase"):
             st.subheader("Autenticação Corporativa")
             usuario = st.text_input("Usuário")
@@ -188,7 +170,6 @@ def verificar_autenticacao() -> bool:
 
                 senha_toml = auth_map[u_lower]
 
-                # Caso 1: Senha fixa definida diretamente no TOML
                 if senha_toml:
                     if hmac.compare_digest(s_clean, senha_toml) or hmac.compare_digest(senha, senha_toml):
                         st.session_state["autenticado"] = True
@@ -199,7 +180,6 @@ def verificar_autenticacao() -> bool:
                         st.error("Usuário ou senha inválidos.")
                     return False
 
-                # Caso 2: Usuario com "" no TOML -> consulta Supabase
                 try:
                     reg = buscar_usuario_supabase(u_lower)
                 except Exception as exc:
@@ -225,7 +205,6 @@ def verificar_autenticacao() -> bool:
 
 
 def renderizar_controle_usuario_sidebar() -> None:
-    """Exibe usuario logado, opcao de redefinir senha no Supabase e botao de sair."""
     u = st.session_state.get("usuario_logado")
     if not u:
         return

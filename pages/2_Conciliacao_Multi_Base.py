@@ -23,6 +23,14 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+from tema_sin import (
+    aplicar_tema_sin,
+    renderizar_cabecalho_sin,
+    renderizar_logo_sidebar,
+    renderizar_rodape_sin,
+)
+
+aplicar_tema_sin()
 
 LOGO_SIN = "s.i.n.-logo-rgb-colorido.png"
 
