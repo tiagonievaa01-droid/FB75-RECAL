@@ -802,8 +802,8 @@ def main():
 
     renderizar_cabecalho_sin(
     titulo="Portal de Conciliação e Baixa SAP ECC — FB75",
-    subtitulo="Conciliação Automática Multi-Base (GetNet, Stone, Pagar.me) × Equals × Gateways × Base ID SAP",)
-    
+    subtitulo="Conciliação Automática Multi-Base (GetNet, Stone, Pagar.me) × Equals × Gateways × Base ID SAP",
+    )
 
     with st.sidebar:
         if st.session_state.get("usuario_logado"):
