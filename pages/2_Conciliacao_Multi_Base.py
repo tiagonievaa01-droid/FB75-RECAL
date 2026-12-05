@@ -23,6 +23,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
 from tema_sin import (
     aplicar_tema_sin,
     renderizar_cabecalho_sin,
@@ -800,11 +801,13 @@ def main():
         return
 
     renderizar_cabecalho_sin(
-        "Conciliação Automática Multi-Base (GetNet, Stone, Pagar.me) × Equals × Gateways × Base ID SAP"
-    )
+    titulo="Portal de Conciliação e Baixa SAP ECC — FB75",
+    subtitulo="Conciliação Automática Multi-Base (GetNet, Stone, Pagar.me) × Equals × Gateways × Base ID SAP",)
+    
 
     with st.sidebar:
         if st.session_state.get("usuario_logado"):
+            renderizar_logo_sidebar()
             renderizar_controle_usuario_sidebar()
             st.divider()
 
