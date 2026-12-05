@@ -4,11 +4,14 @@ import io
 import os
 import re
 import unicodedata
+import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
+from openpyxl.styles import Alignment, Font, PatternFill
 
 st.set_page_config(
     page_title="S.I.N. Implant System | Automação SAP FB75",
@@ -18,7 +21,7 @@ st.set_page_config(
 
 
 def encontrar_arquivo_logo() -> str | None:
-    """Procura o PNG oficial da S.I.N. em qualquer pasta do repositorio."""
+    """Procura o PNG oficial da S.I.N. em qualquer pasta do repositório."""
     prioridade = ("s.i.n.-logo-rgb-colorido.png", "s.i.n.-logo-rgb-azul.png")
     for raiz, pastas, arquivos in os.walk("."):
         pastas[:] = [p for p in pastas if not p.startswith(".")]
@@ -77,18 +80,18 @@ def injetar_css_base():
             ".sin-tricolor-bar { position: absolute; top: 0; left: 0; right: 0; height: 6px; background: linear-gradient(90deg, #005288 0%, #005288 55%, #F39200 55%, #F39200 82%, #C4161C 82%, #C4161C 100%); }",
             ".sin-header-flex { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }",
             ".sin-badge { display: inline-block; background-color: #FFF4E5; color: #B86B00; border: 1px solid #F39200; font-size: 11px; font-weight: 700; letter-spacing: 0.8px; padding: 4px 10px; border-radius: 20px; text-transform: uppercase; margin-bottom: 6px; }",
-            ".sin-title { color: #005288; font-size: 26px; font-weight: 800; margin: 0; line-height: 1.2; }",
+            ".sin-title { color: #005288; font-size: 25px; font-weight: 800; margin: 0; line-height: 1.2; }",
             ".sin-subtitle { color: #526377; font-size: 14px; margin: 4px 0 0 0; }",
             ".sin-login-box { background: #FFFFFF; border-radius: 14px; padding: 26px 28px 18px 28px; box-shadow: 0 8px 26px rgba(0, 82, 136, 0.12); border: 1px solid #DCE4EE; position: relative; overflow: hidden; margin-bottom: 12px; }",
-            ".sin-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin: 14px 0 20px 0; }",
+            ".sin-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 14px; margin: 14px 0 20px 0; }",
             ".sin-kpi { background: #FFFFFF; border-radius: 12px; padding: 16px 20px; border: 1px solid #DCE4EE; border-left: 5px solid #005288; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03); }",
             ".sin-kpi.gold { border-left-color: #F39200; }",
             ".sin-kpi.red { border-left-color: #C4161C; }",
             ".sin-kpi.green { border-left-color: #1E8E3E; }",
             ".sin-kpi-label { font-size: 12px; font-weight: 700; color: #5E6E82; text-transform: uppercase; letter-spacing: 0.5px; }",
             ".sin-kpi-value { font-size: 22px; font-weight: 800; color: #005288; margin-top: 4px; }",
-            "div.stDownloadButton > button, div[data-testid='stFormSubmitButton'] > button { background: linear-gradient(90deg, #005288 0%, #006BB3 100%) !important; color: #FFFFFF !important; font-weight: 700 !important; font-size: 15px !important; padding: 11px 24px !important; border-radius: 10px !important; border: none !important; border-bottom: 3px solid #F39200 !important; box-shadow: 0 4px 12px rgba(0, 82, 136, 0.25) !important; width: 100%; }",
-            "div.stDownloadButton > button:hover, div[data-testid='stFormSubmitButton'] > button:hover { background: linear-gradient(90deg, #003E68 0%, #005288 100%) !important; }",
+            "div.stDownloadButton > button, div[data-testid='stFormSubmitButton'] > button, div.stButton > button[kind='primary'] { background: linear-gradient(90deg, #005288 0%, #006BB3 100%) !important; color: #FFFFFF !important; font-weight: 700 !important; font-size: 15px !important; padding: 11px 24px !important; border-radius: 10px !important; border: none !important; border-bottom: 3px solid #F39200 !important; box-shadow: 0 4px 12px rgba(0, 82, 136, 0.25) !important; width: 100%; }",
+            "div.stDownloadButton > button:hover, div[data-testid='stFormSubmitButton'] > button:hover, div.stButton > button[kind='primary']:hover { background: linear-gradient(90deg, #003E68 0%, #005288 100%) !important; }",
             'section[data-testid="stFileUploader"] { background-color: #FFFFFF; border: 2px dashed #005288; border-radius: 12px; padding: 12px; }',
             ".sin-footer { margin-top: 36px; padding-top: 14px; border-top: 1px solid #DCE4EE; text-align: center; color: #6B7B8F; font-size: 12px; }",
             "</style>",
@@ -98,18 +101,12 @@ def injetar_css_base():
 
 
 def _comparar_seguro(val_a: str, val_b: str) -> bool:
-    """Compara strings em tempo constante com suporte completo a UTF-8."""
     if not val_a or not val_b:
         return False
     return hmac.compare_digest(val_a.encode("utf-8"), val_b.encode("utf-8"))
 
 
 def obter_senha_cofre() -> str:
-    """
-    Lê a senha exclusivamente de st.secrets (ou variável de ambiente),
-    sem nenhuma credencial armazenada no código-fonte.
-    Aceita [auth] -> password/senha ou chave na raiz de st.secrets.
-    """
     chaves_pass = ("password", "senha", "pass", "pwd")
     try:
         secrets_dict = dict(st.secrets)
@@ -134,7 +131,6 @@ def obter_senha_cofre() -> str:
 
 
 def verificar_autenticacao():
-    """Permite qualquer usuário identificado e valida a senha configurada em st.secrets."""
     if st.session_state.get("autenticado", False):
         return
 
@@ -203,27 +199,10 @@ injetar_css_base()
 verificar_autenticacao()
 
 
-def renderizar_cabecalho_executivo():
-    logo_header = obter_logo_html(altura_px=60)
-    header_html = "\n".join(
-        [
-            '<div class="sin-header-card">',
-            '<div class="sin-tricolor-bar"></div>',
-            '<div class="sin-header-flex">',
-            "<div>",
-            '<span class="sin-badge">S.I.N. Implant System • Contas a Receber</span>',
-            '<h1 class="sin-title">Automação SAP ECC — Conciliação & Baixa de Cartões (FB75)</h1>',
-            '<p class="sin-subtitle">Cruzamento <strong>Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv)</strong> com atribuição por previsão de pagamento e trava de semáforo verde</p>',
-            "</div>",
-            f'<div style="background:#FFFFFF; padding:6px 10px; border-radius:10px;">{logo_header}</div>',
-            "</div>",
-            "</div>",
-        ]
-    )
-    st.markdown(header_html, unsafe_allow_html=True)
-
-
-renderizar_cabecalho_executivo()
+# ==============================================================================
+# FUNÇÕES UTILITÁRIAS DE NORMALIZAÇÃO, PARSING E EXPORTAÇÃO
+# ==============================================================================
+FONTES_FUNDAMENTAIS = {"GETNET", "STONE", "PAGARME_FILIAIS"}
 
 
 def remover_acentos(texto: str) -> str:
@@ -253,7 +232,6 @@ def normalizar_texto(valor) -> str:
 
 
 def normalizar_codigo_chave(valor) -> str:
-    """Normaliza códigos como Pedido e Número de Autorização."""
     txt = normalizar_texto(valor).upper()
     txt = re.sub(r"\s+", "", txt)
     return txt
@@ -265,11 +243,97 @@ def chave_sem_zeros(valor) -> str:
     return sem_zeros if sem_zeros else txt
 
 
+def normalizar_nsu_completo(valor) -> tuple[str, str]:
+    """
+    Retorna (nsu_limpo_completo, nsu_sem_zeros_esquerda), resolvendo notação científica
+    e sufixo .0 comum em planilhas Excel/CSV.
+    """
+    if pd.isna(valor):
+        return "", ""
+    if isinstance(valor, (int, float)):
+        if isinstance(valor, float) and valor.is_integer():
+            txt = f"{int(valor)}"
+        else:
+            txt = str(valor).strip()
+    else:
+        txt = str(valor).strip()
+
+    if not txt:
+        return "", ""
+
+    txt_sci = txt.replace(" ", "").replace(",", ".")
+    if re.match(r"^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$", txt_sci):
+        try:
+            dec_val = Decimal(txt_sci)
+            txt = format(dec_val.quantize(Decimal("1")), "f")
+        except Exception:
+            pass
+
+    if re.match(r"^\d+\.0+$", txt):
+        txt = txt.split(".")[0]
+
+    limpo = re.sub(r"[^A-Z0-9]", "", txt.upper())
+    if not limpo:
+        return "", ""
+    sem_zeros = limpo.lstrip("0") or "0"
+    return limpo, sem_zeros
+
+
+def normalizar_documento_cpf_cnpj(valor) -> str:
+    """Sanitiza CPF (11 dígitos) ou CNPJ (14 dígitos), preservando zeros à esquerda."""
+    if pd.isna(valor):
+        return ""
+    txt = str(valor).strip()
+    if re.match(r"^\d+\.0+$", txt):
+        txt = txt.split(".")[0]
+    dig = re.sub(r"\D", "", txt)
+    if not dig:
+        return ""
+    if len(dig) <= 11:
+        return dig.zfill(11)
+    if len(dig) <= 14:
+        return dig.zfill(14)
+    return dig
+
+
+def separar_cliente_documento_controlpay(valor) -> tuple[str, str]:
+    """
+    Separa o campo Cliente da ControlPay (ex.: '(267.682.163-68) ROSANGELA FRANCO MULLER'
+    ou '(55.123.560/0001-25) Clear Odontologia Ltda') em (nome_cliente_limpo, cpf_cnpj_digits).
+    """
+    txt = normalizar_texto(valor)
+    if not txt:
+        return "", ""
+
+    m_cnpj = re.search(r"(\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2})", txt)
+    if m_cnpj:
+        doc_limpo = normalizar_documento_cpf_cnpj(m_cnpj.group(1))
+        nome = (txt[: m_cnpj.start()] + " " + txt[m_cnpj.end() :]).strip()
+        nome = re.sub(r"^[\s\-|/():;.,]+|[\s\-|/():;.,]+$", "", nome)
+        return re.sub(r"\s+", " ", nome), doc_limpo
+
+    m_cpf = re.search(r"(\d{3}\.?\d{3}\.?\d{3}-?\d{2})", txt)
+    if m_cpf:
+        doc_limpo = normalizar_documento_cpf_cnpj(m_cpf.group(1))
+        nome = (txt[: m_cpf.start()] + " " + txt[m_cpf.end() :]).strip()
+        nome = re.sub(r"^[\s\-|/():;.,]+|[\s\-|/():;.,]+$", "", nome)
+        return re.sub(r"\s+", " ", nome), doc_limpo
+
+    return txt, ""
+
+
+def normalizar_modalidade(valor) -> str:
+    txt = remover_acentos(normalizar_texto(valor)).upper()
+    if not txt:
+        return ""
+    if "DEB" in txt or "ELECTRON" in txt or "MAESTRO" in txt:
+        return "DEBITO"
+    if "CRED" in txt or "PARC" in txt or "A VISTA" in txt or "AVISTA" in txt:
+        return "CREDITO"
+    return txt
+
+
 def interpretar_comprovante_10(valor) -> dict:
-    """
-    Lê REF. HOST2 (XLSM) ou N° DO COMPROVANTE DE VENDAS (CSV), mesmo em notação
-    científica (ex.: 4,35E+13), extraindo até os 10 primeiros caracteres da esquerda para a direita.
-    """
     if pd.isna(valor):
         return {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
 
@@ -321,7 +385,6 @@ def interpretar_comprovante_10(valor) -> dict:
 
 
 def comprovantes_batem(info_xlsm: dict, info_csv: dict) -> bool:
-    """Compara os 10 primeiros caracteres da esquerda para a direita entre REF. HOST2 e Comprovante CSV."""
     p_xlsm = info_xlsm["prefixo_10"]
     p_csv = info_csv["prefixo_10"]
     if not p_xlsm or not p_csv:
@@ -342,7 +405,6 @@ def comprovantes_batem(info_xlsm: dict, info_csv: dict) -> bool:
 
 
 def normalizar_adquirente(valor) -> str:
-    """Normaliza operadora/adquirente em maiúsculo sem pontos ou traços (ex.: GETNET, PAGARME, STONE)."""
     txt = remover_acentos(normalizar_texto(valor)).upper()
     txt = re.sub(r"[^A-Z0-9]", "", txt)
     if "GETNET" in txt:
@@ -355,11 +417,12 @@ def normalizar_adquirente(valor) -> str:
         return "REDE"
     if "CIELO" in txt:
         return "CIELO"
+    if "PAYGO" in txt:
+        return "PAYGO"
     return txt[:50]
 
 
 def normalizar_bandeira(valor) -> str:
-    """Normaliza BANDEIRA (XLSM) e PRODUTO (CSV) para o padrão contábil."""
     b = remover_acentos(normalizar_texto(valor)).upper()
     if "AMEX" in b or "AMERICAN" in b:
         return "AMEX"
@@ -374,8 +437,19 @@ def normalizar_bandeira(valor) -> str:
     return b
 
 
+def extrair_qtd_parcelas_generica(valor) -> int:
+    txt = remover_acentos(normalizar_texto(valor)).upper()
+    if not txt or "VISTA" in txt or "ELECTRON" in txt:
+        return 1
+    if "/" in txt:
+        partes = txt.split("/")
+        dig = re.sub(r"\D", "", partes[-1])
+        return max(1, int(dig)) if dig else 1
+    dig = re.sub(r"\D", "", txt)
+    return max(1, int(dig)) if dig else 1
+
+
 def extrair_total_parcelas_csv(serie_parcelas: pd.Series) -> int | None:
-    """Interpreta coluna PARCELA do CSV (ex.: '1/3, 2/3, 3/3', '1, 2, 3' ou '3')."""
     valores = [normalizar_texto(v) for v in serie_parcelas if normalizar_texto(v)]
     if not valores:
         return None
@@ -404,8 +478,16 @@ def limpar_valor_brl(valor) -> float:
     if isinstance(valor, (int, float)):
         return round(float(valor), 2)
     texto = str(valor).replace("R$", "").strip()
-    if not texto:
+    if not texto or texto == "-":
         return 0.0
+    negativo = False
+    if texto.endswith("-"):
+        negativo = True
+        texto = texto[:-1].strip()
+    elif texto.startswith("-"):
+        negativo = True
+        texto = texto[1:].strip()
+
     if "," in texto and "." in texto:
         if texto.rfind(",") > texto.rfind("."):
             texto = texto.replace(".", "").replace(",", ".")
@@ -414,13 +496,13 @@ def limpar_valor_brl(valor) -> float:
     elif "," in texto:
         texto = texto.replace(",", ".")
     try:
-        return round(float(texto), 2)
+        num = round(float(texto), 2)
+        return -num if negativo else num
     except ValueError:
         return 0.0
 
 
 def formatar_valor_brl(valor: float) -> str:
-    """Formata no padrão brasileiro com milhar e 2 casas decimais: ex. 1.000,00."""
     return f"{valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
@@ -432,6 +514,10 @@ def converter_data_segura(valor):
     txt = str(valor).strip()
     if not txt:
         return pd.NaT
+    # ControlPAY exporta ocasionalmente sem espaco entre data e hora: '01/12/202618:01'
+    m_colado = re.match(r"^(\d{2}/\d{2}/\d{4})\d{2}:\d{2}", txt)
+    if m_colado:
+        txt = m_colado.group(1)
     if re.match(r"^\d{4}-\d{2}-\d{2}", txt):
         return pd.to_datetime(txt, errors="coerce")
     return pd.to_datetime(txt, dayfirst=True, errors="coerce")
@@ -447,16 +533,151 @@ def resumir_parcelas_brl(parcelas_lista: list[float]) -> str:
     return f"{qtd}x ({valores_fmt})"
 
 
+def _ler_xlsx_via_xml_streaming(raw_bytes: bytes, aba_preferida: str | None = None) -> pd.DataFrame:
+    """
+    Lê qualquer .xlsx/.xlsm via zipfile + ET.iterparse (sem openpyxl), suportando
+    arquivos gigantes do SAP GUI (ex.: Base ID SAP.XLSX com >130 mil clientes)
+    e relatórios GetNet com múltiplas abas (selecionando 'CARTÕES' automaticamente).
+    """
+    with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as z:
+        wb_root = ET.fromstring(z.read("xl/workbook.xml"))
+        rels_root = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+        rid_to_target = {}
+        for rel in rels_root:
+            t = rel.attrib["Target"].lstrip("/")
+            if not t.startswith("xl/"):
+                t = "xl/" + t
+            rid_to_target[rel.attrib["Id"]] = t
+
+        sheets_info = []
+        for sh in wb_root.iter():
+            if sh.tag.endswith("}sheet"):
+                nm = sh.attrib.get("name", "Sheet")
+                rid = next((v for k, v in sh.attrib.items() if k.endswith("}id")), None)
+                tgt = rid_to_target.get(rid, "")
+                if tgt in z.namelist():
+                    sheets_info.append((nm, tgt))
+
+        if not sheets_info:
+            return pd.DataFrame()
+
+        alvo_tgt = sheets_info[0][1]
+        if aba_preferida:
+            alvo_norm = normalizar_chave_coluna(aba_preferida)
+            for nm, tgt in sheets_info:
+                if alvo_norm in normalizar_chave_coluna(nm):
+                    alvo_tgt = tgt
+                    break
+        else:
+            for nm, tgt in sheets_info:
+                if "CARTOES" in normalizar_chave_coluna(nm):
+                    alvo_tgt = tgt
+                    break
+
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            with z.open("xl/sharedStrings.xml") as fp:
+                for _, elem in ET.iterparse(fp, events=("end",)):
+                    if elem.tag.endswith("}si"):
+                        shared.append("".join(t.text or "" for t in elem.iter() if t.tag.endswith("}t")))
+                        elem.clear()
+
+        rows = []
+        with z.open(alvo_tgt) as fp:
+            for _, elem in ET.iterparse(fp, events=("end",)):
+                if elem.tag.endswith("}row"):
+                    row_vals = {}
+                    for c_el in elem:
+                        if c_el.tag.endswith("}c"):
+                            ref = c_el.attrib.get("r", "")
+                            col_letters = "".join(ch for ch in ref if ch.isalpha())
+                            col_idx = 0
+                            for ch in col_letters:
+                                col_idx = col_idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+                            col_idx = max(0, col_idx - 1)
+                            t_type = c_el.attrib.get("t", "")
+                            v_el = next((ch for ch in c_el if ch.tag.endswith("}v")), None)
+                            is_el = next((ch for ch in c_el if ch.tag.endswith("}is")), None)
+                            val = ""
+                            if t_type == "s" and v_el is not None and v_el.text is not None:
+                                idx = int(v_el.text)
+                                val = shared[idx] if idx < len(shared) else ""
+                            elif t_type == "inlineStr" and is_el is not None:
+                                val = "".join(t.text or "" for t in is_el.iter() if t.tag.endswith("}t"))
+                            elif v_el is not None and v_el.text is not None:
+                                val = v_el.text
+                            row_vals[col_idx] = val
+                    if row_vals:
+                        max_c = max(row_vals.keys())
+                        rows.append([row_vals.get(i, "") for i in range(max_c + 1)])
+                    elem.clear()
+
+    if not rows:
+        return pd.DataFrame()
+
+    palavras_chave = {
+        "NSU",
+        "AUTORIZACAO",
+        "VALOR",
+        "BANDEIRA",
+        "PARCELA",
+        "PARCELAS",
+        "CLIENTE",
+        "CPF",
+        "CNPJ",
+        "ADQUIRENTE",
+        "DATA",
+        "SAP",
+        "PREVISAO",
+        "CONTA",
+        "DOCUMENTO",
+        "REFERENCIA",
+        "MONTANTE",
+        "ATRIBUICAO",
+        "TIPO",
+        "STONE ID",
+        "COMPROVANTE",
+        "STATUS",
+        "PEDIDOS",
+    }
+    linha_cab = 0
+    melhor_score = -1
+    for i in range(min(25, len(rows))):
+        vals = [normalizar_chave_coluna(v) for v in rows[i] if str(v).strip()]
+        if len(vals) < 2:
+            continue
+        score = sum(1 for v in vals if any(pk in v for pk in palavras_chave))
+        if score > melhor_score:
+            melhor_score = score
+            linha_cab = i
+
+    max_cols = max(len(r) for r in rows[linha_cab:])
+    cab_raw = rows[linha_cab] + [""] * (max_cols - len(rows[linha_cab]))
+    colunas = []
+    vistas = set()
+    for idx, c in enumerate(cab_raw):
+        nome = normalizar_chave_coluna(c) if str(c).strip() else f"COL_{idx}"
+        if nome in vistas:
+            nome = f"{nome}_{idx}"
+        vistas.add(nome)
+        colunas.append(nome)
+
+    dados_pad = [r + [""] * (max_cols - len(r)) for r in rows[linha_cab + 1 :]]
+    df_out = pd.DataFrame(dados_pad, columns=colunas)
+    return df_out.replace("", pd.NA).dropna(how="all").fillna("").reset_index(drop=True)
+
+
 def carregar_aba_com_cabecalho(arquivo, nome_aba: str) -> pd.DataFrame:
-    """Detecta automaticamente em qual linha está o cabeçalho real da tabela no Excel."""
-    df_bruto = pd.read_excel(arquivo, sheet_name=nome_aba, header=None)
+    raw_bytes = arquivo.getvalue()
+    if zipfile.is_zipfile(io.BytesIO(raw_bytes)):
+        return _ler_xlsx_via_xml_streaming(raw_bytes, aba_preferida=nome_aba)
+    df_bruto = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=nome_aba, header=None, dtype=str)
     linha_cabecalho = 0
     for i in range(min(30, len(df_bruto))):
         valores_linha = {normalizar_chave_coluna(v) for v in df_bruto.iloc[i].tolist() if pd.notna(v)}
         if {"STATUS", "PEDIDOS", "VALOR"}.issubset(valores_linha):
             linha_cabecalho = i
             break
-
     colunas = []
     vistas = set()
     for idx, c in enumerate(df_bruto.iloc[linha_cabecalho]):
@@ -465,16 +686,30 @@ def carregar_aba_com_cabecalho(arquivo, nome_aba: str) -> pd.DataFrame:
             nome = f"{nome}_{idx}"
         vistas.add(nome)
         colunas.append(nome)
-
     df_dados = df_bruto.iloc[linha_cabecalho + 1 :].copy()
     df_dados.columns = colunas
-    df_dados = df_dados.dropna(how="all")
-    return df_dados
+    return df_dados.dropna(how="all").fillna("").reset_index(drop=True)
 
 
-def carregar_csv_inteligente(arquivo_csv) -> pd.DataFrame:
-    """Lê CSV detectando automaticamente codificação (UTF-8 / Latin-1) e separador (; ou ,)."""
-    raw_bytes = arquivo_csv.getvalue()
+def ler_arquivo_tabular_generico(arquivo, sheet_name=None) -> pd.DataFrame:
+    """
+    Lê qualquer arquivo CSV/TXT (auto-encoding + auto-separador) ou Excel (.xlsx/.xls/.xlsm),
+    usando streaming XML para .xlsx/.xlsm (imune a erros de estilo do SAP GUI).
+    """
+    raw_bytes = arquivo.getvalue()
+    nome_lower = arquivo.name.lower()
+
+    if nome_lower.endswith((".xlsx", ".xlsm")) or zipfile.is_zipfile(io.BytesIO(raw_bytes)):
+        aba_pref = sheet_name if isinstance(sheet_name, str) else None
+        return _ler_xlsx_via_xml_streaming(raw_bytes, aba_preferida=aba_pref)
+
+    if nome_lower.endswith(".xls"):
+        df_bruto = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=sheet_name or 0, header=None, dtype=str)
+        colunas = [normalizar_chave_coluna(c) if pd.notna(c) else f"COL_{i}" for i, c in enumerate(df_bruto.iloc[0])]
+        df_out = df_bruto.iloc[1:].copy()
+        df_out.columns = colunas
+        return df_out.dropna(how="all").fillna("").reset_index(drop=True)
+
     texto_decodificado = None
     for enc in ("utf-8-sig", "utf-8", "cp1252", "latin1"):
         try:
@@ -486,9 +721,14 @@ def carregar_csv_inteligente(arquivo_csv) -> pd.DataFrame:
     if texto_decodificado is None:
         texto_decodificado = raw_bytes.decode("latin1", errors="replace")
 
-    primeiras_linhas = [ln for ln in texto_decodificado.splitlines()[:10] if ln.strip()]
+    primeiras_linhas = [ln for ln in texto_decodificado.splitlines()[:15] if ln.strip()]
     amostra = "\n".join(primeiras_linhas)
-    sep = ";" if amostra.count(";") >= amostra.count(",") else ","
+    if amostra.count("\t") > max(amostra.count(";"), amostra.count(",")):
+        sep = "\t"
+    elif amostra.count(";") >= amostra.count(","):
+        sep = ";"
+    else:
+        sep = ","
 
     df_csv = pd.read_csv(io.StringIO(texto_decodificado), sep=sep, dtype=str)
     colunas = []
@@ -501,8 +741,7 @@ def carregar_csv_inteligente(arquivo_csv) -> pd.DataFrame:
         colunas.append(nome)
 
     df_csv.columns = colunas
-    df_csv = df_csv.dropna(how="all")
-    return df_csv
+    return df_csv.dropna(how="all").fillna("").reset_index(drop=True)
 
 
 def localizar_coluna_padrao(colunas_disponiveis: list[str], candidatos: list[str]) -> int:
@@ -518,29 +757,438 @@ def localizar_coluna_padrao(colunas_disponiveis: list[str], candidatos: list[str
     return 0
 
 
-def encontrar_coluna_xlsm(colunas_xlsm: list[str], candidatos: list[str]) -> str | None:
+def encontrar_coluna_opcional(colunas: list[str], candidatos: list[str]) -> str | None:
     for cand in candidatos:
         cand_norm = normalizar_chave_coluna(cand)
-        if cand_norm in colunas_xlsm:
+        if cand_norm in colunas:
             return cand_norm
     for cand in candidatos:
         cand_norm = normalizar_chave_coluna(cand)
-        for col in colunas_xlsm:
+        for col in colunas:
             if cand_norm in col:
                 return col
     return None
 
 
-def gerar_excel_divergencias(df_div: pd.DataFrame) -> bytes:
-    """Gera planilha Excel formatada com os lançamentos que não bateram para investigação."""
+def detectar_origem_relatorio(nome_arquivo: str, colunas: list[str], df_amostra: pd.DataFrame | None = None) -> str:
+    """
+    Identifica automaticamente qual dos 7 layouts reais é o arquivo enviado:
+    - PAGARME_FILIAIS vs PAGARME_MATRIZ_CRM (diferenciando pelo conteúdo: Acquirer='pagarme' / 'codigos_pos')
+    - STONE (STONECODE / STONE ID)
+    - GETNET (NUMERO DE AUTORIZACAO (AUT) / NUMERO DO COMPROVANTE DE VENDAS (CV))
+    - CONTROLPAY (NSU/TID / TOKEN/ REFERENCIA)
+    - PAYGO (REF. HOST / COD RESPOSTA)
+    - EQUALS (PREVISAO DE PAGAMENTO / OPERADORA DO CARTAO)
+    """
+    nome_norm = remover_acentos(nome_arquivo).upper()
+    cols_set = set(colunas)
+    cols_join = " | ".join(colunas)
+
+    # 1. Pagar.me (CSV API com Charge_Id / Amount_In_Cents / Acquirer)
+    if "CHARGE_ID" in cols_set or "AMOUNT_IN_CENTS" in cols_set or "ACQUIRER_AUTHORIZATION_CODE" in cols_set:
+        if "MATRIZ" in nome_norm or "CRM" in nome_norm:
+            return "PAGARME_MATRIZ_CRM"
+        if "FILIA" in nome_norm:
+            return "PAGARME_FILIAIS"
+        if df_amostra is not None and not df_amostra.empty:
+            if "ACQUIRER" in df_amostra.columns:
+                adqs = {normalizar_adquirente(v) for v in df_amostra["ACQUIRER"].head(30) if str(v).strip()}
+                if "PAGARME" in adqs:
+                    return "PAGARME_FILIAIS"
+            if "METADATA" in df_amostra.columns:
+                meta_txt = " ".join(str(v) for v in df_amostra["METADATA"].head(15))
+                if "codigos_pos" in meta_txt:
+                    return "PAGARME_FILIAIS"
+        return "PAGARME_MATRIZ_CRM"
+
+    # 2. Stone (vendas_...xlsx com STONECODE e STONE ID)
+    if "STONE ID" in cols_set or "STONECODE" in cols_set or "STONE" in nome_norm:
+        return "STONE"
+
+    # 3. GetNet (Vendas_Detalhado_...xlsx com NUMERO DE AUTORIZACAO (AUT) e (CV))
+    if (
+        "NUMERO DE AUTORIZACAO (AUT)" in cols_set
+        or "NUMERO DO COMPROVANTE DE VENDAS (CV)" in cols_set
+        or "GETNET" in nome_norm
+    ):
+        return "GETNET"
+
+    # 4. ControlPAY (NSU/TID + TOKEN/ REFERENCIA)
+    if "NSU/TID" in cols_set or "CONTROLPAY" in nome_norm or "CONTROL PAY" in nome_norm:
+        return "CONTROLPAY"
+
+    # 5. PayGo (export-vendas.csv com REF. HOST + COD RESPOSTA)
+    if ("REF. HOST" in cols_set and "COD RESPOSTA" in cols_set) or "PAYGO" in nome_norm:
+        return "PAYGO"
+
+    # 6. Equals (PREVISAO DE PAGAMENTO + OPERADORA DO CARTAO)
+    if ("PREVISAO DE PAGAMENTO" in cols_join and "OPERADORA DO CARTAO" in cols_join) or "EQUALS" in nome_norm:
+        return "EQUALS"
+
+    return "STONE"
+
+
+def extrair_registros_relatorio(df: pd.DataFrame, tipo_relatorio: str, nome_arquivo: str) -> pd.DataFrame:
+    """Padroniza qualquer um dos 7 layouts reais para o esquema comum baseado em NSU e Cod. Autorização."""
+    cols = list(df.columns)
+
+    # ------------------------------------------------------------------
+    # EQUALS (agrupa por NSU e preserva todas as previsões de pagamento)
+    # ------------------------------------------------------------------
+    if tipo_relatorio == "EQUALS":
+        col_nsu = encontrar_coluna_opcional(
+            cols, ["N° DO COMPROVANTE DE VENDAS", "NO DO COMPROVANTE DE VENDAS", "COMPROVANTE", "NSU"]
+        )
+        if not col_nsu:
+            return pd.DataFrame()
+        col_auth = encontrar_coluna_opcional(cols, ["NUMERO DE AUTORIZACAO", "AUTORIZACAO"])
+        col_valor = encontrar_coluna_opcional(cols, ["VALOR BRUTO", "VALOR"])
+        col_parcelas = encontrar_coluna_opcional(cols, ["PARCELAS", "PARCELA"])
+        col_data = encontrar_coluna_opcional(cols, ["DATA DA VENDA", "DATA"])
+        col_bandeira = encontrar_coluna_opcional(cols, ["PRODUTO", "BANDEIRA"])
+        col_adq = encontrar_coluna_opcional(cols, ["OPERADORA DO CARTAO", "ADQUIRENTE"])
+        col_prev = encontrar_coluna_opcional(cols, ["PREVISAO DE PAGAMENTO", "PREVISAO"])
+
+        linhas_eq = []
+        for _, r in df.iterrows():
+            nsu_full, nsu_key = normalizar_nsu_completo(r[col_nsu])
+            if not nsu_key:
+                continue
+            dt_v = converter_data_segura(r[col_data]) if col_data else pd.NaT
+            dt_p = converter_data_segura(r[col_prev]) if col_prev else pd.NaT
+            linhas_eq.append(
+                {
+                    "nsu_key": nsu_key,
+                    "nsu_raw": nsu_full,
+                    "auth": normalizar_codigo_chave(r[col_auth]) if col_auth else "",
+                    "valor": limpar_valor_brl(r[col_valor]) if col_valor else 0.0,
+                    "parcelas_col": extrair_qtd_parcelas_generica(r[col_parcelas]) if col_parcelas else 1,
+                    "bandeira": normalizar_bandeira(r[col_bandeira]) if col_bandeira else "",
+                    "adquirente": normalizar_adquirente(r[col_adq]) if col_adq else "",
+                    "dt_venda": dt_v,
+                    "dt_prev": dt_p,
+                }
+            )
+        if not linhas_eq:
+            return pd.DataFrame()
+
+        df_eq = pd.DataFrame(linhas_eq)
+        agrupados = []
+        for nsu_key, grp in df_eq.groupby("nsu_key", sort=False):
+            grp_ord = grp.sort_values(by=["dt_prev"], na_position="last")
+            valor_somado = round(float(grp_ord["valor"].sum()), 2)
+            qtd_parc = max(len(grp_ord), int(grp_ord["parcelas_col"].max()))
+            nsu_raw = next((x for x in grp_ord["nsu_raw"] if x), nsu_key)
+            auth = next((x for x in grp_ord["auth"] if x), "")
+            band = next((x for x in grp_ord["bandeira"] if x), "")
+            adq = next((x for x in grp_ord["adquirente"] if x), "")
+            dt_v_valid = grp_ord["dt_venda"].dropna()
+            dt_venda = dt_v_valid.iloc[0] if not dt_v_valid.empty else pd.NaT
+            prevs = [d.strftime("%d/%m/%Y") for d in grp_ord["dt_prev"].dropna()]
+            valores_parc_list = [round(float(v), 2) for v in grp_ord["valor"].tolist()]
+            agrupados.append(
+                {
+                    "origem": "EQUALS",
+                    "eh_fundamental": False,
+                    "arquivo": nome_arquivo,
+                    "nsu_key": nsu_key,
+                    "nsu_raw": nsu_raw,
+                    "auth": auth,
+                    "valor": valor_somado,
+                    "parcelas": qtd_parc,
+                    "valores_parcelas_lista": valores_parc_list,
+                    "data_venda_dt": dt_venda,
+                    "bandeira": band,
+                    "adquirente": adq,
+                    "modalidade": "",
+                    "cartao": "",
+                    "cliente_nome": "",
+                    "cpf_cnpj": "",
+                    "previsoes_pagto": " | ".join(prevs),
+                }
+            )
+        return pd.DataFrame(agrupados)
+
+    # ------------------------------------------------------------------
+    # PAGAR.ME (FILIAIS & MATRIZ CRM — API CSV com Amount_In_Cents)
+    # ------------------------------------------------------------------
+    if tipo_relatorio in ("PAGARME_FILIAIS", "PAGARME_MATRIZ_CRM"):
+        col_nsu = encontrar_coluna_opcional(cols, ["NSU", "TID"])
+        if not col_nsu:
+            return pd.DataFrame()
+        col_status = encontrar_coluna_opcional(cols, ["STATUS"])
+        col_cents = encontrar_coluna_opcional(cols, ["PAID_AMOUNT_IN_CENTS", "AMOUNT_IN_CENTS"])
+        col_valor = encontrar_coluna_opcional(cols, ["VALOR BRUTO", "VALOR"])
+        col_parc = encontrar_coluna_opcional(cols, ["INSTALLMENTS", "PARCELAS"])
+        col_data = encontrar_coluna_opcional(cols, ["CREATED_DATE", "PAID_DATE", "DATA"])
+        col_auth = encontrar_coluna_opcional(cols, ["ACQUIRER_AUTHORIZATION_CODE", "AUTORIZACAO"])
+        col_adq = encontrar_coluna_opcional(cols, ["ACQUIRER", "ADQUIRENTE"])
+        col_band = encontrar_coluna_opcional(cols, ["CARD_BRAND", "BANDEIRA"])
+        col_mod = encontrar_coluna_opcional(cols, ["PAYMENT_METHOD", "MODALIDADE"])
+        col_cartao = encontrar_coluna_opcional(cols, ["MASKED_CARD", "CARTAO"])
+        col_cli = encontrar_coluna_opcional(cols, ["CUSTOMER_NAME", "HOLDER_NAME", "CLIENTE"])
+        col_doc = encontrar_coluna_opcional(cols, ["CUSTOMER_DOCUMENT", "CPF/CNPJ", "DOCUMENTO"])
+
+        eh_fund = tipo_relatorio in FONTES_FUNDAMENTAIS
+        registros = []
+        for _, r in df.iterrows():
+            if col_status:
+                st_val = normalizar_chave_coluna(r[col_status])
+                if st_val and st_val not in ("PAID", "APROVADA", "CONFIRMADA", "CONCILIADO"):
+                    continue
+
+            nsu_full, nsu_key = normalizar_nsu_completo(r[col_nsu])
+            if not nsu_key:
+                continue
+
+            if col_cents:
+                cents_num = limpar_valor_brl(r[col_cents])
+                valor = round(cents_num / 100.0, 2)
+            else:
+                valor = limpar_valor_brl(r[col_valor]) if col_valor else 0.0
+
+            parcelas = extrair_qtd_parcelas_generica(r[col_parc]) if col_parc else 1
+            dt_venda = converter_data_segura(r[col_data]) if col_data else pd.NaT
+            auth = normalizar_codigo_chave(r[col_auth]) if col_auth else ""
+            adq_lida = normalizar_adquirente(r[col_adq]) if col_adq else ""
+            adquirente = adq_lida if adq_lida else "PAGARME"
+            bandeira = normalizar_bandeira(r[col_band]) if col_band else ""
+            modalidade = normalizar_modalidade(r[col_mod]) if col_mod else "CREDITO"
+            cartao = normalizar_texto(r[col_cartao]) if col_cartao else ""
+            cliente_nome = normalizar_texto(r[col_cli]) if col_cli else ""
+            cpf_cnpj = normalizar_documento_cpf_cnpj(r[col_doc]) if col_doc else ""
+
+            val_parc_est = round(valor / max(1, parcelas), 2) if valor > 0 else 0.0
+            registros.append(
+                {
+                    "origem": tipo_relatorio,
+                    "eh_fundamental": eh_fund,
+                    "arquivo": nome_arquivo,
+                    "nsu_key": nsu_key,
+                    "nsu_raw": nsu_full,
+                    "auth": auth,
+                    "valor": valor,
+                    "parcelas": parcelas,
+                    "valores_parcelas_lista": [val_parc_est] * max(1, parcelas),
+                    "data_venda_dt": dt_venda,
+                    "bandeira": bandeira,
+                    "adquirente": adquirente,
+                    "modalidade": modalidade,
+                    "cartao": cartao,
+                    "cliente_nome": cliente_nome,
+                    "cpf_cnpj": cpf_cnpj,
+                    "previsoes_pagto": "",
+                }
+            )
+        return pd.DataFrame(registros)
+
+    # ------------------------------------------------------------------
+    # STONE, GETNET, CONTROLPAY E PAYGO
+    # ------------------------------------------------------------------
+    col_nsu = encontrar_coluna_opcional(
+        cols,
+        [
+            "STONE ID",
+            "NUMERO DO COMPROVANTE DE VENDAS (CV)",
+            "NSU/TID",
+            "REF. HOST",
+            "NSU",
+            "COMPROVANTE",
+        ],
+    )
+    if not col_nsu:
+        return pd.DataFrame()
+
+    col_status = encontrar_coluna_opcional(
+        cols, ["ULTIMO STATUS", "STATUS DA TRANSACAO", "STATUS TRANSACAO", "STATUS"]
+    )
+    col_auth = encontrar_coluna_opcional(
+        cols,
+        [
+            "CODIGO DE AUTORIZACAO",
+            "NUMERO DE AUTORIZACAO (AUT)",
+            "NUMERO DE AUTORIZACAO",
+            "COD. AUTORIZACAO",
+            "AUTORIZACAO",
+        ],
+    )
+    col_valor = encontrar_coluna_opcional(cols, ["VALOR BRUTO", "VALOR DA VENDA", "VALOR"])
+    col_parcelas = encontrar_coluna_opcional(cols, ["N DE PARCELAS", "QTD. PARCELAS", "PARCELAS", "PARCELA"])
+    col_data = encontrar_coluna_opcional(
+        cols, ["DATA/HORA DA VENDA", "DATA DA VENDA", "DATA TRANSACAO", "DATA", "TRANSACAO"]
+    )
+    col_bandeira = encontrar_coluna_opcional(cols, ["BANDEIRA", "PRODUTO"])
+    col_adq = encontrar_coluna_opcional(cols, ["ADQUIRENTE", "OPERADORA"])
+    col_mod = encontrar_coluna_opcional(cols, ["MODALIDADE", "FORMA DE PAGAMENTO", "PRODUTO", "TIPO"])
+    col_cartao = encontrar_coluna_opcional(cols, ["NUMERO DO CARTAO", "N DO CARTAO", "CARTAO"])
+    col_prev = encontrar_coluna_opcional(
+        cols, ["DATA PREVISTA DO 1O PAGAMENTO", "PREVISAO DE PAGAMENTO", "PREVISAO"]
+    )
+    col_cliente = encontrar_coluna_opcional(cols, ["CLIENTE", "NOME CLIENTE", "NOME DO CLIENTE"])
+    col_doc = encontrar_coluna_opcional(cols, ["CPF/CNPJ", "CPF / CNPJ", "DOCUMENTO"])
+
+    eh_fund = tipo_relatorio in FONTES_FUNDAMENTAIS
+    registros = []
+    for _, r in df.iterrows():
+        if col_status:
+            st_val = normalizar_chave_coluna(r[col_status])
+            if st_val and any(neg in st_val for neg in ("NEGAD", "CANCEL", "FAIL", "ESTORN", "RECUS")):
+                continue
+
+        nsu_full, nsu_key = normalizar_nsu_completo(r[col_nsu])
+        if not nsu_key:
+            continue
+
+        auth = normalizar_codigo_chave(r[col_auth]) if col_auth else ""
+        if auth and set(auth) == {"0"}:
+            auth = ""
+
+        valor = limpar_valor_brl(r[col_valor]) if col_valor else 0.0
+        parcelas = extrair_qtd_parcelas_generica(r[col_parcelas]) if col_parcelas else 1
+        dt_venda = converter_data_segura(r[col_data]) if col_data else pd.NaT
+        bandeira = normalizar_bandeira(r[col_bandeira]) if col_bandeira else ""
+        cartao = normalizar_texto(r[col_cartao]) if col_cartao else ""
+
+        prev_str = ""
+        if col_prev:
+            dt_p = converter_data_segura(r[col_prev])
+            prev_str = dt_p.strftime("%d/%m/%Y") if pd.notna(dt_p) else ""
+
+        if tipo_relatorio in ("STONE", "GETNET"):
+            adquirente = tipo_relatorio
+        else:
+            adquirente = normalizar_adquirente(r[col_adq]) if col_adq else ""
+
+        modalidade = normalizar_modalidade(r[col_mod]) if col_mod else ""
+        if not modalidade and col_bandeira:
+            modalidade = normalizar_modalidade(r[col_bandeira])
+
+        cliente_nome = ""
+        cpf_cnpj = ""
+        if tipo_relatorio == "CONTROLPAY":
+            if col_cliente:
+                cliente_nome, cpf_cnpj = separar_cliente_documento_controlpay(r[col_cliente])
+            if not cpf_cnpj and col_doc:
+                cpf_cnpj = normalizar_documento_cpf_cnpj(r[col_doc])
+
+        val_parc_est = round(valor / max(1, parcelas), 2) if valor > 0 else 0.0
+        registros.append(
+            {
+                "origem": tipo_relatorio,
+                "eh_fundamental": eh_fund,
+                "arquivo": nome_arquivo,
+                "nsu_key": nsu_key,
+                "nsu_raw": nsu_full,
+                "auth": auth,
+                "valor": valor,
+                "parcelas": parcelas,
+                "valores_parcelas_lista": [val_parc_est] * max(1, parcelas),
+                "data_venda_dt": dt_venda,
+                "bandeira": bandeira,
+                "adquirente": adquirente,
+                "modalidade": modalidade,
+                "cartao": cartao,
+                "cliente_nome": cliente_nome,
+                "cpf_cnpj": cpf_cnpj,
+                "previsoes_pagto": prev_str,
+            }
+        )
+
+    return pd.DataFrame(registros)
+
+
+def consolidar_fundamentais_por_auth(df_fund_raw: pd.DataFrame) -> pd.DataFrame:
+    """
+    Agrupa os relatórios fundamentais (Stone, GetNet, Pagar.me Filiais) por Código de Autorização
+    (com fallback pelo NSU quando não houver autorização), preservando valor total, valor por parcela,
+    bandeira, adquirente e data da venda.
+    """
+    if df_fund_raw.empty:
+        return pd.DataFrame()
+
+    df = df_fund_raw.copy()
+    df["_chave_agrup"] = df.apply(
+        lambda r: r["auth"] if normalizar_codigo_chave(r["auth"]) else f"NSU_{r['nsu_key']}",
+        axis=1,
+    )
+
+    linhas = []
+    for chave, grp in df.groupby("_chave_agrup", sort=False):
+        auth = next((x for x in grp["auth"] if x), "")
+        nsu_raw = next((x for x in grp["nsu_raw"] if x), "")
+        adq = ", ".join(sorted({x for x in grp["adquirente"] if x}))
+        band = next((x for x in grp["bandeira"] if x), "")
+        mod = next((x for x in grp["modalidade"] if x), "CREDITO")
+        dts = grp["data_venda_dt"].dropna()
+        dt_venda = dts.iloc[0] if not dts.empty else pd.NaT
+        dt_str = dt_venda.strftime("%d/%m/%Y") if pd.notna(dt_venda) else ""
+
+        if len(grp) > 1 and grp["parcelas"].max() == len(grp):
+            valor_total = round(float(grp["valor"].sum()), 2)
+            qtd_parcelas = len(grp)
+            valores_parcelas = [round(float(v), 2) for v in grp["valor"].tolist()]
+        else:
+            vals_unicos = sorted({round(float(v), 2) for v in grp["valor"].tolist() if v > 0})
+            valor_total = vals_unicos[0] if vals_unicos else 0.0
+            qtd_parcelas = max(1, int(grp["parcelas"].max()))
+            base_p = round(valor_total / qtd_parcelas, 2)
+            valores_parcelas = [base_p] * qtd_parcelas
+            if qtd_parcelas > 0 and round(sum(valores_parcelas), 2) != valor_total:
+                valores_parcelas[-1] = round(valores_parcelas[-1] + (valor_total - sum(valores_parcelas)), 2)
+
+        linhas.append(
+            {
+                "chave_agrup": chave,
+                "auth": auth,
+                "auth_sem_zero": chave_sem_zeros(auth),
+                "nsu_raw": nsu_raw,
+                "adquirente": adq,
+                "bandeira": band,
+                "modalidade": mod,
+                "data_venda_dt": dt_venda,
+                "data_venda_str": dt_str,
+                "valor_total": valor_total,
+                "qtd_parcelas": qtd_parcelas,
+                "valores_parcelas": valores_parcelas,
+                "valor_parcela_medio": round(valor_total / max(1, qtd_parcelas), 2),
+                "origens": ", ".join(sorted(grp["origem"].unique().tolist())),
+            }
+        )
+
+    return pd.DataFrame(linhas)
+
+
+def gerar_excel_multi_abas(abas_dict: dict[str, pd.DataFrame]) -> bytes:
     buffer = io.BytesIO()
+    header_fill = PatternFill(start_color="005288", end_color="005288", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True, size=11)
+
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        df_div.to_excel(writer, index=False, sheet_name="Divergencias_Conciliacao")
-        ws = writer.sheets["Divergencias_Conciliacao"]
-        for col_cells in ws.columns:
-            max_len = max(len(str(cell.value or "")) for cell in col_cells)
-            ws.column_dimensions[col_cells[0].column_letter].width = min(max_len + 4, 52)
+        for nome_aba, df in abas_dict.items():
+            if df is None or df.empty:
+                continue
+            aba_limpa = nome_aba[:31]
+            df.to_excel(writer, index=False, sheet_name=aba_limpa)
+            ws = writer.sheets[aba_limpa]
+            for cell in ws[1]:
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+
+            for col_cells in ws.columns:
+                col_title = str(col_cells[0].value or "").upper()
+                max_len = max(len(str(cell.value or "")) for cell in col_cells)
+                ws.column_dimensions[col_cells[0].column_letter].width = min(max_len + 4, 52)
+                if any(k in col_title for k in ("VALOR", "TOTAL", "DIFERENCA", "MONTANTE", "PARCELA_R")):
+                    for c in col_cells[1:]:
+                        if isinstance(c.value, (int, float)):
+                            c.number_format = "#,##0.00"
+
     return buffer.getvalue()
+
+
+def gerar_excel_generico(df: pd.DataFrame, nome_aba: str) -> bytes:
+    return gerar_excel_multi_abas({nome_aba: df})
 
 
 def esc_vbs(texto: str) -> str:
@@ -770,7 +1418,6 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "Function SetCellDirect(tbl, techName, rowIdx, valText)",
         "    Dim cellObj, c, cName, cId, canEdit",
         "    On Error Resume Next",
-        "    ' 1. Busca em todas as colunas visiveis pelo ID tecnico exato (prefixo txt ou ctxt)",
         "    For c = 0 To tbl.Columns.Count - 1",
         "        Err.Clear",
         '        Set cellObj = session.findById(tbl.Id & "/txt" & techName & "[" & c & "," & rowIdx & "]")',
@@ -793,7 +1440,6 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "            End If",
         "        End If",
         "    Next",
-        "    ' 2. Busca via GetCell(rowIdx, c) inspecionando Name/Id do controle editavel",
         "    For c = 0 To tbl.Columns.Count - 1",
         "        Err.Clear",
         "        Set cellObj = tbl.GetCell(rowIdx, c)",
@@ -818,13 +1464,11 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "",
         "Function SetTextoItemCell(tbl, rowIdx, valText)",
         "    Dim c, cellObj, colObj, cTitle, cName, cId, canEdit, colDtEfetiva, nextCell, nName, nCanEdit",
-        "    ' NUNCA preenche Dt. efetiva (VALUT) nem Domicilio fiscal (TXJCD) - apenas Texto (SGTXT) ao lado de Dt. efetiva",
         "    If SetCellDirect(tbl, \"ACGL_ITEM-SGTXT\", rowIdx, valText) Then",
         "        SetTextoItemCell = True",
         "        Exit Function",
         "    End If",
         "    On Error Resume Next",
-        "    ' Busca pelo titulo exato da coluna 'Texto' (ignorando 'Texto breve') ou pelo sufixo SGTXT",
         "    For c = 0 To tbl.Columns.Count - 1",
         "        Err.Clear",
         "        Set cellObj = tbl.GetCell(rowIdx, c)",
@@ -847,7 +1491,6 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "            End If",
         "        End If",
         "    Next",
-        "    ' Busca pela posicao imediatamente a direita de Dt. efetiva (VALUT), pulando Dt. efetiva sem preencher",
         "    colDtEfetiva = -1",
         "    For c = 0 To tbl.Columns.Count - 1",
         "        Err.Clear",
@@ -933,7 +1576,6 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         '    If InStr(dataTela, "/") > 0 Then sep = "/" Else sep = "."',
         "    dataSap = dd & sep & mm & sep & aaaa",
         "",
-        "    ' 1. Aba Dados Basicos (Cabecalho -> Texto = CREDITO <BANDEIRA>)",
         '    okCli = SetFieldText(usr, "INVFO-ACCNT", cliente)',
         '    Call SetFieldText(usr, "INVFO-BLDAT", dataSap)',
         '    okRef = SetFieldText(usr, "INVFO-XBLNR", refPed)',
@@ -955,7 +1597,6 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        If chkIva.Selected Then chkIva.Selected = False",
         "    End If",
         "",
-        "    ' 2. Grade de Itens (SAPLFSKBTABLE): Atribuicao = Bandeira + Previsao Pagto | Pula Dt. efetiva | Texto = Operadora CSV",
         "    Dim tbl, visRows, idx, linVis, arrParc, arrAtrib, arrTxtItem, hPosOrig",
         "    Dim okCta, okVal, okAtrib, okTxtItem",
         '    Set tbl = FindControlByName(usr, "SAPLFSKBTABLE")',
@@ -986,7 +1627,6 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        Call SetComboDebito(tbl, linVis)",
         '        okVal = SetCellDirect(tbl, "ACGL_ITEM-WRBTR", linVis, arrParc(idx))',
         '        okAtrib = SetCellDirect(tbl, "ACGL_ITEM-ZUONR", linVis, arrAtrib(idx))',
-        "        ' Pula Dt. efetiva (VALUT) e preenche Texto (ACGL_ITEM-SGTXT) com a operadora do CSV",
         "        okTxtItem = SetTextoItemCell(tbl, linVis, arrTxtItem(idx))",
         "        If Not okTxtItem Then",
         "            Err.Clear",
@@ -1006,600 +1646,4 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "            On Error GoTo 0",
         "            Exit Sub",
         "        End If",
-        "    Next",
-        "",
-        "    ' 3. Valida no SAP (Enter) e confirma avisos amarelos (W/I)",
-        '    session.findById("wnd[0]").sendVKey 0',
-        "    Call ConfirmarAvisos()",
-        "",
-        "    ' 4. Verifica semaforo verde (S_TL_G)",
-        '    Set usr = session.findById("wnd[0]/usr")',
-        "    Dim ctrlAmpel, iconTxt, tipTxt, msgSap, msgType, verdeOk, numDoc",
-        '    Set ctrlAmpel = FindControlByName(usr, "AMPEL")',
-        '    iconTxt = "" : tipTxt = ""',
-        "    If Not ctrlAmpel Is Nothing Then",
-        "        iconTxt = UCase(ctrlAmpel.IconName)",
-        "        tipTxt = LCase(ctrlAmpel.Tooltip)",
-        "    End If",
-        "",
-        '    If InStr(iconTxt, "S_TL_G") = 0 And InStr(iconTxt, "GREEN") = 0 Then',
-        '        session.findById("wnd[0]").sendVKey 0',
-        "        Call ConfirmarAvisos()",
-        '        Set usr = session.findById("wnd[0]/usr")',
-        '        Set ctrlAmpel = FindControlByName(usr, "AMPEL")',
-        "        If Not ctrlAmpel Is Nothing Then",
-        "            iconTxt = UCase(ctrlAmpel.IconName)",
-        "            tipTxt = LCase(ctrlAmpel.Tooltip)",
-        "        End If",
-        "    End If",
-        "",
-        '    msgSap = session.findById("wnd[0]/sbar").Text',
-        '    msgType = UCase(session.findById("wnd[0]/sbar").MessageType)',
-        '    verdeOk = (InStr(iconTxt, "S_TL_G") > 0 Or InStr(iconTxt, "GREEN") > 0 Or InStr(iconTxt, "08") > 0 Or InStr(tipTxt, "verde") > 0 Or InStr(tipTxt, "green") > 0)',
-        "",
-        '    If verdeOk And (msgType <> "E") Then',
-        "        ' 5. Aba Pagamentos -> FrmPgto = 8 (habilita somente apos semaforo verde)",
-        "        Dim okAbaPag, okFrmPgto",
-        '        okAbaPag = OpenTab("tabpPAYM", "Pagament")',
-        "        Call ConfirmarAvisos()",
-        '        Set usr = session.findById("wnd[0]/usr")',
-        '        okFrmPgto = SetFieldText(usr, "INVFO-ZLSCH", "8")',
-        "",
-        "        If (Not okAbaPag) Or (Not okFrmPgto) Then",
-        '            msgSap = session.findById("wnd[0]/sbar").Text',
-        '            logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";;ERRO_ABA_PAGAMENTOS;AbaPagOk=" & okAbaPag & " | FrmPgtoOk=" & okFrmPgto & " | Msg=" & msgSap',
-        "            totalErro = totalErro + 1",
-        "            On Error GoTo 0",
-        "            Exit Sub",
-        "        End If",
-        "",
-        "        ' 6. Aba Detalhe -> Atribuicao = CONCILIACAO CAR",
-        "        Dim okAbaDet, okAtribDet",
-        '        okAbaDet = OpenTab("tabpDETAIL", "Detalh")',
-        "        Call ConfirmarAvisos()",
-        '        Set usr = session.findById("wnd[0]/usr")',
-        '        okAtribDet = SetFieldText(usr, "INVFO-ZUONR", "CONCILIAÇÃO CAR")',
-        "",
-        "        If (Not okAbaDet) Or (Not okAtribDet) Then",
-        '            msgSap = session.findById("wnd[0]/sbar").Text',
-        '            logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";;ERRO_ABA_DETALHE;AbaDetOk=" & okAbaDet & " | AtribDetOk=" & okAtribDet & " | Msg=" & msgSap',
-        "            totalErro = totalErro + 1",
-        "            On Error GoTo 0",
-        "            Exit Sub",
-        "        End If",
-        "",
-        "        ' 7. Salva com Ctrl+S (sendVKey 11) ou Pre-editar",
-        "        If preEditar Then",
-        '            session.findById("wnd[0]/tbar[1]/btn[13]").press',
-        "        Else",
-        '            session.findById("wnd[0]").sendVKey 11',
-        "        End If",
-        "",
-        "        Call ConfirmarAvisos()",
-        '        msgSap = session.findById("wnd[0]/sbar").Text',
-        '        msgType = UCase(session.findById("wnd[0]/sbar").MessageType)',
-        "        numDoc = ExtrairNumDocumento(msgSap)",
-        "",
-        '        If msgType <> "E" And (numDoc <> "" Or InStr(LCase(msgSap), "gravado") > 0 Or InStr(LCase(msgSap), "posted") > 0) Then',
-        '            logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";" & numDoc & ";SUCESSO;" & msgSap',
-        "            totalOk = totalOk + 1",
-        "            If totalOk <= 15 Then",
-        '                listaDocsMsg = listaDocsMsg & vbCrLf & "Cliente " & cliente & " | Pedido " & refPed & " -> Doc: " & numDoc',
-        "            End If",
-        "        Else",
-        '            logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";;ERRO_AO_SALVAR;Icone=" & iconTxt & " | Msg=" & msgSap',
-        "            totalErro = totalErro + 1",
-        "        End If",
-        "    Else",
-        '        logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";;BLOQUEADO_SEMAFORO;Icone=" & iconTxt & " | Msg=" & msgSap',
-        "        totalErro = totalErro + 1",
-        "    End If",
-        "    On Error GoTo 0",
-        "End Sub",
-        "",
-        "' === INICIO DO LOTE ===",
-    ]
-
-    for item in itens_prontos:
-        dt = item["data_venda_dt"]
-        parcelas_str = "|".join(formatar_valor_brl(v) for v in item["parcelas_lista"])
-        atribuicoes_str = "|".join(esc_vbs(a) for a in item["atribuicoes_lista"])
-        textos_itens_str = "|".join(esc_vbs(t) for t in item["textos_itens_lista"])
-        chamada = (
-            f'ProcessarFB75 "{item["Linha_Excel"]}", '
-            f'"{esc_vbs(item["empresa"])}", '
-            f'"{esc_vbs(item["cliente_sap"])}", '
-            f'"{dt.strftime("%d")}", "{dt.strftime("%m")}", "{dt.strftime("%Y")}", '
-            f'"{esc_vbs(item["referencia"][:16])}", '
-            f'"{formatar_valor_brl(item["valor_total_num"])}", '
-            f'"{esc_vbs(item["texto"][:50])}", '
-            f'"{esc_vbs(item["conta_razao"])}", '
-            f'"{parcelas_str}", '
-            f'"{atribuicoes_str}", '
-            f'"{textos_itens_str}"'
-        )
-        linhas.append(chamada)
-
-    linhas.extend(
-        [
-            "",
-            "logFile.Close",
-            'MsgBox "Processamento concluido!" & vbCrLf & "Usuario SAP: " & usuarioSapAtivo & " (" & ambienteSap & ")" & vbCrLf & "Sucesso: " & totalOk & vbCrLf & "Bloqueados/Erros: " & totalErro & listaDocsMsg & vbCrLf & vbCrLf & "Relatorio salvo em: " & nomeRelatorio, vbInformation, "Automacao FB75"',
-        ]
-    )
-
-    return "\r\n".join(linhas).encode("cp1252", errors="replace")
-
-
-# --- BARRA LATERAL ---
-with st.sidebar:
-    st.markdown(
-        '<div style="background:#FFFFFF; padding:10px 14px; border-radius:10px; margin-bottom:14px; display:flex; justify-content:center;">'
-        f"{obter_logo_html(altura_px=38)}"
-        "</div>",
-        unsafe_allow_html=True,
-    )
-    usuario_atual = st.session_state.get("usuario_logado", "tnieva").upper()
-    st.markdown(f"👤 **Sessão ativa:** `{usuario_atual}`")
-    if st.button("🔒 Sair / Limpar Sessão", use_container_width=True):
-        st.session_state.clear()
-        st.rerun()
-
-    st.markdown("---")
-    st.markdown("### ⚙️ Parâmetros SAP ECC")
-    empresa = st.text_input("Empresa", value="1000")
-    filtro_status = st.text_input("Filtrar coluna STATUS por", value="Creditar")
-    apenas_confirmadas = st.checkbox("Exigir STATUS TRANSACAO = Confirmada", value=True)
-    modo_acao = st.radio(
-        "Ação após Bola Verde",
-        ["Gravar definitivo (Ctrl+S)", "Pré-editar (conferência)"],
-    )
-    st.markdown("---")
-    st.caption("S.I.N. Implant System\nAutomação Contas a Receber")
-
-# --- DE-PARA FBL3N ---
-with st.expander("🏦 Contas do Razão (FBL3N) por Bandeira", expanded=False):
-    df_de_para = st.data_editor(
-        pd.DataFrame(
-            [
-                {"BANDEIRA": "AMEX", "CONTA_RAZAO": "112023"},
-                {"BANDEIRA": "VISA", "CONTA_RAZAO": "112025"},
-                {"BANDEIRA": "MASTER", "CONTA_RAZAO": "112026"},
-                {"BANDEIRA": "ELO", "CONTA_RAZAO": "112028"},
-            ]
-        ),
-        num_rows="dynamic",
-        use_container_width=True,
-    )
-
-mapa_contas = {
-    normalizar_bandeira(r["BANDEIRA"]): normalizar_id_cliente(r["CONTA_RAZAO"])
-    for _, r in df_de_para.iterrows()
-    if normalizar_bandeira(r["BANDEIRA"])
-}
-
-# --- CARREGAMENTO DOS DOIS ARQUIVOS ---
-col_up1, col_up2 = st.columns(2)
-with col_up1:
-    arquivo_xlsm = st.file_uploader(
-        "📂 1. Planilha Excel Adquirentes (.xlsm / .xlsx)",
-        type=["xlsx", "xls", "xlsm"],
-    )
-with col_up2:
-    arquivo_csv = st.file_uploader(
-        "📄 2. Arquivo CSV da Operadora (.csv)",
-        type=["csv"],
-    )
-
-if arquivo_xlsm and not arquivo_csv:
-    st.info("Carregue também o **Arquivo CSV da Operadora (.csv)** ao lado para iniciar o batimento e liberar a baixa.")
-
-if arquivo_xlsm and arquivo_csv:
-    excel = pd.ExcelFile(arquivo_xlsm)
-
-    idx_padrao = 0
-    for i, nome_aba in enumerate(excel.sheet_names):
-        nome_limpo = nome_aba.strip().lower().replace("_", " ")
-        if "dados" in nome_limpo and "adquirente" in nome_limpo:
-            idx_padrao = i
-            break
-        if "adquirente" in nome_limpo:
-            idx_padrao = i
-
-    aba_selecionada = st.selectbox("Aba de origem no Excel", excel.sheet_names, index=idx_padrao)
-    df_adq = carregar_aba_com_cabecalho(arquivo_xlsm, aba_selecionada)
-    df_csv_raw = carregar_csv_inteligente(arquivo_csv)
-
-    colunas_obrigatorias_xlsm = {"STATUS", "SAP", "VALOR", "PEDIDOS", "BANDEIRA", "PARCELAS", "TRANSACAO"}
-    faltantes_xlsm = colunas_obrigatorias_xlsm - set(df_adq.columns)
-    if faltantes_xlsm:
-        st.error(
-            f"A aba '{aba_selecionada}' não contém as colunas esperadas: {', '.join(sorted(faltantes_xlsm))}. "
-            f"Selecione a aba 'Dados_Adquirentes' acima."
-        )
-        st.stop()
-
-    cols_xlsm_list = list(df_adq.columns)
-    col_xlsm_adquirente = encontrar_coluna_xlsm(cols_xlsm_list, ["ADQUIRENTE"])
-    col_xlsm_ref_host2 = encontrar_coluna_xlsm(cols_xlsm_list, ["REF. HOST2", "REF HOST2", "REF.HOST2"])
-
-    # Mapeamento automatico das 8 colunas do CSV conforme De-Para oficial
-    cols_csv = list(df_csv_raw.columns)
-    with st.expander("🔗 Mapeamento de Colunas do CSV (Automático — ajuste apenas se necessário)", expanded=False):
-        r1c1, r1c2, r1c3, r1c4 = st.columns(4)
-        col_csv_data_venda = r1c1.selectbox(
-            "DATA DA VENDA ↔ TRANSACAO",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["DATA DA VENDA", "DATA VENDA"]),
-        )
-        col_csv_operadora = r1c2.selectbox(
-            "OPERADORA DO CARTÃO ↔ ADQUIRENTE",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["OPERADORA DO CARTAO", "OPERADORA"]),
-        )
-        col_csv_autorizacao = r1c3.selectbox(
-            "NÚMERO DE AUTORIZAÇÃO ↔ PEDIDOS",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["NUMERO DE AUTORIZACAO", "NUMERO AUTORIZACAO", "AUTORIZACAO"]),
-        )
-        col_csv_comprovante = r1c4.selectbox(
-            "Nº COMPROVANTE DE VENDAS ↔ REF. HOST2",
-            cols_csv,
-            index=localizar_coluna_padrao(
-                cols_csv,
-                [
-                    "NO DO COMPROVANTE DE VENDAS",
-                    "N DO COMPROVANTE DE VENDAS",
-                    "NUMERO DO COMPROVANTE DE VENDAS",
-                    "COMPROVANTE DE VENDAS",
-                    "COMPROVANTE",
-                ],
-            ),
-        )
-
-        r2c1, r2c2, r2c3, r2c4 = st.columns(4)
-        col_csv_parcela = r2c1.selectbox(
-            "PARCELA ↔ PARCELAS",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["PARCELA", "PARCELAS"]),
-        )
-        col_csv_produto = r2c2.selectbox(
-            "PRODUTO ↔ BANDEIRA",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["PRODUTO", "BANDEIRA"]),
-        )
-        col_csv_valor_bruto = r2c3.selectbox(
-            "VALOR BRUTO ↔ VALOR",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["VALOR BRUTO", "VALOR"]),
-        )
-        col_csv_prev_pagto = r2c4.selectbox(
-            "PREVISÃO DE PAGAMENTO → Atribuição FB75",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["PREVISAO DE PAGAMENTO", "PREVISAO PAGAMENTO"]),
-        )
-
-    # Pre-processamento e indexacao do CSV
-    df_csv_proc = df_csv_raw.copy()
-    df_csv_proc["_AUTH_EXATA"] = df_csv_proc[col_csv_autorizacao].apply(normalizar_codigo_chave)
-    df_csv_proc["_AUTH_SEM_ZERO"] = df_csv_proc[col_csv_autorizacao].apply(chave_sem_zeros)
-    df_csv_proc["_COMP_INFO"] = df_csv_proc[col_csv_comprovante].apply(interpretar_comprovante_10)
-    df_csv_proc["_COMP_10"] = df_csv_proc["_COMP_INFO"].apply(lambda d: d["prefixo_10"])
-    df_csv_proc["_DT_VENDA"] = df_csv_proc[col_csv_data_venda].apply(converter_data_segura)
-    df_csv_proc["_DT_PREV"] = df_csv_proc[col_csv_prev_pagto].apply(converter_data_segura)
-    df_csv_proc["_VALOR_NUM"] = df_csv_proc[col_csv_valor_bruto].apply(limpar_valor_brl)
-    df_csv_proc["_OPERADORA_NORM"] = df_csv_proc[col_csv_operadora].apply(normalizar_adquirente)
-    df_csv_proc["_OPERADORA_RAW"] = df_csv_proc[col_csv_operadora].apply(normalizar_texto)
-    df_csv_proc["_PRODUTO_NORM"] = df_csv_proc[col_csv_produto].apply(normalizar_bandeira)
-    df_csv_proc["_PRODUTO_RAW"] = df_csv_proc[col_csv_produto].apply(normalizar_texto)
-
-    # Filtra linhas elegiveis no XLSM
-    mask = df_adq["STATUS"].apply(normalizar_chave_coluna) == normalizar_chave_coluna(filtro_status)
-    if apenas_confirmadas and "STATUS TRANSACAO" in df_adq.columns:
-        mask = mask & (df_adq["STATUS TRANSACAO"].apply(normalizar_chave_coluna) == "CONFIRMADA")
-
-    df_filtrado = df_adq[mask].copy()
-
-    lote_conciliado = []
-    lote_divergente = []
-
-    for idx, row in df_filtrado.iterrows():
-        linha_excel = idx + 1
-        cliente = normalizar_id_cliente(row["SAP"])
-        valor_xlsm = limpar_valor_brl(row["VALOR"])
-        band_xlsm_raw = normalizar_texto(row["BANDEIRA"])
-        band_norm = normalizar_bandeira(band_xlsm_raw)
-        qtd_parcelas = max(1, int(normalizar_id_cliente(row["PARCELAS"]) or "1"))
-
-        pedido_raw = normalizar_texto(row["PEDIDOS"])
-        auth_exata = normalizar_codigo_chave(row["PEDIDOS"])
-        auth_sem_zero = chave_sem_zeros(row["PEDIDOS"])
-
-        info_host2 = (
-            interpretar_comprovante_10(row[col_xlsm_ref_host2])
-            if col_xlsm_ref_host2
-            else {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
-        )
-        ref_host2_10 = info_host2["prefixo_10"]
-
-        dt_venda_xlsm = converter_data_segura(row["TRANSACAO"])
-        data_venda_xlsm_br = dt_venda_xlsm.strftime("%d/%m/%Y") if pd.notna(dt_venda_xlsm) else ""
-
-        adq_xlsm_raw = normalizar_texto(row[col_xlsm_adquirente]) if col_xlsm_adquirente else ""
-        adq_xlsm_norm = normalizar_adquirente(adq_xlsm_raw) if col_xlsm_adquirente else ""
-        conta_razao = mapa_contas.get(band_norm, "")
-
-        # 1. Busca no CSV por NUMERO DE AUTORIZACAO == PEDIDOS
-        grupo_auth = df_csv_proc[df_csv_proc["_AUTH_EXATA"] == auth_exata].copy() if auth_exata else pd.DataFrame()
-        if grupo_auth.empty and auth_sem_zero:
-            grupo_auth = df_csv_proc[df_csv_proc["_AUTH_SEM_ZERO"] == auth_sem_zero].copy()
-
-        motivos = []
-
-        if not cliente:
-            motivos.append("Código do cliente SAP ausente no XLSM")
-        if not conta_razao:
-            motivos.append(f"Bandeira '{band_norm}' sem Conta do Razão mapeada")
-        if not auth_exata:
-            motivos.append("Número do pedido/autorização vazio no XLSM")
-        if valor_xlsm <= 0:
-            motivos.append("Valor inválido ou zerado no XLSM")
-
-        if grupo_auth.empty:
-            motivos.append("PEDIDOS / Nº de autorização não encontrado no CSV")
-            lote_divergente.append(
-                {
-                    "Linha_Excel": linha_excel,
-                    "Cliente_SAP": cliente,
-                    "Pedido_Autorizacao": pedido_raw,
-                    "Ref_Host2_XLSM_10": ref_host2_10,
-                    "Comprovante_CSV_10": "Não encontrado",
-                    "Adquirente_XLSM": adq_xlsm_raw,
-                    "Operadora_CSV": "Não encontrado",
-                    "Bandeira_XLSM": band_xlsm_raw,
-                    "Produto_CSV": "Não encontrado",
-                    "Data_Venda_XLSM": data_venda_xlsm_br,
-                    "Data_Venda_CSV": "Não encontrado",
-                    "Valor_XLSM": valor_xlsm,
-                    "Valor_Somado_CSV": 0.0,
-                    "Diferenca_Valor": round(valor_xlsm, 2),
-                    "Parcelas_XLSM": qtd_parcelas,
-                    "Parcelas_CSV": 0,
-                    "Datas_Previsao_CSV": "",
-                    "Motivo_Divergencia": " | ".join(motivos),
-                }
-            )
-            continue
-
-        # 2. Conferencia Nº DO COMPROVANTE DE VENDAS (CSV) == REF. HOST2 (XLSM) (10 primeiros caracteres)
-        grupo_csv = grupo_auth.copy()
-        if col_xlsm_ref_host2 and ref_host2_10:
-            mask_comp = grupo_auth["_COMP_INFO"].apply(lambda d: comprovantes_batem(info_host2, d))
-            sub_comp = grupo_auth[mask_comp].copy()
-            if not sub_comp.empty:
-                grupo_csv = sub_comp
-            else:
-                comp_csv_encontrados = ", ".join(sorted({c for c in grupo_auth["_COMP_10"] if c}))
-                motivos.append(
-                    f"Comprovante divergente nos 10 primeiros caracteres (REF. HOST2 XLSM: '{ref_host2_10}' vs CSV: '{comp_csv_encontrados or 'Vazio'}')"
-                )
-
-        comp_csv_10_str = ", ".join(sorted({c for c in grupo_csv["_COMP_10"] if c}))
-
-        # 3. Conferencia DATA DA VENDA (CSV) == TRANSACAO (XLSM)
-        datas_csv_validas = grupo_csv["_DT_VENDA"].dropna()
-        datas_csv_unicas = sorted({d.strftime("%d/%m/%Y") for d in datas_csv_validas})
-        data_venda_csv_str = ", ".join(datas_csv_unicas) if datas_csv_unicas else "Inválida"
-
-        if pd.isna(dt_venda_xlsm) or datas_csv_validas.empty:
-            motivos.append(f"Data da venda ausente ou inválida (XLSM: {data_venda_xlsm_br} | CSV: {data_venda_csv_str})")
-        elif len(datas_csv_unicas) > 1 or datas_csv_validas.iloc[0].date() != dt_venda_xlsm.date():
-            motivos.append(f"Data da venda divergente (TRANSACAO XLSM: {data_venda_xlsm_br} vs CSV: {data_venda_csv_str})")
-
-        # 4. Conferencia OPERADORA DO CARTÃO (CSV) == ADQUIRENTE (XLSM)
-        operadoras_csv_norm = sorted({op for op in grupo_csv["_OPERADORA_NORM"] if op})
-        operadoras_csv_raw = ", ".join(sorted({op for op in grupo_csv["_OPERADORA_RAW"] if op}))
-        if col_xlsm_adquirente and adq_xlsm_norm:
-            if not operadoras_csv_norm or any(op != adq_xlsm_norm for op in operadoras_csv_norm):
-                motivos.append(
-                    f"Adquirente divergente (XLSM: {adq_xlsm_raw} vs CSV: {operadoras_csv_raw or 'Vazio'})"
-                )
-
-        # 5. Conferencia PRODUTO (CSV) == BANDEIRA (XLSM)
-        produtos_csv_norm = sorted({pr for pr in grupo_csv["_PRODUTO_NORM"] if pr})
-        produtos_csv_raw = ", ".join(sorted({pr for pr in grupo_csv["_PRODUTO_RAW"] if pr}))
-        if band_norm:
-            if not produtos_csv_norm or any(pr != band_norm for pr in produtos_csv_norm):
-                motivos.append(
-                    f"Produto/Bandeira divergente (BANDEIRA XLSM: {band_xlsm_raw} vs PRODUTO CSV: {produtos_csv_raw or 'Vazio'})"
-                )
-
-        # 6. Conferencia VALOR BRUTO somado (CSV) == VALOR (XLSM)
-        soma_csv = round(float(grupo_csv["_VALOR_NUM"].sum()), 2)
-        diferenca_val = round(valor_xlsm - soma_csv, 2)
-        if abs(diferenca_val) > 0.01:
-            motivos.append(
-                f"Valor divergente (XLSM: R$ {formatar_valor_brl(valor_xlsm)} vs Soma CSV: R$ {formatar_valor_brl(soma_csv)})"
-            )
-
-        # 7. Conferencia PARCELA (CSV) == PARCELAS (XLSM) e ordenacao pela PREVISÃO DE PAGAMENTO
-        grupo_csv = grupo_csv.sort_values(by=["_DT_PREV"], na_position="last")
-        datas_prev_dt = list(grupo_csv["_DT_PREV"])
-        datas_prev_br = [d.strftime("%d/%m/%Y") if pd.notna(d) else "" for d in datas_prev_dt]
-
-        if any(not d for d in datas_prev_br):
-            motivos.append("Existe parcela sem data de PREVISÃO DE PAGAMENTO válida no CSV")
-
-        total_parc_col_csv = extrair_total_parcelas_csv(grupo_csv[col_csv_parcela])
-        if len(grupo_csv) != qtd_parcelas:
-            motivos.append(
-                f"Quantidade de parcelas divergente (PARCELAS XLSM: {qtd_parcelas}x vs linhas CSV: {len(grupo_csv)}x)"
-            )
-        elif total_parc_col_csv is not None and total_parc_col_csv != qtd_parcelas:
-            motivos.append(
-                f"Coluna PARCELA do CSV ({total_parc_col_csv}x) diverge de PARCELAS do XLSM ({qtd_parcelas}x)"
-            )
-
-        if motivos:
-            lote_divergente.append(
-                {
-                    "Linha_Excel": linha_excel,
-                    "Cliente_SAP": cliente,
-                    "Pedido_Autorizacao": pedido_raw,
-                    "Ref_Host2_XLSM_10": ref_host2_10,
-                    "Comprovante_CSV_10": comp_csv_10_str,
-                    "Adquirente_XLSM": adq_xlsm_raw,
-                    "Operadora_CSV": operadoras_csv_raw,
-                    "Bandeira_XLSM": band_xlsm_raw,
-                    "Produto_CSV": produtos_csv_raw,
-                    "Data_Venda_XLSM": data_venda_xlsm_br,
-                    "Data_Venda_CSV": data_venda_csv_str,
-                    "Valor_XLSM": valor_xlsm,
-                    "Valor_Somado_CSV": soma_csv,
-                    "Diferenca_Valor": diferenca_val,
-                    "Parcelas_XLSM": qtd_parcelas,
-                    "Parcelas_CSV": len(grupo_csv),
-                    "Datas_Previsao_CSV": " | ".join(d for d in datas_prev_br if d),
-                    "Motivo_Divergencia": " | ".join(motivos),
-                }
-            )
-            continue
-
-        # Define valores das parcelas usando os valores do CSV ordenados pela Previsao de Pagamento
-        parcelas_csv_vals = [round(float(v), 2) for v in grupo_csv["_VALOR_NUM"].tolist()]
-        if round(sum(parcelas_csv_vals), 2) != valor_xlsm:
-            ajuste_centavos = round(valor_xlsm - sum(parcelas_csv_vals), 2)
-            parcelas_csv_vals[-1] = round(parcelas_csv_vals[-1] + ajuste_centavos, 2)
-
-        # Operadora CSV em maiusculas, sem pontos ou tracos (ex.: GETNET, PAGARME, STONE) para coluna Texto das parcelas
-        operadoras_itens_lista = [
-            op if op else adq_xlsm_norm for op in grupo_csv["_OPERADORA_NORM"].tolist()
-        ]
-        operadora_exibicao = ", ".join(sorted(set(operadoras_itens_lista)))
-        texto_cabecalho = f"CRÉDITO {band_norm}"[:50]
-
-        # Atribuicao da grade inferior do SAP FB75: BANDEIRA + DATA (dd/mm/aaaa) (max 18 chars do campo ZUONR)
-        atribuicoes_itens_lista = [
-            f"{band_norm} {d}"[:18] for d in datas_prev_br
-        ]
-
-        lote_conciliado.append(
-            {
-                "Linha_Excel": linha_excel,
-                "empresa": empresa,
-                "cliente_sap": cliente,
-                "adquirente": operadora_exibicao,
-                "comprovante_10_chars": ref_host2_10 or comp_csv_10_str,
-                "data_venda_dt": dt_venda_xlsm,
-                "data_doc_e_lcto": data_venda_xlsm_br,
-                "referencia": pedido_raw,
-                "valor_total": formatar_valor_brl(valor_xlsm),
-                "valor_total_num": valor_xlsm,
-                "texto_cabecalho": texto_cabecalho,
-                "texto": texto_cabecalho,
-                "conta_razao": conta_razao,
-                "dc": "Débito",
-                "qtd_parcelas": qtd_parcelas,
-                "valores_parcelas": resumir_parcelas_brl(parcelas_csv_vals),
-                "parcelas_lista": parcelas_csv_vals,
-                "atribuicao_parcelas": " | ".join(atribuicoes_itens_lista),
-                "atribuicoes_lista": atribuicoes_itens_lista,
-                "texto_parcelas_csv": operadora_exibicao,
-                "textos_itens_lista": operadoras_itens_lista,
-                "frm_pgto": "8",
-                "atrib_detalhe": "CONCILIAÇÃO CAR",
-                "Status_Conciliacao": "OK - Batido",
-            }
-        )
-
-    df_ok = pd.DataFrame(lote_conciliado)
-    df_div = pd.DataFrame(lote_divergente)
-
-    total_avaliados = len(df_ok) + len(df_div)
-    if total_avaliados == 0:
-        st.info(f"Nenhuma linha encontrada com STATUS = '{filtro_status}' na aba '{aba_selecionada}'.")
-    else:
-        soma_ok = float(df_ok["valor_total_num"].sum()) if not df_ok.empty else 0.0
-        total_linhas_sap = int(df_ok["qtd_parcelas"].sum()) if not df_ok.empty else 0
-
-        cards_html = "\n".join(
-            [
-                '<div class="sin-kpi-grid">',
-                '<div class="sin-kpi green">',
-                '<div class="sin-kpi-label">Conciliados (Batem 100%)</div>',
-                f'<div class="sin-kpi-value">{len(df_ok)} de {total_avaliados}</div>',
-                "</div>",
-                '<div class="sin-kpi red">',
-                '<div class="sin-kpi-label">Divergências (Não Batem)</div>',
-                f'<div class="sin-kpi-value">{len(df_div)}</div>',
-                "</div>",
-                '<div class="sin-kpi gold">',
-                '<div class="sin-kpi-label">Valor Total Aprovado p/ SAP</div>',
-                f'<div class="sin-kpi-value">R$ {formatar_valor_brl(soma_ok)}</div>',
-                "</div>",
-                '<div class="sin-kpi">',
-                '<div class="sin-kpi-label">Parcelas (Linhas SAP)</div>',
-                f'<div class="sin-kpi-value">{total_linhas_sap}</div>',
-                "</div>",
-                "</div>",
-            ]
-        )
-        st.markdown(cards_html, unsafe_allow_html=True)
-
-        aba_aprovados, aba_divergencias = st.tabs(
-            [
-                f"✅ Conciliados — Prontos para SAP FB75 ({len(df_ok)})",
-                f"⚠️ Divergências — Não Batem ({len(df_div)})",
-            ]
-        )
-
-        with aba_aprovados:
-            if df_ok.empty:
-                st.warning("Nenhum lançamento bateu 100% entre o Excel e o CSV. Verifique a aba de Divergências ao lado.")
-            else:
-                cols_ocultar = {
-                    "data_venda_dt",
-                    "parcelas_lista",
-                    "atribuicoes_lista",
-                    "textos_itens_lista",
-                    "valor_total_num",
-                    "texto",
-                }
-                cols_exibir_ok = [c for c in df_ok.columns if c not in cols_ocultar]
-                st.dataframe(df_ok[cols_exibir_ok], use_container_width=True)
-
-                itens_validos = [r.to_dict() for _, r in df_ok.iterrows()]
-                vbs_bytes = gerar_script_vbs(
-                    itens_validos,
-                    pre_editar=modo_acao.startswith("Pré-editar"),
-                    usuario_painel=st.session_state.get("usuario_logado", "tnieva"),
-                )
-                st.download_button(
-                    label=f"⬇️ Baixar Robô SAP Pronto ({len(itens_validos)} lançamentos conciliados) — executar_fb75.vbs",
-                    data=vbs_bytes,
-                    file_name=f"executar_fb75_{datetime.now().strftime('%Y%m%d_%H%M')}.vbs",
-                    mime="application/octet-stream",
-                )
-
-        with aba_divergencias:
-            if df_div.empty:
-                st.success("Nenhuma divergência encontrada! Todos os registros avaliados bateram entre o XLSM e o CSV.")
-            else:
-                st.warning(
-                    f"Foram encontrados **{len(df_div)}** registro(s) com divergência. "
-                    "Esses itens foram bloqueados do robô SAP. Exporte a planilha abaixo para investigar os motivos."
-                )
-                st.dataframe(df_div, use_container_width=True)
-
-                excel_div_bytes = gerar_excel_divergencias(df_div)
-                st.download_button(
-                    label=f"📊 Exportar Divergências em Excel ({len(df_div)} registros) — divergencias_conciliacao.xlsx",
-                    data=excel_div_bytes,
-                    file_name=f"divergencias_conciliacao_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                )
-
-st.markdown(
-    '<div class="sin-footer">S.I.N. Implant System • Contas a Receber • Automação SAP ECC (FB75)</div>',
-    unsafe_allow_html=True,
-)
+        "
