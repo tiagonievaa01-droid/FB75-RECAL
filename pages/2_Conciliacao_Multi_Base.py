@@ -3,6 +3,7 @@ import os
 import re
 import hmac
 import zipfile
+import importlib
 import unicodedata
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
@@ -13,8 +14,6 @@ import streamlit as st
 # ==============================================================================
 # PÁGINA 2: CONCILIAÇÃO MULTI-BASE + AUTOMAÇÃO SAP ECC FB75
 # Arquivo: pages/2_Conciliacao_Multi_Base.py
-# Preserva o app.py original (Página 1) intacto e aplica a identidade visual
-# original da S.I.N. Implant System (s.i.n.-logo-rgb-colorido.png + cores v1).
 # ==============================================================================
 
 st.set_page_config(
@@ -24,12 +23,16 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+import tema_sin
+
+importlib.reload(tema_sin)
 from tema_sin import (
     aplicar_tema_sin,
     renderizar_cabecalho_sin,
     renderizar_logo_sidebar,
     renderizar_rodape_sin,
 )
+from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 
 aplicar_tema_sin()
 
@@ -43,96 +46,6 @@ CONTAS_RAZAO_PADRAO = {
     "MASTERCARD": "112026",
     "ELO": "112028",
 }
-
-
-# ==============================================================================
-# IDENTIDADE VISUAL ORIGINAL (LOGO + CORES S.I.N. IMPLANT SYSTEM)
-# ==============================================================================
-def aplicar_identidade_visual_sin():
-    if os.path.exists(LOGO_SIN):
-        try:
-            st.logo(LOGO_SIN)
-        except Exception:
-            pass
-
-    st.markdown(
-        """
-        <style>
-        .stApp {
-            background-color: #F4F6F9;
-            color: #1E293B;
-        }
-        section[data-testid="stSidebar"] {
-            background-color: #FFFFFF;
-            border-right: 1px solid #E1E9EF;
-        }
-        .sin-banner {
-            background: linear-gradient(90deg, #1667AE 0%, #1A75C4 85%, #F9942E 100%);
-            padding: 16px 24px;
-            border-radius: 10px;
-            color: #FFFFFF;
-            margin-bottom: 18px;
-            box-shadow: 0 2px 8px rgba(22, 103, 174, 0.14);
-        }
-        .sin-banner h2 {
-            color: #FFFFFF !important;
-            margin: 0;
-            font-size: 1.4rem;
-            font-weight: 700;
-        }
-        .sin-banner p {
-            color: #EEF5FC !important;
-            margin: 4px 0 0 0;
-            font-size: 0.88rem;
-        }
-        div[data-testid="stMetric"] {
-            background-color: #FFFFFF;
-            border: 1px solid #E1E9EF;
-            border-top: 4px solid #1667AE;
-            padding: 14px 18px;
-            border-radius: 8px;
-            box-shadow: 0 1px 4px rgba(16, 80, 144, 0.06);
-        }
-        .stButton > button, .stDownloadButton > button {
-            background-color: #1667AE !important;
-            color: #FFFFFF !important;
-            border: none !important;
-            border-radius: 6px !important;
-            font-weight: 600 !important;
-        }
-        .stButton > button:hover, .stDownloadButton > button:hover {
-            background-color: #1A75C4 !important;
-            border-bottom: 2px solid #F9942E !important;
-        }
-        button[data-baseweb="tab"][aria-selected="true"] {
-            color: #1667AE !important;
-            border-bottom-color: #F9942E !important;
-            font-weight: 700 !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def renderizar_cabecalho_sin(subtitulo: str):
-    c_logo, c_tit = st.columns([1.2, 5.8])
-    with c_logo:
-        if os.path.exists(LOGO_SIN):
-            st.image(LOGO_SIN, use_container_width=True)
-    with c_tit:
-        st.markdown(
-            f"""
-            <div class="sin-banner">
-                <h2>Portal de Conciliação e Baixa SAP ECC — FB75</h2>
-                <p>{subtitulo}</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-
-from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 
 
 # ==============================================================================
@@ -564,14 +477,6 @@ def executar_conciliacao_multibase(
 
 # ==============================================================================
 # GERADOR DE VBSCRIPT OFICIAL DA V2.0 (PRESERVADO 100%)
-# - Modal Empresa BKPF-BUKRS = 1000
-# - Deteccao dinamica de separador de data ('.' ou '/')
-# - SetCellDirect / SetTextoItemCell com rolagem vertical e horizontal
-# - Pula VALUT (Dt. efetiva) e TXJCD (Domicilio fiscal)
-# - ConfirmarAvisos + Semaforo Verde (S_TL_G)
-# - Abas Pagamentos (8) e Detalhe (CONCILIACAO CAR)
-# - Gravar Definitivo (Ctrl+S) ou Pre-editar (tbar[1]/btn[13])
-# - Log local resultado_fb75_*.txt em 10 colunas
 # ==============================================================================
 def _vbs_esc(texto) -> str:
     return str(texto or "").replace('"', '""').strip()
@@ -609,7 +514,7 @@ def gerar_vbscript_fb75_homologado(
         "",
         'Set fso = CreateObject("Scripting.FileSystemObject")',
         'ts = Year(Now) & Right("0" & Month(Now), 2) & Right("0" & Day(Now), 2) & "_" & Right("0" & Hour(Now), 2) & Right("0" & Minute(Now), 2) & Right("0" & Second(Now), 2)',
-        'logPath = fso.GetParentFolderName(WScript.ScriptFullName) & "\resultado_fb75_" & ts & ".txt"',
+        'logPath = fso.GetParentFolderName(WScript.ScriptFullName) & "\\resultado_fb75_" & ts & ".txt"',
         "Set logFile = fso.CreateTextFile(logPath, True)",
         'logFile.WriteLine "Usuario_SAP;Ambiente_SAP;Linha_Excel;Cliente;Referencia_Pedido;Valor_Total;Parcelas;Numero_Documento_SAP;Status;Detalhe_SAP"',
         "",
@@ -796,18 +701,18 @@ def gerar_vbscript_fb75_homologado(
 # INTERFACE PRINCIPAL DA PÁGINA 2
 # ==============================================================================
 def main():
-    aplicar_identidade_visual_sin()
+    aplicar_tema_sin()
     if not verificar_autenticacao():
         return
 
     renderizar_cabecalho_sin(
-    titulo="Portal de Conciliação e Baixa SAP ECC — FB75",
-    subtitulo="Conciliação Automática Multi-Base (GetNet, Stone, Pagar.me) × Equals × Gateways × Base ID SAP",
+        titulo="Portal de Conciliação e Baixa SAP ECC — FB75",
+        subtitulo="Conciliação Automática Multi-Base (GetNet, Stone, Pagar.me) × Equals × Gateways × Base ID SAP",
     )
 
     with st.sidebar:
+        renderizar_logo_sidebar()
         if st.session_state.get("usuario_logado"):
-            renderizar_logo_sidebar()
             renderizar_controle_usuario_sidebar()
             st.divider()
 
@@ -923,6 +828,8 @@ def main():
                 )
             else:
                 st.success("Zero pendências! 100% do lote conciliado.")
+
+    renderizar_rodape_sin()
 
 
 if __name__ == "__main__":
