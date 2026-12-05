@@ -127,11 +127,18 @@ def renderizar_cabecalho_sin(subtitulo: str):
 # AUTENTICAÇÃO COMPATÍVEL COM ST.SECRETS["AUTH"] (V1/V2) E AUTH_USER
 # ==============================================================================
 def verificar_autenticacao() -> bool:
-    if st.session_state.get("autenticado"):
+    # 1. Reaproveita sessao ja autenticada na Pagina 1 (app.py) ou na Pagina 2
+    chaves_sessao_ok = ("autenticado", "authenticated", "logged_in", "logado", "auth_ok")
+    if any(bool(st.session_state.get(k)) for k in chaves_sessao_ok):
         return True
 
-    has_auth_dict = "auth" in st.secrets
-    has_auth_flat = "auth_user" in st.secrets
+    # 2. Protege leitura de st.secrets (evita erro no Codespaces sem secrets.toml)
+    try:
+        has_auth_dict = "auth" in st.secrets and hasattr(st.secrets["auth"], "items")
+        has_auth_flat = "auth_user" in st.secrets and "auth_pass" in st.secrets
+    except Exception:
+        return True
+
     if not has_auth_dict and not has_auth_flat:
         return True
 
@@ -145,16 +152,34 @@ def verificar_autenticacao() -> bool:
             entrar = st.form_submit_button("Acessar Painel SAP FB75", use_container_width=True)
             if entrar:
                 u_clean = usuario.strip()
+                u_lower = u_clean.lower()
+                s_clean = senha.strip()
                 ok = False
-                if has_auth_dict and u_clean in st.secrets["auth"]:
-                    ok = hmac.compare_digest(senha, str(st.secrets["auth"][u_clean]))
+
+                if has_auth_dict:
+                    auth_map = {str(k).strip().lower(): str(v).strip() for k, v in st.secrets["auth"].items()}
+                    if u_lower in auth_map:
+                        ok = hmac.compare_digest(s_clean, auth_map[u_lower]) or hmac.compare_digest(
+                            senha, auth_map[u_lower]
+                        )
+                    elif ("user" in auth_map or "username" in auth_map) and (
+                        "password" in auth_map or "pass" in auth_map
+                    ):
+                        cfg_u = auth_map.get("user") or auth_map.get("username", "")
+                        cfg_p = auth_map.get("password") or auth_map.get("pass", "")
+                        ok = hmac.compare_digest(u_lower, cfg_u.lower()) and (
+                            hmac.compare_digest(s_clean, cfg_p) or hmac.compare_digest(senha, cfg_p)
+                        )
                 elif has_auth_flat:
-                    u_ok = hmac.compare_digest(u_clean, str(st.secrets["auth_user"]))
-                    p_ok = hmac.compare_digest(senha, str(st.secrets["auth_pass"]))
+                    u_ok = hmac.compare_digest(u_lower, str(st.secrets["auth_user"]).strip().lower())
+                    p_ok = hmac.compare_digest(s_clean, str(st.secrets["auth_pass"]).strip()) or hmac.compare_digest(
+                        senha, str(st.secrets["auth_pass"])
+                    )
                     ok = u_ok and p_ok
 
                 if ok:
                     st.session_state["autenticado"] = True
+                    st.session_state["authenticated"] = True
                     st.session_state["usuario_logado"] = u_clean
                     st.rerun()
                 else:
