@@ -18,7 +18,7 @@ def _logo_base64(caminho: str = LOGO_SIN) -> str:
         return base64.b64encode(f.read()).decode("utf-8")
 
 
-def aplicar_tema_sin() -> None:
+def aplicar_tema_sin(*args, **kwargs) -> None:
     st.markdown(
         f"""
         <style>
@@ -61,7 +61,7 @@ def aplicar_tema_sin() -> None:
             color: #FFFFFF !important;
         }}
 
-        /* Badge do usuário logado (tnieva) legível sobre fundo branco */
+        /* Badge do utilizador logado legível sobre fundo branco */
         [data-testid="stSidebar"] code {{
             background-color: #FFFFFF !important;
             color: #D95D13 !important;
@@ -109,7 +109,7 @@ def aplicar_tema_sin() -> None:
             margin-bottom: 14px;
         }}
 
-        /* Card Branco Principal (idêntico à tela app) */
+        /* Card Branco Principal (Laranja em cima, Vermelho embaixo) */
         .sin-hero-card {{
             background: #FFFFFF;
             border-top: 5px solid {COR_LARANJA_TOPO};
@@ -222,9 +222,10 @@ def aplicar_tema_sin() -> None:
 
 
 def renderizar_cabecalho_sin(
-    titulo: str,
-    subtitulo: str,
+    titulo: str = "Automação SAP ECC — Conciliação & Baixa de Cartões (FB75)",
+    subtitulo: str = "Cruzamento Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv) com atribuição por previsão de pagamento e trava de semáforo verde",
     etiqueta: str = "S.I.N. IMPLANT SYSTEM • CONTAS A RECEBER",
+    **kwargs,
 ) -> None:
     b64 = _logo_base64()
     img_html = f'<img src="data:image/png;base64,{b64}" alt="S.I.N. Implant System">' if b64 else ""
@@ -241,7 +242,7 @@ def renderizar_cabecalho_sin(
     )
 
 
-def renderizar_logo_sidebar() -> None:
+def renderizar_logo_sidebar(*args, **kwargs) -> None:
     b64 = _logo_base64()
     if b64:
         st.markdown(
@@ -250,7 +251,7 @@ def renderizar_logo_sidebar() -> None:
         )
 
 
-def renderizar_rodape_sin() -> None:
+def renderizar_rodape_sin(*args, **kwargs) -> None:
     st.markdown(
         '<div class="sin-footer">S.I.N. Implant System • Contas a Receber • Automação SAP ECC (FB75)</div>',
         unsafe_allow_html=True,
