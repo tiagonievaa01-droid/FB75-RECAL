@@ -1,6 +1,8 @@
+import os
 import io
 import re
 import hmac
+import base64
 import zipfile
 import unicodedata
 import datetime
@@ -21,226 +23,255 @@ st.set_page_config(
 # ==============================================================================
 SIN_CSS = """
 <style>
-    /* Fundo geral da aplicação */
-    .stApp {
-        background-color: #F4F6F9;
-    }
+.stApp {
+    background-color: #F4F6F9;
+}
 
-    header[data-testid="stHeader"] {
-        background: transparent;
-    }
+header[data-testid="stHeader"] {
+    background: transparent;
+}
 
-    /* Espaçamento superior para evitar corte no cabeçalho */
-    .block-container {
-        padding-top: 2.2rem !important;
-        padding-bottom: 2.5rem !important;
-        max-width: 1220px;
-    }
+.block-container {
+    padding-top: 2.2rem !important;
+    padding-bottom: 2.5rem !important;
+    max-width: 1220px;
+}
 
-    /* Barra lateral azul corporativo S.I.N. */
-    section[data-testid="stSidebar"] {
-        background-color: #00457C !important;
-        border-right: 1px solid #00335E;
-    }
+/* Barra lateral azul corporativo S.I.N. */
+section[data-testid="stSidebar"] {
+    background-color: #00457C !important;
+    border-right: 1px solid #00335E;
+}
 
-    section[data-testid="stSidebar"] * {
-        color: #FFFFFF !important;
-    }
+section[data-testid="stSidebar"] * {
+    color: #FFFFFF !important;
+}
 
-    [data-testid="stSidebarNav"] a,
-    [data-testid="stSidebarNavItems"] a {
-        border-radius: 8px;
-        margin: 3px 10px;
-        padding: 8px 12px;
-        transition: background 0.2s ease;
-    }
+[data-testid="stSidebarNav"] a,
+[data-testid="stSidebarNavItems"] a {
+    border-radius: 8px;
+    margin: 3px 10px;
+    padding: 8px 12px;
+    transition: background 0.2s ease;
+}
 
-    [data-testid="stSidebarNav"] a:hover,
-    [data-testid="stSidebarNavItems"] a:hover {
-        background-color: rgba(255, 255, 255, 0.12) !important;
-    }
+[data-testid="stSidebarNav"] a:hover,
+[data-testid="stSidebarNavItems"] a:hover {
+    background-color: rgba(255, 255, 255, 0.12) !important;
+}
 
-    [data-testid="stSidebarNav"] a[aria-current="page"],
-    [data-testid="stSidebarNavItems"] a[aria-current="page"] {
-        background-color: rgba(255, 255, 255, 0.16) !important;
-        font-weight: 600 !important;
-    }
+[data-testid="stSidebarNav"] a[aria-current="page"],
+[data-testid="stSidebarNavItems"] a[aria-current="page"] {
+    background-color: rgba(255, 255, 255, 0.18) !important;
+    font-weight: 600 !important;
+}
 
-    /* Substitui 'app' no link do canto esquerdo por 'Montar XLSM' */
-    [data-testid="stSidebarNav"] ul li:first-child a span,
-    [data-testid="stSidebarNavItems"] li:first-child a span,
-    a[data-testid="stSidebarNavLink"]:first-of-type span {
-        font-size: 0 !important;
-        visibility: hidden;
-    }
+/* Renomeia SOMENTE o primeiro item ('app') para 'Montar XLSM' sem ocultar os demais links */
+[data-testid="stSidebarNavItems"] > li:first-child a span,
+[data-testid="stSidebarNav"] ul > li:first-child a span {
+    font-size: 0 !important;
+}
 
-    [data-testid="stSidebarNav"] ul li:first-child a span::after,
-    [data-testid="stSidebarNavItems"] li:first-child a span::after,
-    a[data-testid="stSidebarNavLink"]:first-of-type span::after {
-        content: "Montar XLSM";
-        font-size: 0.92rem !important;
-        visibility: visible !important;
-        color: #FFFFFF !important;
-        font-weight: 600 !important;
-    }
+[data-testid="stSidebarNavItems"] > li:first-child a span::after,
+[data-testid="stSidebarNav"] ul > li:first-child a span::after {
+    content: "Montar XLSM";
+    font-size: 0.92rem !important;
+    color: #FFFFFF !important;
+    font-weight: 500 !important;
+}
 
-    /* Cartão de Cabeçalho Corporativo S.I.N. */
-    .sin-header-card {
-        background-color: #FFFFFF;
-        border-top: 4px solid #F37021;
-        border-bottom: 4px solid #D01E28;
-        border-radius: 14px;
-        padding: 26px 34px 22px 34px;
-        margin-bottom: 24px;
-        box-shadow: 0 3px 14px rgba(11, 30, 54, 0.06);
-    }
+/* Cartão de Cabeçalho Corporativo S.I.N. */
+.sin-header-card {
+    background-color: #FFFFFF;
+    border-top: 4px solid #F37021;
+    border-bottom: 4px solid #D01E28;
+    border-radius: 14px;
+    padding: 26px 34px 22px 34px;
+    margin-bottom: 24px;
+    box-shadow: 0 3px 14px rgba(11, 30, 54, 0.06);
+}
 
-    .sin-badge {
-        display: inline-block;
-        border: 1px solid #F37021;
-        color: #F37021;
-        background-color: #FFFFFF;
-        border-radius: 999px;
-        padding: 4px 14px;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
-        margin-bottom: 16px;
-    }
+.sin-badge {
+    display: inline-block;
+    border: 1px solid #F37021;
+    color: #F37021;
+    background-color: #FFFFFF;
+    border-radius: 999px;
+    padding: 4px 14px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    margin-bottom: 16px;
+}
 
-    .sin-title {
-        color: #0B1E36;
-        font-size: 28px;
-        font-weight: 800;
-        line-height: 1.2;
-        margin: 0 0 10px 0;
-        letter-spacing: -0.01em;
-    }
+.sin-title {
+    color: #0B1E36;
+    font-size: 28px;
+    font-weight: 800;
+    line-height: 1.2;
+    margin: 0 0 10px 0;
+    letter-spacing: -0.01em;
+}
 
-    .sin-subtitle {
-        color: #64748B;
-        font-size: 13px;
-        font-weight: 500;
-        margin: 0 0 18px 0;
-    }
+.sin-subtitle {
+    color: #64748B;
+    font-size: 13px;
+    font-weight: 500;
+    margin: 0 0 16px 0;
+}
 
-    /* Cartão de Login Corporativo */
-    .sin-login-header {
-        color: #0B1E36;
-        font-size: 22px;
-        font-weight: 600;
-        margin-bottom: 10px;
-    }
+.sin-logo-wrap {
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+}
 
-    div[data-testid="stForm"] {
-        background-color: #F8FAFC;
-        border: 1px solid #CBD5E1;
-        border-radius: 12px;
-        padding: 24px 26px;
-        box-shadow: 0 2px 10px rgba(11, 30, 54, 0.04);
-    }
+.sin-logo-wrap img {
+    height: 34px;
+    width: auto;
+    object-fit: contain;
+    display: block;
+}
 
-    /* Inputs */
-    div[data-testid="stTextInput"] input {
-        background-color: #FFFFFF !important;
-        color: #0B1E36 !important;
-        border: 1px solid #CBD5E1 !important;
-        border-radius: 8px !important;
-    }
+/* Cartão de Login Corporativo */
+.sin-login-header {
+    color: #0B1E36;
+    font-size: 22px;
+    font-weight: 600;
+    margin-bottom: 10px;
+}
 
-    div[data-testid="stTextInput"] input:focus {
-        border-color: #00457C !important;
-        box-shadow: 0 0 0 2px rgba(0, 69, 124, 0.15) !important;
-    }
+div[data-testid="stForm"] {
+    background-color: #F8FAFC;
+    border: 1px solid #CBD5E1;
+    border-radius: 12px;
+    padding: 24px 26px;
+    box-shadow: 0 2px 10px rgba(11, 30, 54, 0.04);
+}
 
-    /* Botões principais S.I.N. */
-    button[kind="primary"],
-    [data-testid="baseButton-primary"],
-    [data-testid="stFormSubmitButton"] button {
-        background-color: #00457C !important;
-        color: #FFFFFF !important;
-        border: none !important;
-        border-bottom: 3px solid #D01E28 !important;
-        border-radius: 8px !important;
-        font-weight: 600 !important;
-        padding: 0.55rem 1.2rem !important;
-        transition: all 0.2s ease !important;
-    }
+/* Inputs */
+div[data-testid="stTextInput"] input {
+    background-color: #FFFFFF !important;
+    color: #0B1E36 !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 8px !important;
+}
 
-    button[kind="primary"]:hover,
-    [data-testid="baseButton-primary"]:hover,
-    [data-testid="stFormSubmitButton"] button:hover {
-        background-color: #00335E !important;
-        border-bottom-color: #F37021 !important;
-    }
+div[data-testid="stTextInput"] input:focus {
+    border-color: #00457C !important;
+    box-shadow: 0 0 0 2px rgba(0, 69, 124, 0.15) !important;
+}
 
-    /* Botão secundário na sidebar */
-    section[data-testid="stSidebar"] button {
-        background-color: rgba(255, 255, 255, 0.12) !important;
-        border: 1px solid rgba(255, 255, 255, 0.3) !important;
-        color: #FFFFFF !important;
-        border-radius: 8px !important;
-    }
+/* Botões principais S.I.N. */
+button[kind="primary"],
+[data-testid="baseButton-primary"],
+[data-testid="stFormSubmitButton"] button {
+    background-color: #00457C !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    border-bottom: 3px solid #D01E28 !important;
+    border-radius: 8px !important;
+    font-weight: 600 !important;
+    padding: 0.55rem 1.2rem !important;
+    transition: all 0.2s ease !important;
+}
 
-    section[data-testid="stSidebar"] button:hover {
-        background-color: #D01E28 !important;
-        border-color: #D01E28 !important;
-    }
+button[kind="primary"]:hover,
+[data-testid="baseButton-primary"]:hover,
+[data-testid="stFormSubmitButton"] button:hover {
+    background-color: #00335E !important;
+    border-bottom-color: #F37021 !important;
+}
 
-    /* Abas (Tabs) */
-    button[data-baseweb="tab"] {
-        font-weight: 600 !important;
-        color: #475569 !important;
-    }
+/* Botão secundário na sidebar */
+section[data-testid="stSidebar"] button {
+    background-color: rgba(255, 255, 255, 0.12) !important;
+    border: 1px solid rgba(255, 255, 255, 0.3) !important;
+    color: #FFFFFF !important;
+    border-radius: 8px !important;
+}
 
-    button[data-baseweb="tab"][aria-selected="true"] {
-        color: #00457C !important;
-    }
+section[data-testid="stSidebar"] button:hover {
+    background-color: #D01E28 !important;
+    border-color: #D01E28 !important;
+}
 
-    div[data-baseweb="tab-highlight"] {
-        background-color: #F37021 !important;
-    }
+/* Abas (Tabs) */
+button[data-baseweb="tab"] {
+    font-weight: 600 !important;
+    color: #475569 !important;
+}
 
-    /* Cards de Seção */
-    .sin-section-card {
-        background-color: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-left: 4px solid #00457C;
-        border-radius: 10px;
-        padding: 14px 18px;
-        margin-bottom: 16px;
-    }
+button[data-baseweb="tab"][aria-selected="true"] {
+    color: #00457C !important;
+}
+
+div[data-baseweb="tab-highlight"] {
+    background-color: #F37021 !important;
+}
+
+/* Cards de Seção */
+.sin-section-card {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-left: 4px solid #00457C;
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 16px;
+}
 </style>
 """
 st.markdown(SIN_CSS, unsafe_allow_html=True)
 
-# Logotipo oficial S.I.N. (emblema losango entrelaçado laranja/vermelho + S. I. N.)
-SIN_LOGO_SVG = """
-<div style="display:flex; align-items:center; gap:9px; margin-top:2px;">
-  <svg width="26" height="26" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M23.5 7.5L19.6 3.6C18.7 2.7 17.3 2.7 16.4 3.6L4.6 15.4C3.7 16.3 3.7 17.7 4.6 18.6L13.2 27.2C15.5 24.4 13.4 20.6 17.8 17.9C21.5 15.6 24.6 11.4 23.5 7.5Z" fill="#F37021"/>
-    <path d="M12.5 28.5L16.4 32.4C17.3 33.3 18.7 33.3 19.6 32.4L31.4 20.6C32.3 19.7 32.3 18.3 31.4 17.4L22.8 8.8C20.5 11.6 22.6 15.4 18.2 18.1C14.5 20.4 11.4 24.6 12.5 28.5Z" fill="#D01E28"/>
-  </svg>
-  <span style="font-family: 'Segoe UI', Arial, sans-serif; font-weight: 800; font-size: 16px; color: #00457C; letter-spacing: 0.06em;">
-    S. I. N.
-  </span>
-</div>
-"""
+
+@st.cache_data(show_spinner=False)
+def get_repo_logo_html() -> str:
+    """Localiza e carrega a imagem da logo salva no repositório."""
+    exts = (".png", ".jpg", ".jpeg", ".svg", ".webp")
+    search_dirs = [".", "assets", "images", "img", "static", "pages"]
+    candidates = []
+
+    for d in search_dirs:
+        if not os.path.isdir(d):
+            continue
+        for fname in os.listdir(d):
+            low = fname.lower()
+            if low.endswith(exts):
+                full_path = os.path.join(d, fname)
+                priority = 0 if ("sin" in low or "logo" in low) else 1
+                candidates.append((priority, len(fname), full_path))
+
+    candidates.sort()
+    for _, _, path in candidates:
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+            ext = os.path.splitext(path)[1].lower()
+            mime = (
+                "image/svg+xml"
+                if ext == ".svg"
+                else ("image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}")
+            )
+            b64 = base64.b64encode(raw).decode("ascii")
+            return f'<div class="sin-logo-wrap"><img src="data:{mime};base64,{b64}" alt="S.I.N. Implant System"></div>'
+        except Exception:
+            continue
+
+    return '<div class="sin-logo-wrap"><span style="font-weight:800;font-size:16px;color:#00457C;letter-spacing:0.06em;">S. I. N.</span></div>'
 
 
 def render_sin_header(titulo: str, subtitulo: str = "Acesso Restrito • Departamento Financeiro / Contas a Receber"):
-    st.markdown(
-        f"""
-        <div class="sin-header-card">
-            <div class="sin-badge">S.I.N. IMPLANT SYSTEM &bull; CONTAS A RECEBER</div>
-            <h1 class="sin-title">{titulo}</h1>
-            <p class="sin-subtitle">{subtitulo}</p>
-            {SIN_LOGO_SVG}
-        </div>
-        """,
-        unsafe_allow_html=True,
+    logo_html = get_repo_logo_html()
+    html_card = (
+        f'<div class="sin-header-card">'
+        f'<div class="sin-badge">S.I.N. IMPLANT SYSTEM &bull; CONTAS A RECEBER</div>'
+        f'<h1 class="sin-title">{titulo}</h1>'
+        f'<p class="sin-subtitle">{subtitulo}</p>'
+        f'{logo_html}'
+        f'</div>'
     )
+    st.markdown(html_card, unsafe_allow_html=True)
 
 
 # ==============================================================================
