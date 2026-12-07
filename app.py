@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
 
+from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
+
 st.set_page_config(
     page_title="Conciliação Adquirentes x SAP — S.I.N.",
     page_icon="🔷",
