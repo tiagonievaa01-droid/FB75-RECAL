@@ -2323,6 +2323,8 @@ def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> tuple:
                 )
             )
         )
+        if "MAESTRO" in bandeira:
+            bandeira = "MASTER"
         val_bruto = parse_brl_decimal(
             get_row_val(r, "VALOR BRUTO", "VALOR DA PARCELA", "VALOR", contains_keywords=["VALOR"])
         )
