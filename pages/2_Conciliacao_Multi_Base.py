@@ -139,12 +139,27 @@ def _clean_digits(v) -> str:
 
 
 def _clean_auth(v) -> str:
+    """Normaliza código de autorização removendo zeros à esquerda em números e em prefixos antes de letras."""
     s = _safe_str(v)
     if not s:
         return ""
     if s.endswith(".0"):
         s = s[:-2]
-    return re.sub(r"\s+", "", s).upper()
+    s = re.sub(r"\s+", "", s).upper()
+    stripped = s.lstrip("0")
+    return stripped if stripped else "0"
+
+
+def _auth_match(a: str, b: str) -> bool:
+    na = _clean_auth(a)
+    nb = _clean_auth(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    na_alnum = re.sub(r"[^A-Z0-9]", "", na).lstrip("0")
+    nb_alnum = re.sub(r"[^A-Z0-9]", "", nb).lstrip("0")
+    return bool(na_alnum and nb_alnum and na_alnum == nb_alnum)
 
 
 def _parse_brl_float(v) -> float:
@@ -360,7 +375,6 @@ def _extract_card(row) -> str:
 
 
 def _cards_match(card_a: str, card_b: str) -> bool:
-    """Valida compatibilidade de número de cartão mascarado (BIN e/ou últimos 4 dígitos)."""
     da = _clean_digits(card_a)
     db = _clean_digits(card_b)
     if not da or not db:
@@ -375,7 +389,6 @@ def _cards_match(card_a: str, card_b: str) -> bool:
 
 
 def _detect_csv_format(file_bytes: bytes):
-    """Detecta encoding e delimitador originais do CSV da Equals para preservar 100% do layout na compilação."""
     for enc in ("utf-8-sig", "cp1252", "latin1"):
         try:
             sample = file_bytes[:8192].decode(enc)
@@ -504,12 +517,21 @@ def _fast_read_excel_xml(
 # MOTOR DE EXTRAÇÃO E VALIDAÇÃO CRUZADA (EQUALS × XLSM × ADQUIRENTES)
 # ==============================================================================
 def _extrair_transacoes_equals(df_eq: pd.DataFrame, nome_arquivo: str) -> list:
-    itens = []
+    """Extrai linhas da Equals e agrupa por Código de Autorização somando Valor e consolidando Parcelas."""
+    linhas_raw = []
     if df_eq is None or df_eq.empty:
-        return itens
+        return linhas_raw
 
     for idx, r in df_eq.iterrows():
-        st_raw = _get_row_val(r, "STATUS", "SITUACAO", "SITUAÇÃO", "STATUS TRANSACAO", "STATUS DA TRANSACAO", contains_keywords=["STATUS"])
+        st_raw = _get_row_val(
+            r,
+            "STATUS",
+            "SITUACAO",
+            "SITUAÇÃO",
+            "STATUS TRANSACAO",
+            "STATUS DA TRANSACAO",
+            contains_keywords=["STATUS"],
+        )
         st_class = _classify_status(st_raw)
         if not st_class:
             continue
@@ -519,10 +541,11 @@ def _extrair_transacoes_equals(df_eq: pd.DataFrame, nome_arquivo: str) -> list:
                 r,
                 "CODIGO DE AUTORIZACAO",
                 "CÓDIGO DE AUTORIZAÇÃO",
+                "COD. AUTORIZACAO",
+                "COD. AUTORIZAÇÃO",
+                "COD AUTORIZACAO",
                 "AUTORIZACAO",
                 "AUTORIZAÇÃO",
-                "COD AUTORIZACAO",
-                "COD. AUTORIZACAO",
                 "NUMERO DE AUTORIZACAO",
                 "NÚMERO DE AUTORIZAÇÃO",
                 "AUT",
@@ -599,7 +622,7 @@ def _extrair_transacoes_equals(df_eq: pd.DataFrame, nome_arquivo: str) -> list:
         if not auth and not nsu and valor <= 0:
             continue
 
-        itens.append({
+        linhas_raw.append({
             "origem_arquivo": nome_arquivo,
             "linha": idx + 2,
             "adquirente": adq,
@@ -612,16 +635,88 @@ def _extrair_transacoes_equals(df_eq: pd.DataFrame, nome_arquivo: str) -> list:
             "cartao": cartao,
             "status": st_class,
         })
-    return itens
+
+    agrupados = {}
+    sem_auth = []
+
+    for item in linhas_raw:
+        if not item["auth"]:
+            sem_auth.append({
+                **item,
+                "qtd_linhas_equals": 1,
+                "linhas_origem": [item["linha"]],
+                "nsus_equals": [item["nsu"]] if item["nsu"] else [],
+            })
+            continue
+
+        chave_grp = item["auth"]
+        if chave_grp not in agrupados:
+            agrupados[chave_grp] = {
+                "origem_arquivo": item["origem_arquivo"],
+                "linha": item["linha"],
+                "linhas_origem": [item["linha"]],
+                "qtd_linhas_equals": 1,
+                "adquirente": item["adquirente"],
+                "data_venda": item["data_venda"],
+                "auth": item["auth"],
+                "nsu": item["nsu"],
+                "nsus_equals": [item["nsu"]] if item["nsu"] else [],
+                "bandeira": item["bandeira"],
+                "parcelas": item["parcelas"],
+                "valor": item["valor"],
+                "cartao": item["cartao"],
+                "status": item["status"],
+            }
+        else:
+            grp = agrupados[chave_grp]
+            grp["qtd_linhas_equals"] += 1
+            grp["linhas_origem"].append(item["linha"])
+            grp["valor"] = round(grp["valor"] + item["valor"], 2)
+            if item["parcelas"] > grp["parcelas"]:
+                grp["parcelas"] = item["parcelas"]
+            elif grp["qtd_linhas_equals"] > 1 and item["parcelas"] == 1 and grp["parcelas"] == 1:
+                grp["parcelas"] = grp["qtd_linhas_equals"]
+            if not grp["nsu"] and item["nsu"]:
+                grp["nsu"] = item["nsu"]
+            if item["nsu"] and item["nsu"] not in grp["nsus_equals"]:
+                grp["nsus_equals"].append(item["nsu"])
+            if not grp["data_venda"] and item["data_venda"]:
+                grp["data_venda"] = item["data_venda"]
+            if not grp["cartao"] and item["cartao"]:
+                grp["cartao"] = item["cartao"]
+            if grp["bandeira"] == "Outro" and item["bandeira"] != "Outro":
+                grp["bandeira"] = item["bandeira"]
+            if not grp["adquirente"] and item["adquirente"]:
+                grp["adquirente"] = item["adquirente"]
+            if item["origem_arquivo"] not in grp["origem_arquivo"]:
+                grp["origem_arquivo"] = f"{grp['origem_arquivo']}, {item['origem_arquivo']}"
+
+    return list(agrupados.values()) + sem_auth
 
 
 def _extrair_transacoes_xlsm(df_xlsm: pd.DataFrame) -> list:
+    """Lê colunas Pedidos, Cod. Autorização, Bandeira, Valor e Parcelas do .XLSM."""
     itens = []
     if df_xlsm is None or df_xlsm.empty:
         return itens
 
     for idx, r in df_xlsm.iterrows():
-        auth = _clean_auth(_get_row_val(r, "PEDIDOS", "OBS", "CODIGO DE AUTORIZACAO", contains_keywords=["PEDIDO"]))
+        pedidos = _clean_auth(_get_row_val(r, "PEDIDOS", "PEDIDO", contains_keywords=["PEDIDO"]))
+        cod_aut = _clean_auth(
+            _get_row_val(
+                r,
+                "COD. AUTORIZAÇÃO",
+                "COD. AUTORIZACAO",
+                "COD AUTORIZACAO",
+                "CÓDIGO DE AUTORIZAÇÃO",
+                "CODIGO DE AUTORIZACAO",
+                "AUTORIZACAO",
+                "AUTORIZAÇÃO",
+                contains_keywords=["AUTORIZ"],
+            )
+        )
+        auth = cod_aut or pedidos
+
         nsu1 = _clean_digits(_get_row_val(r, "REF. HOST", "REF HOST"))
         nsu2 = _clean_digits(_get_row_val(r, "REF. HOST2", "REF HOST2"))
         nsu = nsu1 or nsu2
@@ -639,6 +734,8 @@ def _extrair_transacoes_xlsm(df_xlsm: pd.DataFrame) -> list:
 
         itens.append({
             "linha": idx + 5,
+            "pedidos": pedidos,
+            "cod_autorizacao": cod_aut,
             "adquirente": adq,
             "data_venda": dt_venda,
             "auth": auth,
@@ -825,37 +922,42 @@ def _extrair_transacoes_adquirentes(
 
 def _buscar_par_registro(eq: dict, pool: list):
     """
-    Localiza o registro correspondente no XLSM ou na Adquirente:
-      1) Prioridade: Código de Autorização + NSU idênticos;
-      2) Fallback obrigatório: se o NSU for diferente, valida pelo Código de Autorização;
-      3) Desempate por Valor, Data da Venda, Cartão e Bandeira.
+    Valida priorizando Código de Autorização (com fallback quando o NSU difere):
+      1) Código de Autorização compatível + NSU compatível;
+      2) Código de Autorização compatível mesmo com NSU diferente;
+      3) Fallback por NSU quando não há código de autorização.
     """
     if not pool:
         return None, "Base não carregada"
 
     auth_eq = eq["auth"]
-    auth_eq_nz = auth_eq.lstrip("0")
     nsu_eq = eq["nsu"]
-    nsu_eq_nz = nsu_eq.lstrip("0")
+    nsus_eq = eq.get("nsus_equals") or ([nsu_eq] if nsu_eq else [])
 
     def _auth_ok(cand):
-        ca = cand["auth"]
-        if not auth_eq or not ca:
+        if not auth_eq:
             return False
-        return ca == auth_eq or (auth_eq_nz != "" and ca.lstrip("0") == auth_eq_nz)
+        if _auth_match(auth_eq, cand.get("auth", "")):
+            return True
+        if _auth_match(auth_eq, cand.get("cod_autorizacao", "")):
+            return True
+        if _auth_match(auth_eq, cand.get("pedidos", "")):
+            return True
+        return False
 
     def _nsu_ok(cand):
-        cn = cand["nsu"]
-        cn_alt = cand.get("nsu_alt", "")
-        if not nsu_eq:
-            return False
-        for n_cand in (cn, cn_alt):
-            if not n_cand:
+        cands_nsu = [cand.get("nsu", ""), cand.get("nsu_alt", "")]
+        for n_eq in nsus_eq:
+            if not n_eq:
                 continue
-            if n_cand == nsu_eq or (nsu_eq_nz != "" and n_cand.lstrip("0") == nsu_eq_nz):
-                return True
-            if len(n_cand) >= 6 and len(nsu_eq) >= 6 and (n_cand.startswith(nsu_eq[:10]) or nsu_eq.startswith(n_cand[:10])):
-                return True
+            n_eq_nz = n_eq.lstrip("0")
+            for cn in cands_nsu:
+                if not cn:
+                    continue
+                if cn == n_eq or (n_eq_nz and cn.lstrip("0") == n_eq_nz):
+                    return True
+                if len(cn) >= 6 and len(n_eq) >= 6 and (cn.startswith(n_eq[:10]) or n_eq.startswith(cn[:10])):
+                    return True
         return False
 
     cands_auth = [c for c in pool if not c["matched"] and _auth_ok(c)]
@@ -864,28 +966,30 @@ def _buscar_par_registro(eq: dict, pool: list):
         for c in cands_auth:
             nsu_rank = 0 if _nsu_ok(c) else 1
             val_rank = 0 if abs(c["valor"] - eq["valor"]) <= 0.05 else 1
+            brand_rank = 0 if (eq["bandeira"] == "Outro" or c["bandeira"] == "Outro" or eq["bandeira"] == c["bandeira"]) else 1
+            parc_rank = 0 if c["parcelas"] == eq["parcelas"] else 1
             dt_rank = 0 if (not eq["data_venda"] or not c["data_venda"] or c["data_venda"] == eq["data_venda"]) else 1
             card_rank = 0 if _cards_match(eq["cartao"], c["cartao"]) else 1
-            brand_rank = 0 if (eq["bandeira"] == "Outro" or c["bandeira"] == "Outro" or eq["bandeira"] == c["bandeira"]) else 1
-            scored.append((nsu_rank, val_rank, dt_rank, card_rank, brand_rank, c["linha"], c))
-        scored.sort(key=lambda x: x[:6])
-        best = scored[0][6]
+            scored.append((nsu_rank, val_rank, brand_rank, parc_rank, dt_rank, card_rank, c["linha"], c))
+        scored.sort(key=lambda x: x[:7])
+        best = scored[0][7]
         best["matched"] = True
-        modo = "Autorização + NSU" if scored[0][0] == 0 else "Código de Autorização (NSU diferente)"
+        modo = "Cod. Autorização + NSU" if scored[0][0] == 0 else "Cod. Autorização (NSU diferente)"
         return best, modo
 
-    if nsu_eq:
+    if nsus_eq:
         cands_nsu = [c for c in pool if not c["matched"] and _nsu_ok(c)]
         if cands_nsu:
             scored = []
             for c in cands_nsu:
                 val_rank = 0 if abs(c["valor"] - eq["valor"]) <= 0.05 else 1
-                dt_rank = 0 if (not eq["data_venda"] or not c["data_venda"] or c["data_venda"] == eq["data_venda"]) else 1
-                scored.append((val_rank, dt_rank, c["linha"], c))
-            scored.sort(key=lambda x: x[:3])
-            best = scored[0][3]
+                brand_rank = 0 if (eq["bandeira"] == "Outro" or c["bandeira"] == "Outro" or eq["bandeira"] == c["bandeira"]) else 1
+                parc_rank = 0 if c["parcelas"] == eq["parcelas"] else 1
+                scored.append((val_rank, brand_rank, parc_rank, c["linha"], c))
+            scored.sort(key=lambda x: x[:4])
+            best = scored[0][4]
             best["matched"] = True
-            return best, "NSU (Autorização divergente/vazia)"
+            return best, "NSU (Cod. Autorização ausente/divergente)"
 
     return None, "Não localizado"
 
@@ -902,7 +1006,7 @@ def _conferir_atributos(eq: dict, alvo: dict, nome_base: str) -> list:
         diffs.append(f"{nome_base} Data (Equals: {eq['data_venda']} vs {alvo['data_venda']})")
     if not _cards_match(eq["cartao"], alvo["cartao"]):
         diffs.append(f"{nome_base} Cartão (Equals: {eq['cartao'] or '-'} vs {alvo['cartao'] or '-'})")
-    if eq["auth"] and alvo["auth"] and eq["auth"].lstrip("0") != alvo["auth"].lstrip("0"):
+    if eq["auth"] and alvo["auth"] and not _auth_match(eq["auth"], alvo["auth"]):
         diffs.append(f"{nome_base} Cod. Autorização (Equals: {eq['auth']} vs {alvo['auth']})")
     return diffs
 
@@ -969,7 +1073,6 @@ def render_pagina_conciliacao_multibase():
             return
 
         with st.spinner("Validando Equals × .XLSM × Adquirentes e compilando arquivos CSV da Equals..."):
-            # 1) Leitura e compilação fiel dos CSVs da Equals (sem alterar colunas ou valores)
             dfs_equals_raw = []
             colunas_referencia = None
             enc_saida = "utf-8-sig"
@@ -977,7 +1080,7 @@ def render_pagina_conciliacao_multibase():
             erros_estrutura = []
             transacoes_equals = []
 
-            for idx_f, feq in enumerate(f_equals_list):
+            for feq in f_equals_list:
                 df_part, enc_f, sep_f = _read_csv_preserve(feq.getvalue())
                 if df_part.empty:
                     erros_estrutura.append(f"Arquivo '{feq.name}' está vazio ou ilegível.")
@@ -1011,7 +1114,6 @@ def render_pagina_conciliacao_multibase():
                 lineterminator="\r\n",
             ).encode(enc_saida, errors="replace")
 
-            # 2) Leitura do .XLSM (aba Dados_Adquirentes)
             pool_xlsm = []
             if f_xlsm_mb:
                 df_xlsm_raw = _fast_read_excel_xml(
@@ -1025,7 +1127,6 @@ def render_pagina_conciliacao_multibase():
                     df_xlsm_raw = _fast_read_excel_xml(f_xlsm_mb.getvalue(), sheet_idx=1, header_row=1)
                 pool_xlsm = _extrair_transacoes_xlsm(df_xlsm_raw)
 
-            # 3) Leitura das Adquirentes (GetNet, Pagar.me Filiais, Stone)
             df_getnet_raw = (
                 _fast_read_excel_xml(
                     f_getnet_mb.getvalue(),
@@ -1085,6 +1186,7 @@ def render_pagina_conciliacao_multibase():
 
                 base_info = {
                     "Arquivo_Equals": eq["origem_arquivo"],
+                    "Linhas_Equals": eq.get("qtd_linhas_equals", 1),
                     "Adquirente": adq_display,
                     "Data_Venda": eq["data_venda"],
                     "Cod_Autorizacao": eq["auth"],
@@ -1104,12 +1206,12 @@ def render_pagina_conciliacao_multibase():
                 else:
                     conciliados_rows.append(base_info)
 
-            # Sobras no .XLSM ou nas Adquirentes que não constam nos arquivos da Equals
             if tem_xlsm:
                 for x_sobra in pool_xlsm:
                     if not x_sobra["matched"]:
                         divergencias_rows.append({
                             "Arquivo_Equals": "-",
+                            "Linhas_Equals": 0,
                             "Adquirente": x_sobra["adquirente"] or "-",
                             "Data_Venda": x_sobra["data_venda"],
                             "Cod_Autorizacao": x_sobra["auth"],
@@ -1129,6 +1231,7 @@ def render_pagina_conciliacao_multibase():
                     if not a_sobra["matched"]:
                         divergencias_rows.append({
                             "Arquivo_Equals": "-",
+                            "Linhas_Equals": 0,
                             "Adquirente": a_sobra["adquirente"],
                             "Data_Venda": a_sobra["data_venda"],
                             "Cod_Autorizacao": a_sobra["auth"],
