@@ -1386,6 +1386,11 @@ if arquivo_xlsm and arquivo_csv:
         operadora_exibicao = ", ".join(sorted(set(operadoras_itens_lista)))
         texto_cabecalho = f"CRÉDITO {band_norm}"[:50]
 
+        band_atrib = band_norm.title()
+        atribuicoes_parcelas_lista = [
+            f"{band_atrib} {d}"[:18] if d else "" for d in datas_prev_br
+        ]
+
         lote_conciliado.append(
             {
                 "Linha_Excel": linha_excel,
@@ -1405,8 +1410,8 @@ if arquivo_xlsm and arquivo_csv:
                 "qtd_parcelas": qtd_parcelas,
                 "valores_parcelas": resumir_parcelas_brl(parcelas_csv_vals),
                 "parcelas_lista": parcelas_csv_vals,
-                "atribuicao_parcelas": " | ".join(datas_prev_br),
-                "atribuicoes_lista": datas_prev_br,
+                "atribuicao_parcelas": " | ".join(atribuicoes_parcelas_lista),
+                "atribuicoes_lista": atribuicoes_parcelas_lista,
                 "texto_parcelas_csv": operadora_exibicao,
                 "textos_itens_lista": operadoras_itens_lista,
                 "frm_pgto": "8",
