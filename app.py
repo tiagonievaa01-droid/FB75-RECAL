@@ -551,24 +551,37 @@ div[data-baseweb="tab-highlight"] {{
     background-color: {SIN_COLORS["laranja"]} !important;
 }}
 
-/* Métricas e Alertas */
+/* Métricas e Alertas — Fonte proporcional para exibir valores inteiros sem corte */
 [data-testid="stMetric"] {{
     background-color: {SIN_COLORS["branco"]} !important;
     border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
     border-top: 3px solid {SIN_COLORS["laranja"]} !important;
     border-bottom: 3px solid {SIN_COLORS["vermelho"]} !important;
     border-radius: 10px !important;
-    padding: 14px 18px !important;
+    padding: 12px 14px !important;
 }}
 
+[data-testid="stMetricLabel"],
 [data-testid="stMetricLabel"] p {{
     color: {SIN_COLORS["cinza_chumbo"]} !important;
+    font-size: 0.85rem !important;
     font-weight: 700 !important;
 }}
 
+[data-testid="stMetricValue"],
 [data-testid="stMetricValue"] div {{
     color: {SIN_COLORS["azul"]} !important;
+    font-size: 1.35rem !important;
     font-weight: 800 !important;
+    line-height: 1.25 !important;
+    white-space: nowrap !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+}}
+
+[data-testid="stMetricDelta"],
+[data-testid="stMetricDelta"] div {{
+    font-size: 0.8rem !important;
 }}
 
 [data-testid="stAlert"] p,
