@@ -19,11 +19,10 @@ st.set_page_config(
 )
 
 # ==============================================================================
-# IDENTIDADE VISUAL CORPORATIVA — S.I.N. IMPLANT SYSTEM (ALTO CONTRASTE)
+# IDENTIDADE VISUAL CORPORATIVA — PADRÃO IDÊNTICO À PÁGINA 2 (S.I.N.)
 # ==============================================================================
 SIN_CSS = """
 <style>
-/* Fundo geral claro e texto escuro padrão em toda a área principal */
 .stApp,
 [data-testid="stAppViewContainer"],
 [data-testid="stMain"] {
@@ -41,7 +40,7 @@ header[data-testid="stHeader"] {
     max-width: 1220px;
 }
 
-/* Garante leitura nítida de todos os textos na área principal mesmo com tema Dark ativo */
+/* Textos escuros nítidos na área principal */
 [data-testid="stMain"] p,
 [data-testid="stMain"] span,
 [data-testid="stMain"] label,
@@ -80,24 +79,6 @@ section[data-testid="stSidebar"] strong {
     color: #FFFFFF !important;
 }
 
-/* Corrige tags <code> dentro da sidebar para não ficarem branco no branco */
-section[data-testid="stSidebar"] code {
-    background-color: rgba(255, 255, 255, 0.16) !important;
-    color: #FFFFFF !important;
-    border: 1px solid rgba(255, 255, 255, 0.35) !important;
-    border-radius: 6px !important;
-    padding: 3px 8px !important;
-    font-weight: 600 !important;
-}
-
-/* Inputs dentro da sidebar (caso existam em outras páginas) */
-section[data-testid="stSidebar"] input,
-section[data-testid="stSidebar"] textarea,
-section[data-testid="stSidebar"] [data-baseweb="select"] div {
-    background-color: #FFFFFF !important;
-    color: #0B1E36 !important;
-}
-
 [data-testid="stSidebarNav"] a,
 [data-testid="stSidebarNavItems"] a {
     border-radius: 8px;
@@ -113,35 +94,77 @@ section[data-testid="stSidebar"] [data-baseweb="select"] div {
 
 [data-testid="stSidebarNav"] a[aria-current="page"],
 [data-testid="stSidebarNavItems"] a[aria-current="page"] {
-    background-color: rgba(255, 255, 255, 0.22) !important;
+    background-color: rgba(255, 255, 255, 0.20) !important;
     font-weight: 600 !important;
 }
 
-/* Cartão do Analista Conectado na Sidebar */
-.sin-user-pill {
-    background-color: rgba(255, 255, 255, 0.14);
-    border: 1px solid rgba(255, 255, 255, 0.32);
-    border-radius: 8px;
-    padding: 8px 12px;
-    margin: 6px 0 12px 0;
-    color: #FFFFFF !important;
-    font-size: 13.5px;
+/* Cartão branco da Logo S.I.N. na Sidebar (igual à Página 2) */
+.sin-sidebar-logo-box {
+    background-color: #FFFFFF;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin: 6px 0 14px 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+
+.sin-sidebar-logo-box img {
+    height: 30px;
+    width: auto;
+    object-fit: contain;
+    display: block;
+}
+
+.sin-sidebar-user-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+    font-size: 14px;
     font-weight: 600;
-    word-break: break-word;
-}
-
-/* Botão secundário na sidebar */
-section[data-testid="stSidebar"] button {
-    background-color: rgba(255, 255, 255, 0.14) !important;
-    border: 1px solid rgba(255, 255, 255, 0.35) !important;
     color: #FFFFFF !important;
-    border-radius: 8px !important;
-    font-weight: 600 !important;
 }
 
-section[data-testid="stSidebar"] button:hover {
-    background-color: #D01E28 !important;
-    border-color: #D01E28 !important;
+.sin-sidebar-user-badge {
+    background-color: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 6px;
+    padding: 2px 10px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #FFFFFF !important;
+}
+
+/* Botões da Sidebar (Alterar minha senha = branco com bordas laranja/vermelha; Sair = vermelho) */
+section[data-testid="stSidebar"] button[kind="secondary"],
+section[data-testid="stSidebar"] [data-testid="baseButton-secondary"] {
+    background-color: #FFFFFF !important;
+    color: #00457C !important;
+    border: none !important;
+    border-top: 3px solid #F37021 !important;
+    border-bottom: 3px solid #D01E28 !important;
+    border-radius: 8px !important;
+    font-weight: 700 !important;
+}
+
+section[data-testid="stSidebar"] button[kind="secondary"] *,
+section[data-testid="stSidebar"] [data-testid="baseButton-secondary"] * {
+    color: #00457C !important;
+}
+
+section[data-testid="stSidebar"] button[kind="primary"],
+section[data-testid="stSidebar"] [data-testid="baseButton-primary"] {
+    background-color: #C81E2B !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    border-radius: 8px !important;
+    font-weight: 700 !important;
+}
+
+section[data-testid="stSidebar"] button[kind="primary"] *,
+section[data-testid="stSidebar"] [data-testid="baseButton-primary"] * {
     color: #FFFFFF !important;
 }
 
@@ -154,7 +177,7 @@ section[data-testid="stSidebar"] button:hover {
     border-bottom: 4px solid #D01E28;
     border-radius: 14px;
     padding: 26px 34px 22px 34px;
-    margin-bottom: 24px;
+    margin-bottom: 26px;
     box-shadow: 0 3px 14px rgba(11, 30, 54, 0.06);
 }
 
@@ -202,27 +225,103 @@ section[data-testid="stSidebar"] button:hover {
 }
 
 /* ============================================================================
-   CARTÃO DE LOGIN E INPUTS
+   TÍTULOS DE SEÇÃO E CAIXAS DE UPLOAD (EXATAMENTE IGUAIS À PÁGINA 2)
+   ============================================================================ */
+.sin-col-heading {
+    color: #0B1E36 !important;
+    font-size: 21px;
+    font-weight: 800;
+    margin: 4px 0 14px 0;
+    line-height: 1.25;
+}
+
+[data-testid="stFileUploaderDropzone"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-top: 3px solid #F37021 !important;
+    border-bottom: 3px solid #D01E28 !important;
+    border-radius: 10px !important;
+    padding: 18px 16px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    text-align: center !important;
+    box-shadow: 0 2px 8px rgba(11, 30, 54, 0.04) !important;
+}
+
+[data-testid="stFileUploaderDropzone"]:hover {
+    background-color: #F8FAFC !important;
+}
+
+[data-testid="stFileUploaderDropzoneInstructions"] {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    text-align: center !important;
+}
+
+[data-testid="stFileUploaderDropzoneInstructions"] div,
+[data-testid="stFileUploaderDropzoneInstructions"] span {
+    color: #0B1E36 !important;
+    font-weight: 600 !important;
+}
+
+[data-testid="stFileUploaderDropzoneInstructions"] small {
+    color: #0B1E36 !important;
+    font-weight: 600 !important;
+    font-size: 12.5px !important;
+}
+
+[data-testid="stFileUploaderDropzone"] button {
+    background-color: #F1F5F9 !important;
+    color: #0B1E36 !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 6px !important;
+    font-weight: 600 !important;
+    padding: 5px 16px !important;
+    margin-bottom: 6px !important;
+}
+
+[data-testid="stFileUploaderDropzone"] button:hover {
+    background-color: #00457C !important;
+    color: #FFFFFF !important;
+    border-color: #00457C !important;
+}
+
+[data-testid="stFileUploaderFile"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 8px !important;
+    padding: 6px 10px !important;
+}
+
+[data-testid="stFileUploaderFileName"],
+[data-testid="stFileUploaderFile"] small {
+    color: #0B1E36 !important;
+}
+
+/* ============================================================================
+   LOGIN, INPUTS, BOTÕES PRINCIPAIS, ABAS E MÉTRICAS
    ============================================================================ */
 .sin-login-header {
     color: #0B1E36 !important;
     font-size: 22px;
-    font-weight: 600;
+    font-weight: 700;
     margin-bottom: 10px;
 }
 
 div[data-testid="stForm"] {
-    background-color: #F8FAFC !important;
-    border: 1px solid #CBD5E1 !important;
+    background-color: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-top: 3px solid #F37021 !important;
+    border-bottom: 3px solid #D01E28 !important;
     border-radius: 12px;
     padding: 24px 26px;
     box-shadow: 0 2px 10px rgba(11, 30, 54, 0.04);
 }
 
-div[data-testid="stTextInput"] input,
-div[data-testid="stNumberInput"] input,
-div[data-testid="stDateInput"] input,
-div[data-baseweb="select"] > div {
+div[data-testid="stTextInput"] input {
     background-color: #FFFFFF !important;
     color: #0B1E36 !important;
     border: 1px solid #CBD5E1 !important;
@@ -234,74 +333,10 @@ div[data-testid="stTextInput"] input:focus {
     box-shadow: 0 0 0 2px rgba(0, 69, 124, 0.15) !important;
 }
 
-/* ============================================================================
-   FILE UPLOADER (CORRIGE TEXTO INVISÍVEL E CORTE DO BOTÃO)
-   ============================================================================ */
-[data-testid="stFileUploader"] {
-    background-color: transparent !important;
-}
-
-[data-testid="stFileUploaderDropzone"] {
-    background-color: #FFFFFF !important;
-    border: 1.5px dashed #94A3B8 !important;
-    border-radius: 10px !important;
-    padding: 16px 18px !important;
-    min-height: 76px !important;
-    display: flex !important;
-    align-items: center !important;
-}
-
-[data-testid="stFileUploaderDropzone"]:hover {
-    border-color: #00457C !important;
-    background-color: #F8FAFC !important;
-}
-
-[data-testid="stFileUploaderDropzoneInstructions"] div,
-[data-testid="stFileUploaderDropzoneInstructions"] span {
-    color: #0B1E36 !important;
-    font-weight: 600 !important;
-}
-
-[data-testid="stFileUploaderDropzoneInstructions"] small {
-    color: #64748B !important;
-    font-weight: 500 !important;
-}
-
-[data-testid="stFileUploaderDropzone"] button {
-    background-color: #EEF2F6 !important;
-    color: #0B1E36 !important;
-    border: 1px solid #CBD5E1 !important;
-    border-radius: 7px !important;
-    font-weight: 600 !important;
-    padding: 6px 14px !important;
-    white-space: nowrap !important;
-}
-
-[data-testid="stFileUploaderDropzone"] button:hover {
-    background-color: #00457C !important;
-    color: #FFFFFF !important;
-    border-color: #00457C !important;
-}
-
-[data-testid="stFileUploaderFile"] {
-    background-color: #FFFFFF !important;
-    border: 1px solid #E2E8F0 !important;
-    border-radius: 8px !important;
-    padding: 6px 10px !important;
-}
-
-[data-testid="stFileUploaderFileName"],
-[data-testid="stFileUploaderFile"] small {
-    color: #0B1E36 !important;
-}
-
-/* ============================================================================
-   BOTÕES PRINCIPAIS, DOWNLOADS, ABAS, MÉTRICAS E ALERTAS
-   ============================================================================ */
-button[kind="primary"],
-[data-testid="baseButton-primary"],
-[data-testid="stFormSubmitButton"] button,
-[data-testid="stDownloadButton"] button {
+[data-testid="stMain"] button[kind="primary"],
+[data-testid="stMain"] [data-testid="baseButton-primary"],
+[data-testid="stMain"] [data-testid="stFormSubmitButton"] button,
+[data-testid="stMain"] [data-testid="stDownloadButton"] button {
     background-color: #00457C !important;
     color: #FFFFFF !important;
     border: none !important;
@@ -312,17 +347,17 @@ button[kind="primary"],
     transition: all 0.2s ease !important;
 }
 
-button[kind="primary"] *,
-[data-testid="baseButton-primary"] *,
-[data-testid="stFormSubmitButton"] button *,
-[data-testid="stDownloadButton"] button * {
+[data-testid="stMain"] button[kind="primary"] *,
+[data-testid="stMain"] [data-testid="baseButton-primary"] *,
+[data-testid="stMain"] [data-testid="stFormSubmitButton"] button *,
+[data-testid="stMain"] [data-testid="stDownloadButton"] button * {
     color: #FFFFFF !important;
 }
 
-button[kind="primary"]:hover,
-[data-testid="baseButton-primary"]:hover,
-[data-testid="stFormSubmitButton"] button:hover,
-[data-testid="stDownloadButton"] button:hover {
+[data-testid="stMain"] button[kind="primary"]:hover,
+[data-testid="stMain"] [data-testid="baseButton-primary"]:hover,
+[data-testid="stMain"] [data-testid="stFormSubmitButton"] button:hover,
+[data-testid="stMain"] [data-testid="stDownloadButton"] button:hover {
     background-color: #00335E !important;
     border-bottom-color: #F37021 !important;
 }
@@ -345,10 +380,12 @@ div[data-baseweb="tab-highlight"] {
     background-color: #F37021 !important;
 }
 
-/* Métricas (KPIs) */
+/* Métricas e Alertas */
 [data-testid="stMetric"] {
     background-color: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
+    border-top: 3px solid #F37021 !important;
+    border-bottom: 3px solid #D01E28 !important;
     border-radius: 10px !important;
     padding: 14px 18px !important;
 }
@@ -363,23 +400,8 @@ div[data-baseweb="tab-highlight"] {
     font-weight: 800 !important;
 }
 
-/* Alertas (Warning / Error / Success / Info) */
 [data-testid="stAlert"] p,
 [data-testid="stAlert"] span {
-    color: #0B1E36 !important;
-}
-
-/* Cards de Seção */
-.sin-section-card {
-    background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-left: 4px solid #00457C;
-    border-radius: 10px;
-    padding: 14px 18px;
-    margin-bottom: 16px;
-}
-
-.sin-section-card strong {
     color: #0B1E36 !important;
 }
 </style>
@@ -388,8 +410,8 @@ st.markdown(SIN_CSS, unsafe_allow_html=True)
 
 
 @st.cache_data(show_spinner=False)
-def get_repo_logo_html() -> str:
-    """Localiza e carrega a imagem da logo salva no repositório."""
+def get_repo_logo_data_uri() -> str:
+    """Localiza a logo oficial da S.I.N. salva no repositório."""
     exts = (".png", ".jpg", ".jpeg", ".svg", ".webp")
     search_dirs = [".", "assets", "images", "img", "static", "pages"]
     candidates = []
@@ -416,15 +438,25 @@ def get_repo_logo_html() -> str:
                 else ("image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}")
             )
             b64 = base64.b64encode(raw).decode("ascii")
-            return f'<div class="sin-logo-wrap"><img src="data:{mime};base64,{b64}" alt="S.I.N. Implant System"></div>'
+            return f"data:{mime};base64,{b64}"
         except Exception:
             continue
+    return ""
 
+
+def get_repo_logo_html(in_sidebar: bool = False) -> str:
+    uri = get_repo_logo_data_uri()
+    if uri:
+        if in_sidebar:
+            return f'<div class="sin-sidebar-logo-box"><img src="{uri}" alt="S.I.N."></div>'
+        return f'<div class="sin-logo-wrap"><img src="{uri}" alt="S.I.N."></div>'
+    if in_sidebar:
+        return '<div class="sin-sidebar-logo-box"><span style="font-weight:800;font-size:17px;color:#00457C;letter-spacing:0.06em;">S. I. N.</span></div>'
     return '<div class="sin-logo-wrap"><span style="font-weight:800;font-size:16px;color:#00457C;letter-spacing:0.06em;">S. I. N.</span></div>'
 
 
-def render_sin_header(titulo: str, subtitulo: str = "Acesso Restrito • Departamento Financeiro / Contas a Receber"):
-    logo_html = get_repo_logo_html()
+def render_sin_header(titulo: str, subtitulo: str):
+    logo_html = get_repo_logo_html(in_sidebar=False)
     html_card = (
         f'<div class="sin-header-card">'
         f'<div class="sin-badge">S.I.N. IMPLANT SYSTEM &bull; CONTAS A RECEBER</div>'
@@ -437,7 +469,7 @@ def render_sin_header(titulo: str, subtitulo: str = "Acesso Restrito • Departa
 
 
 # ==============================================================================
-# AUTENTICAÇÃO CORPORATIVA (PROTEÇÃO DE ACESSO ANTES DAS DUAS PÁGINAS)
+# AUTENTICAÇÃO E BARRA LATERAL IDÊNTICA À PÁGINA 2
 # ==============================================================================
 def get_configured_users() -> dict:
     users = {}
@@ -456,7 +488,47 @@ def get_configured_users() -> dict:
     return users
 
 
-def verificar_autenticacao():
+def render_sidebar_usuario_sin(usr: str):
+    with st.sidebar:
+        st.markdown("---")
+        st.markdown(get_repo_logo_html(in_sidebar=True), unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="sin-sidebar-user-row"><span>Usuário:</span>'
+            f'<span class="sin-sidebar-user-badge">{usr}</span></div>',
+            unsafe_allow_html=True,
+        )
+        if st.button("Alterar minha senha", key="btn_alterar_senha_p1", use_container_width=True):
+            st.session_state["alterando_senha_p1"] = not st.session_state.get("alterando_senha_p1", False)
+
+        if st.session_state.get("alterando_senha_p1", False):
+            with st.form("form_troca_senha_sidebar"):
+                s1 = st.text_input("Nova senha", type="password")
+                s2 = st.text_input("Confirmar senha", type="password")
+                if st.form_submit_button("Salvar", use_container_width=True):
+                    if len(s1.strip()) < 4:
+                        st.error("Mínimo de 4 caracteres.")
+                    elif not hmac.compare_digest(s1, s2):
+                        st.error("Senhas não coincidem.")
+                    else:
+                        st.session_state["senhas_primeiro_acesso"][usr.lower()] = s1
+                        st.session_state["alterando_senha_p1"] = False
+                        st.success("Senha atualizada!")
+
+        if st.button("Sair / Limpar Sessão", key="btn_sair_p1", type="primary", use_container_width=True):
+            for k in ["autenticado", "usuario_logado", "aguardando_nova_senha", "alterando_senha_p1"]:
+                st.session_state[k] = False if k in ("autenticado", "alterando_senha_p1") else ""
+            st.rerun()
+
+
+def verificar_autenticacao(render_sidebar: bool = True):
+    # Sincroniza caso o usuário já tenha autenticado pelo auth_supabase na Página 2
+    for key_usr in ("usuario_logado", "username", "user", "usuario"):
+        val = st.session_state.get(key_usr)
+        if isinstance(val, str) and val.strip():
+            st.session_state["autenticado"] = True
+            st.session_state["usuario_logado"] = val.strip()
+            break
+
     if "autenticado" not in st.session_state:
         st.session_state["autenticado"] = False
     if "usuario_logado" not in st.session_state:
@@ -467,21 +539,12 @@ def verificar_autenticacao():
         st.session_state["aguardando_nova_senha"] = ""
 
     if st.session_state["autenticado"]:
-        with st.sidebar:
-            st.markdown("---")
-            st.markdown("**Analista Conectado:**")
-            st.markdown(
-                f'<div class="sin-user-pill">👤 {st.session_state["usuario_logado"]}</div>',
-                unsafe_allow_html=True,
-            )
-            if st.button("Sair / Encerrar Sessão", use_container_width=True):
-                for k in ["autenticado", "usuario_logado", "aguardando_nova_senha"]:
-                    st.session_state[k] = False if k == "autenticado" else ""
-                st.rerun()
+        if render_sidebar:
+            render_sidebar_usuario_sin(st.session_state["usuario_logado"])
         return
 
     render_sin_header(
-        titulo="Conciliação Adquirentes x SAP",
+        titulo="Portal de Montagem Dados Adquirentes — XLSM",
         subtitulo="Acesso Restrito • Departamento Financeiro / Contas a Receber",
     )
 
@@ -970,12 +1033,12 @@ def build_registro(
 
 
 # ==============================================================================
-# PÁGINA PRINCIPAL: MONTAR DADOS ADQUIRENTES
+# PÁGINA 1: MONTAR DADOS ADQUIRENTES (MESMA FORMATAÇÃO DA PÁGINA 2)
 # ==============================================================================
 def pagina_montar_dados_adquirentes():
     render_sin_header(
-        titulo="Conciliação Adquirentes x SAP",
-        subtitulo="Acesso Restrito • Departamento Financeiro / Contas a Receber",
+        titulo="Portal de Montagem Dados Adquirentes — XLSM",
+        subtitulo="Consolidação Multi-Base (Pagar.me, PayGo, Stone, GetNet) × Base ID SAP × Validação FBL5N",
     )
 
     aba1, aba2 = st.tabs([
@@ -984,21 +1047,20 @@ def pagina_montar_dados_adquirentes():
     ])
 
     with aba1:
-        st.markdown(
-            '<div class="sin-section-card"><strong>Etapa 1 - Montagem Dados Adquirentes</strong><br>'
-            '<span style="color:#5A6A7E;font-size:13px;">Consolidação das bases Pagar.me, PayGo, Stone e GetNet com vínculo automático à Base ID SAP.</span></div>',
-            unsafe_allow_html=True,
-        )
-        c1, c2 = st.columns(2)
+        c1, c2, c3 = st.columns(3)
         with c1:
+            st.markdown('<div class="sin-col-heading">1. Bases Fundamentais</div>', unsafe_allow_html=True)
             f_xlsm = st.file_uploader("Planilha Base (.xlsm)", type=["xlsm"])
             f_sap = st.file_uploader("Base ID SAP (.xlsx)", type=["xlsx"])
-            f_cp = st.file_uploader("ControlPAY - Vendas Analítico (.xlsx)", type=["xlsx"])
         with c2:
-            f_pagarme = st.file_uploader("Extratos Pagar.me Matriz/Filiais (.csv)", type=["csv"], accept_multiple_files=True)
+            st.markdown('<div class="sin-col-heading">2. Adquirentes Principais</div>', unsafe_allow_html=True)
+            f_pagarme = st.file_uploader("Extratos Pagar.me (Matriz + Filiais .csv)", type=["csv"], accept_multiple_files=True)
             f_paygo = st.file_uploader("Extrato PayGo (.csv)", type=["csv"])
-            f_stone = st.file_uploader("Extrato Stone (.xlsx)", type=["xlsx"])
-            f_getnet = st.file_uploader("Extrato GetNet (.xlsx)", type=["xlsx"])
+        with c3:
+            st.markdown('<div class="sin-col-heading">3. Demais Adquirentes & Apoio</div>', unsafe_allow_html=True)
+            f_stone = st.file_uploader("Extrato Stone (Report .xlsx)", type=["xlsx"])
+            f_getnet = st.file_uploader("Extrato GetNet (CARTÕES .xlsx)", type=["xlsx"])
+            f_cp = st.file_uploader("ControlPay (Vendas Analítico .xlsx)", type=["xlsx"])
 
         if st.button("Processar Bases e Gerar .XLSM", type="primary"):
             if not (f_xlsm and f_sap):
@@ -1189,13 +1251,13 @@ def pagina_montar_dados_adquirentes():
                     )
 
     with aba2:
-        st.markdown(
-            '<div class="sin-section-card"><strong>Etapa 2 - Validação de Baixa Automática</strong><br>'
-            '<span style="color:#5A6A7E;font-size:13px;">Cruza o .XLSM consolidado com o relatório SAP FBL5N das bandeiras (123321, 123324, 123326, 123323) para definir Baixa Automática vs. Creditar.</span></div>',
-            unsafe_allow_html=True,
-        )
-        f_xlsm_etapa1 = st.file_uploader("1. Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2")
-        f_fbl5n = st.file_uploader("2. Exportação SAP FBL5N das Bandeiras (.xlsx, .xls ou .csv)", type=["xlsx", "xls", "csv"], key="fbl5n_e2")
+        c_e1, c_e2 = st.columns(2)
+        with c_e1:
+            st.markdown('<div class="sin-col-heading">1. Arquivo Consolidado (Etapa 1)</div>', unsafe_allow_html=True)
+            f_xlsm_etapa1 = st.file_uploader("Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2")
+        with c_e2:
+            st.markdown('<div class="sin-col-heading">2. Relatório SAP FBL5N (Bandeiras)</div>', unsafe_allow_html=True)
+            f_fbl5n = st.file_uploader("Exportação SAP FBL5N (123321, 123324, 123326, 123323)", type=["xlsx", "xls", "csv"], key="fbl5n_e2")
 
         if st.button("Validar Baixa Automática e Atualizar .XLSM", type="primary"):
             if not (f_xlsm_etapa1 and f_fbl5n):
@@ -1247,11 +1309,8 @@ def pagina_montar_dados_adquirentes():
 # ==============================================================================
 # ROTEAMENTO E MENU LATERAL UNIFICADO
 # ==============================================================================
-verificar_autenticacao()
-
-paginas = [
-    st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
-]
+pag_principal = st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
+paginas = [pag_principal]
 
 if os.path.isdir("pages"):
     for fname in sorted(os.listdir("pages")):
@@ -1260,4 +1319,8 @@ if os.path.isdir("pages"):
             paginas.append(st.Page(os.path.join("pages", fname), title=titulo_pag))
 
 nav = st.navigation(paginas)
+
+# Renderiza o bloco lateral de usuário apenas na Página 1 (a Página 2 já possui o seu próprio)
+verificar_autenticacao(render_sidebar=(nav == pag_principal))
+
 nav.run()
