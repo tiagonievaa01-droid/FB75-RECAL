@@ -2161,6 +2161,55 @@ def _vbs_escape(s: str) -> str:
     return safe_str(s).replace('"', '""').replace("\r", " ").replace("\n", " ")
 
 
+def _normalizar_nsu_10_digitos_fb75(v) -> tuple:
+    """
+    Decodifica NSU / Comprovante inclusive em notação científica (ex.: '4,38621E+13',
+    '4.386214158E+13', 43862141580000.0) e retorna (nsu_10_digitos, sig_prefix, total_len).
+    """
+    s = safe_str(v)
+    if not s:
+        return "", "", 0
+    exact_digits, sig_prefix, total_len = parse_scientific_id_parts(s)
+    s_sci = s.replace(",", ".")
+    is_sci_or_float = bool(re.search(r"[eE][+-]?\d+", s_sci)) or ("." in s_sci)
+    if not is_sci_or_float and s.isdigit():
+        return s[:10], s, len(s)
+    return (exact_digits[:10] if exact_digits else ""), sig_prefix, total_len
+
+
+def _nsu_match_fb75(
+    xlsm_nsu10: str,
+    xlsm_sig: str,
+    xlsm_len: int,
+    ext_nsu10: str,
+    ext_sig: str = "",
+    ext_len: int = 0,
+) -> bool:
+    """Compara NSU em 10 dígitos com suporte a zeros à esquerda e arredondamento científico."""
+    if not xlsm_nsu10 or not ext_nsu10:
+        return False
+    if xlsm_nsu10 == ext_nsu10 or xlsm_nsu10.lstrip("0") == ext_nsu10.lstrip("0"):
+        return True
+    # Suporte a truncamento/arredondamento de exibição científica no Excel/CSV
+    if xlsm_sig and len(xlsm_sig) >= 4 and xlsm_len == ext_len:
+        sig_cmp = xlsm_sig[:10]
+        if ext_nsu10.startswith(sig_cmp):
+            return True
+    if ext_sig and len(ext_sig) >= 4 and xlsm_len == ext_len:
+        sig_cmp = ext_sig[:10]
+        if xlsm_nsu10.startswith(sig_cmp):
+            return True
+    return False
+
+
+def _date_sort_key_br(dt_str: str) -> tuple:
+    s = safe_str(dt_str)
+    parts = s.split("/")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        return (int(parts[2]), int(parts[1]), int(parts[0]))
+    return (9999, 12, 31)
+
+
 def _rateio_parcelas_decimal(valor_total: Decimal, qtd_parcelas: int) -> list:
     n = max(1, int(qtd_parcelas))
     total_q = abs(valor_total).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -2174,11 +2223,20 @@ def _rateio_parcelas_decimal(valor_total: Decimal, qtd_parcelas: int) -> list:
     return parcelas_list
 
 
-def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> dict:
-    """Indexa o extrato analítico (CSV/XLSX) por Número de Autorização para batimento cruzado FB75."""
+def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> tuple:
+    """
+    Indexa o arquivo Equals / extrato analítico (CSV/XLSX) por:
+      - Cód. Autorização (chave principal)
+      - NSU / Comprovante 10 dígitos (decodificando notação científica, para último caso)
+      - Lista completa de registros (para busca científica em último caso)
+    Extraindo: Cód. Autorização, Valor Bruto, Data da Venda, Previsão de Pagamento,
+    Bandeira, Adquirente e NSU 10 dígitos.
+    """
     by_auth = {}
+    by_cv10 = {}
+    all_items = []
     if df_ext is None or df_ext.empty:
-        return by_auth
+        return by_auth, by_cv10, all_items
 
     for _, r in df_ext.iterrows():
         auth = clean_auth(
@@ -2189,31 +2247,38 @@ def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> dict:
                 "NÚMERO DE AUTORIZAÇÃO (AUT)",
                 "CÓDIGO DE AUTORIZAÇÃO",
                 "CODIGO DE AUTORIZACAO",
+                "AUTORIZAÇÃO",
+                "AUTORIZACAO",
                 "Acquirer_Authorization_Code",
                 "Authorization_Code",
                 "PEDIDOS",
                 contains_keywords=["AUTORIZACAO"],
             )
         )
-        if not auth:
-            continue
 
         cv_raw = get_row_val(
             r,
             "Nº DO COMPROVANTE DE VENDAS",
             "NUMERO DO COMPROVANTE DE VENDAS",
             "NÚMERO DO COMPROVANTE DE VENDAS (CV)",
+            "COMPROVANTE DE VENDAS",
             "STONE ID",
             "NSU",
             "REF. HOST2",
+            "REF. HOST",
+            "CV",
             contains_keywords=["COMPROVANTE"],
         )
-        cv_digits = clean_digits(cv_raw)
+        if not cv_raw:
+            cv_raw = get_row_val(r, contains_keywords=["NSU"])
+        cv10, cv_sig, cv_len = _normalizar_nsu_10_digitos_fb75(cv_raw)
+
         dt_venda = format_date_br(
             get_row_val(
                 r,
                 "DATA DA VENDA",
                 "DATA/HORA DA VENDA",
+                "DATA VENDA",
                 "Created_Date",
                 "TRANSACAO",
                 contains_keywords=["DATA", "VENDA"],
@@ -2226,6 +2291,7 @@ def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> dict:
                 "PREVISÃO DE PAGAMENTO",
                 "PREVISAO DE PAGAMENTO",
                 "DATA PREVISTA",
+                "DATA DE PAGAMENTO",
                 "VENCIMENTO",
                 contains_keywords=["PREVISAO"],
             ),
@@ -2237,9 +2303,23 @@ def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> dict:
                     r,
                     "OPERADORA DO CARTÃO",
                     "OPERADORA DO CARTAO",
+                    "OPERADORA",
                     "ADQUIRENTE",
                     "Acquirer",
                     contains_keywords=["OPERADORA"],
+                )
+            )
+        )
+        bandeira = norm_text(
+            norm_brand(
+                get_row_val(
+                    r,
+                    "BANDEIRA",
+                    "BANDEIRA DO CARTÃO",
+                    "BANDEIRA DO CARTAO",
+                    "PRODUTO",
+                    "Card_Brand",
+                    contains_keywords=["BANDEIRA"],
                 )
             )
         )
@@ -2253,19 +2333,31 @@ def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> dict:
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 )
 
+        if not auth and not cv10 and val_bruto == Decimal("0.00"):
+            continue
+
         item = {
             "auth": auth,
-            "cv10": cv_digits[:10] if cv_digits else "",
+            "cv10": cv10,
+            "cv_sig": cv_sig,
+            "cv_len": cv_len,
             "dt_venda": dt_venda,
             "prev_pgto": prev_pgto or dt_venda,
             "operadora": operadora,
+            "bandeira": bandeira,
             "val_bruto": abs(val_bruto),
         }
-        by_auth.setdefault(auth, []).append(item)
-        if auth.lstrip("0") and auth.lstrip("0") != auth:
-            by_auth.setdefault(auth.lstrip("0"), []).append(item)
+        all_items.append(item)
+        if auth:
+            by_auth.setdefault(auth, []).append(item)
+            if auth.lstrip("0") and auth.lstrip("0") != auth:
+                by_auth.setdefault(auth.lstrip("0"), []).append(item)
+        if cv10:
+            by_cv10.setdefault(cv10, []).append(item)
+            if cv10.lstrip("0") and cv10.lstrip("0") != cv10:
+                by_cv10.setdefault(cv10.lstrip("0"), []).append(item)
 
-    return by_auth
+    return by_auth, by_cv10, all_items
 
 
 def build_fb75_lote_e_vbs(
@@ -2279,7 +2371,9 @@ def build_fb75_lote_e_vbs(
 ):
     contas_map = {norm_text(k): safe_str(v) for k, v in (depara_contas or DEPARA_CONTAS_PADRAO).items()}
     usar_batimento_ext = df_extrato_ext is not None and not df_extrato_ext.empty
-    ext_by_auth = _indexar_extrato_operadora_fb75(df_extrato_ext) if usar_batimento_ext else {}
+    ext_by_auth, ext_by_cv10, ext_all_items = (
+        _indexar_extrato_operadora_fb75(df_extrato_ext) if usar_batimento_ext else ({}, {}, [])
+    )
 
     lotes_validos = []
     divergencias = []
@@ -2300,8 +2394,9 @@ def build_fb75_lote_e_vbs(
         parcelas_qtd = max(1, parse_int_safe(get_row_val(r, "PARCELAS"), default=1))
         dt_trans = format_date_br(get_row_val(r, "TRANSACAO"), datetime.date.today().strftime("%d/%m/%Y"))
         adq_norm = norm_text(norm_adquirente(get_row_val(r, "ADQUIRENTE")))
-        ref_host2_digits = clean_digits(get_row_val(r, "REF. HOST2", "REF HOST2"))
-        ref_host2_10 = ref_host2_digits[:10] if ref_host2_digits else ""
+
+        nsu_raw_xlsm = get_row_val(r, "REF. HOST2", "REF HOST2") or get_row_val(r, "REF. HOST", "REF HOST")
+        ref_host2_10, ref_host2_sig, ref_host2_len = _normalizar_nsu_10_digitos_fb75(nsu_raw_xlsm)
 
         if status_alvo and norm_text(st_contabil) != norm_text(status_alvo):
             continue
@@ -2311,7 +2406,7 @@ def build_fb75_lote_e_vbs(
         motivos = []
         if sap_id <= 0:
             motivos.append("ID SAP inválido ou ausente")
-        if not pedido:
+        if not pedido and not (usar_batimento_ext and ref_host2_10):
             motivos.append("PEDIDOS vazio")
         if val_dec <= Decimal("0.00"):
             motivos.append("VALOR zerado ou inválido")
@@ -2320,18 +2415,13 @@ def build_fb75_lote_e_vbs(
 
         itens_fmt = []
         if not motivos and usar_batimento_ext:
-            matches = ext_by_auth.get(pedido) or ext_by_auth.get(pedido.lstrip("0")) or []
-            if not matches:
-                motivos.append("Autorização (PEDIDOS) não encontrada no extrato da adquirente")
-            else:
-                if ref_host2_10:
-                    m_cv = [m for m in matches if m["cv10"] == ref_host2_10]
-                    if not m_cv:
-                        motivos.append(f"Divergência no Comprovante 10 dígitos (XLSM: {ref_host2_10})")
-                    else:
-                        matches = m_cv
+            # 1) Busca pelas chaves principais (Cód. Autorização + Data da Venda + Adquirente + Bandeira)
+            matches = []
+            if pedido:
+                matches = list(ext_by_auth.get(pedido) or ext_by_auth.get(pedido.lstrip("0")) or [])
 
-                if not motivos and dt_trans:
+            if matches:
+                if dt_trans:
                     m_dt = [m for m in matches if not m["dt_venda"] or m["dt_venda"] == dt_trans]
                     if not m_dt:
                         motivos.append(f"Data da venda divergente (XLSM: {dt_trans})")
@@ -2341,52 +2431,106 @@ def build_fb75_lote_e_vbs(
                 if not motivos and adq_norm:
                     m_op = [m for m in matches if not m["operadora"] or m["operadora"] == adq_norm]
                     if not m_op:
-                        motivos.append(f"Operadora divergente (XLSM: {adq_norm})")
+                        motivos.append(f"Adquirente divergente (XLSM: {adq_norm})")
                     else:
                         matches = m_op
 
-                if not motivos:
-                    matches_sorted = sorted(
-                        matches,
-                        key=lambda x: tuple(reversed((x["prev_pgto"] or dt_trans).split("/"))),
-                    )
-                    soma_ext = sum((m["val_bruto"] for m in matches_sorted), Decimal("0.00"))
-                    if abs(soma_ext - val_dec) > Decimal("0.05"):
-                        motivos.append(
-                            f"Soma bruta divergente (XLSM: {format_sap_brl(val_dec)} vs Extrato: {format_sap_brl(soma_ext)})"
-                        )
-                    elif len(matches_sorted) == parcelas_qtd:
-                        vals_list = [m["val_bruto"] for m in matches_sorted]
-                        diff_cent = (val_dec - sum(vals_list, Decimal("0.00"))).quantize(
-                            Decimal("0.01"), rounding=ROUND_HALF_UP
-                        )
-                        vals_list[-1] = (vals_list[-1] + diff_cent).quantize(
-                            Decimal("0.01"), rounding=ROUND_HALF_UP
-                        )
-                        for p_idx, (m_it, p_val) in enumerate(zip(matches_sorted, vals_list), start=1):
-                            prev_dt = m_it["prev_pgto"] or dt_trans
-                            op_txt = m_it["operadora"] or adq_norm
-                            itens_fmt.append({
-                                "parcela_num": p_idx,
-                                "conta": conta_razao,
-                                "dc": "S",
-                                "valor_fmt": format_sap_brl(p_val),
-                                "atribuicao": f"{brand_key or 'CARTAO'} {prev_dt}"[:18],
-                                "texto_item": re.sub(r"[^A-Z0-9 ]", "", op_txt)[:50],
-                            })
+                if not motivos and brand_key:
+                    m_br = [
+                        m for m in matches
+                        if not m["bandeira"] or m["bandeira"] == "OUTRO" or m["bandeira"] == brand_key
+                    ]
+                    if not m_br:
+                        motivos.append(f"Bandeira divergente (XLSM: {brand_key})")
                     else:
-                        prev_base = matches_sorted[0]["prev_pgto"] or dt_trans
-                        op_txt = matches_sorted[0]["operadora"] or adq_norm
-                        itens_parc = _rateio_parcelas_decimal(val_dec, parcelas_qtd)
-                        for p_idx, p_val in enumerate(itens_parc, start=1):
-                            itens_fmt.append({
-                                "parcela_num": p_idx,
-                                "conta": conta_razao,
-                                "dc": "S",
-                                "valor_fmt": format_sap_brl(p_val),
-                                "atribuicao": f"{brand_key or 'CARTAO'} {prev_base}"[:18],
-                                "texto_item": re.sub(r"[^A-Z0-9 ]", "", op_txt)[:50],
-                            })
+                        matches = m_br
+
+                # 2) ÚLTIMO CASO (Desempate): se houver mais parcelas/linhas do que o esperado
+                #    para a mesma Autorização + Data + Adquirente + Bandeira, desempata por NSU 10 dígitos
+                if not motivos and len(matches) > parcelas_qtd and ref_host2_10:
+                    m_nsu = [
+                        m for m in matches
+                        if _nsu_match_fb75(
+                            ref_host2_10, ref_host2_sig, ref_host2_len,
+                            m["cv10"], m["cv_sig"], m["cv_len"],
+                        )
+                    ]
+                    if m_nsu:
+                        matches = m_nsu
+            else:
+                # 3) ÚLTIMO CASO (Fallback): Cód. Autorização não localizado no Equals -> busca por NSU 10 dígitos
+                #    (com leitura científica) + Data da Venda + Adquirente + Bandeira
+                if ref_host2_10:
+                    cands_nsu = list(
+                        ext_by_cv10.get(ref_host2_10)
+                        or ext_by_cv10.get(ref_host2_10.lstrip("0"))
+                        or []
+                    )
+                    if not cands_nsu and ref_host2_sig:
+                        cands_nsu = [
+                            m for m in ext_all_items
+                            if _nsu_match_fb75(
+                                ref_host2_10, ref_host2_sig, ref_host2_len,
+                                m["cv10"], m["cv_sig"], m["cv_len"],
+                            )
+                        ]
+                    if cands_nsu and dt_trans:
+                        cands_nsu = [m for m in cands_nsu if not m["dt_venda"] or m["dt_venda"] == dt_trans]
+                    if cands_nsu and adq_norm:
+                        cands_nsu = [m for m in cands_nsu if not m["operadora"] or m["operadora"] == adq_norm]
+                    if cands_nsu and brand_key:
+                        cands_nsu = [
+                            m for m in cands_nsu
+                            if not m["bandeira"] or m["bandeira"] == "OUTRO" or m["bandeira"] == brand_key
+                        ]
+                    if cands_nsu:
+                        matches = cands_nsu
+
+                if not matches:
+                    motivos.append(
+                        "Não localizado no Equals (Autorização/Data/Adquirente/Bandeira e fallback NSU 10 dígitos)"
+                    )
+
+            # 4) Validação de Parcelas (linhas somadas no Equals) e Valor Bruto (valores somados no Equals)
+            #    + Ordenação pela Previsão de Pagamento do Equals para a grade inferior da FB75
+            if not motivos and matches:
+                matches_sorted = sorted(
+                    matches,
+                    key=lambda x: _date_sort_key_br(x["prev_pgto"] or dt_trans),
+                )
+                qtd_equals = len(matches_sorted)
+                soma_ext = sum((m["val_bruto"] for m in matches_sorted), Decimal("0.00")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+
+                if qtd_equals != parcelas_qtd:
+                    motivos.append(
+                        f"Divergência de parcelas (XLSM: {parcelas_qtd} vs Equals: {qtd_equals} linha(s))"
+                    )
+                elif abs(soma_ext - val_dec) > Decimal("0.05"):
+                    motivos.append(
+                        f"Soma bruta divergente (XLSM: {format_sap_brl(val_dec)} vs Equals: {format_sap_brl(soma_ext)})"
+                    )
+                else:
+                    vals_list = [m["val_bruto"] for m in matches_sorted]
+                    diff_cent = (val_dec - sum(vals_list, Decimal("0.00"))).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                    vals_list[-1] = (vals_list[-1] + diff_cent).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                    for p_idx, (m_it, p_val) in enumerate(zip(matches_sorted, vals_list), start=1):
+                        prev_dt = m_it["prev_pgto"] or dt_trans
+                        op_txt = m_it["operadora"] or adq_norm
+                        itens_fmt.append({
+                            "parcela_num": p_idx,
+                            "conta": conta_razao,
+                            "dc": "S",
+                            "valor_fmt": format_sap_brl(p_val),
+                            "prev_pgto": prev_dt,
+                            "atribuicao": f"{brand_key or 'CARTAO'} {prev_dt}"[:18],
+                            "texto_item": re.sub(r"[^A-Z0-9 ]", "", op_txt)[:50],
+                        })
 
         if motivos:
             divergencias.append({
@@ -2409,6 +2553,7 @@ def build_fb75_lote_e_vbs(
                     "conta": conta_razao,
                     "dc": "S",
                     "valor_fmt": format_sap_brl(p_val),
+                    "prev_pgto": dt_trans,
                     "atribuicao": f"{brand_key or 'CARTAO'} {dt_trans}"[:18],
                     "texto_item": re.sub(r"[^A-Z0-9 ]", "", adq_norm)[:50],
                 })
@@ -2418,7 +2563,7 @@ def build_fb75_lote_e_vbs(
             "cliente": str(sap_id),
             "data_doc": dt_trans,
             "data_lanc": dt_trans,
-            "pedido": pedido,
+            "pedido": pedido or ref_host2_10[:16],
             "valor_dec": val_dec,
             "valor_fmt": format_sap_brl(val_dec),
             "bandeira": brand_key or "CARTAO",
@@ -3269,12 +3414,13 @@ def pagina_montar_dados_adquirentes():
 
 
 # ==============================================================================
+# ==============================================================================
 # PÁGINA 3: LANÇAMENTO FB75 (SAP ECC — VBScript)
 # ==============================================================================
 def pagina_lancamento_fb75():
     render_sin_header(
         titulo="Lançamento SAP ECC — Transação FB75",
-        subtitulo="Conciliação Cruzada (Dados_Adquirentes × Extrato Operadora), Rateio de Parcelas e Robô VBScript (.vbs)",
+        subtitulo="Baixa de Status 'Creditar' (Dados_Adquirentes × Equals), Previsão de Pagamento na Grade e Robô VBScript (.vbs)",
     )
 
     with st.sidebar:
@@ -3303,16 +3449,16 @@ def pagina_lancamento_fb75():
 
     col_up1, col_up2 = st.columns(2)
     with col_up1:
-        st.markdown('<div class="sin-col-heading">1. Planilha Controle Interno (Obrigatória)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sin-col-heading">1. Planilha Dados_Adquirentes (Obrigatória)</div>', unsafe_allow_html=True)
         f_fb75 = st.file_uploader(
-            "Planilha Consolidada Dados_Adquirentes (.xlsm ou .xlsx)",
+            "Planilha Consolidada (.xlsm ou .xlsx) — filtra Status 'Creditar'",
             type=["xlsm", "xlsx"],
             key="fb75_uploader",
         )
     with col_up2:
-        st.markdown('<div class="sin-col-heading">2. Extrato Analítico da Operadora (Opcional)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sin-col-heading">2. Arquivo Equals / Extrato Analítico (Opcional)</div>', unsafe_allow_html=True)
         f_fb75_ext = st.file_uploader(
-            "Extrato Analítico da Adquirente (.csv ou .xlsx) para batimento cruzado",
+            "Arquivo Equals (.csv ou .xlsx) — valida Autorização, Valor, Parcelas, Data, Bandeira, Adquirente e Previsão",
             type=["csv", "xlsx"],
             key="fb75_ext_uploader",
         )
@@ -3373,12 +3519,13 @@ def pagina_lancamento_fb75():
                     {
                         "Linha": item["linha"],
                         "Cliente SAP": item["cliente"],
-                        "Data": item["data_doc"],
+                        "Data Venda": item["data_doc"],
                         "Pedido": item["pedido"],
                         "Bandeira": item["bandeira"],
                         "Parcelas": item["parcelas"],
                         "Valor Total (SAP)": item["valor_fmt"],
                         "Conta Razão": item["itens"][0]["conta"] if item["itens"] else "",
+                        "Previsão Pgto (Parc. 1)": item["itens"][0].get("prev_pgto", item["data_doc"]) if item["itens"] else "",
                         "Atribuição (Parcela 1)": item["itens"][0]["atribuicao"] if item["itens"] else "",
                         "Texto Item": item["itens"][0]["texto_item"] if item["itens"] else "",
                     }
@@ -3411,7 +3558,6 @@ def pagina_lancamento_fb75():
                 st.success("Nenhuma divergência encontrada neste lote.")
 
 
-# ==============================================================================
 # 1) BARREIRA DE AUTENTICAÇÃO SEPARADA (EXIBE APENAS O LOGIN ANTES DO ACESSO)
 # ==============================================================================
 def _esta_autenticado() -> bool:
