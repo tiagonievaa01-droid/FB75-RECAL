@@ -2776,7 +2776,7 @@ def build_fb75_lote_e_vbs(
         "            Exit Function",
         "        End If",
         "    End If",
-        "    If InStr(sbTxt, \"ERRO\") = 0 And InStr(sbTxt, \"BLOQUE\") = 0 And InStr(sbTxt, \"FECHAD\") = 0 And InStr(sbTxt, \"OBRIGAT\") = 0 And InStr(sbTxt, \"SALDO\") = 0 Then",
+        "    If InStr(sbTxt, \"ERRO\") = 0 And InStr(sbTxt, \"BLOQUE\") = 0 And InStr(sbTxt, \"FECHAD\") = 0 And InStr(sbTxt, \"OBRIGAT\") = 0 And InStr(sbTxt, \"SALDO\") = 0 And InStr(sbTxt, \"INDICAR\") = 0 Then",
         "        SemaforoVerde = True",
         "    End If",
         "    Err.Clear",
