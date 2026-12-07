@@ -756,7 +756,7 @@ def norm_text(s) -> str:
 def classify_transaction_status(raw_status) -> str:
     """
     Classifica o status da transação:
-    - 'Confirmada' para Confirmada, Aprovada, Paid e Transação executada com sucesso.
+    - 'Confirmada' para Confirmada, Aprovada, Paid, Authorized e Transação executada com sucesso.
     - 'Cancelada' para Cancelada, Canceled, Cancelled, Refunded, Estornada e Chargeback.
     - '' para tentativas negadas, recusadas ou pendentes (ignoradas).
     """
@@ -765,7 +765,7 @@ def classify_transaction_status(raw_status) -> str:
         return ""
     if any(k in st_norm for k in ("CANCEL", "REFUND", "ESTORN", "CHARGEBACK", "DESFEIT")):
         return "Cancelada"
-    if any(k in st_norm for k in ("CONFIRM", "APROV", "TRANSACAO EXECUTADA COM SUCESSO", "PAID")):
+    if any(k in st_norm for k in ("CONFIRM", "APROV", "TRANSACAO EXECUTADA COM SUCESSO", "PAID", "AUTHORIZ")):
         return "Confirmada"
     return ""
 
@@ -797,14 +797,40 @@ def clean_digits(v) -> str:
     s = safe_str(v)
     if not s:
         return ""
-    if "e+" in s.lower():
+    s_sci = s.replace(",", ".")
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?[eE][+-]?\d+", s_sci):
         try:
-            s = f"{int(Decimal(s))}"
+            s = f"{int(Decimal(s_sci))}"
         except Exception:
             pass
-    if s.endswith(".0"):
+    elif s.endswith(".0") or s.endswith(",0"):
         s = s[:-2]
     return re.sub(r"\D", "", s)
+
+
+def parse_scientific_id_parts(v) -> tuple:
+    """
+    Decodifica identificadores longos em notação científica (ex.: '4,38...+13' ou '6,12...+17')
+    retornando (exact_digits, significant_prefix, expected_total_len).
+    """
+    s = safe_str(v)
+    if not s:
+        return "", "", 0
+    s_sci = s.replace(",", ".")
+    m = re.fullmatch(r"[+-]?(\d+)(?:\.(\d+))?[eE]\+?(\d+)", s_sci)
+    if m:
+        int_part = m.group(1)
+        frac_part = m.group(2) or ""
+        exp_val = int(m.group(3))
+        sig_prefix = int_part + frac_part
+        total_len = len(int_part) + exp_val
+        try:
+            exact_digits = f"{int(Decimal(s_sci))}"
+        except Exception:
+            exact_digits = sig_prefix.ljust(total_len, "0") if total_len >= len(sig_prefix) else sig_prefix
+        return exact_digits, sig_prefix, total_len
+    digits = clean_digits(s)
+    return digits, digits, len(digits)
 
 
 def clean_auth(v) -> str:
@@ -814,6 +840,88 @@ def clean_auth(v) -> str:
     if s.endswith(".0"):
         s = s[:-2]
     return re.sub(r"\s+", "", s).upper()
+
+
+def extract_pagarme_card(r) -> str:
+    """Extrai e formata o número do cartão nos relatórios CSV da Pagar.me (Matriz e Filiais)."""
+    direct_card = get_row_val(
+        r,
+        "Card_Number",
+        "Card Number",
+        "Masked_Card_Number",
+        "Card_Masked_Number",
+        "Número do cartão",
+        "Numero do cartao",
+        "Nº do cartão",
+        "N° do cartão",
+        "N do cartao",
+        "Cartão",
+        "Cartao",
+        "Card",
+        contains_keywords=["CARTAO"],
+    )
+    if not direct_card:
+        direct_card = get_row_val(r, contains_keywords=["CARD", "NUMBER"])
+    if not direct_card:
+        direct_card = get_row_val(r, contains_keywords=["MASKED"])
+
+    p6 = clean_digits(
+        get_row_val(
+            r,
+            "Card_First_Six_Digits",
+            "Card First Six Digits",
+            "First_Six_Digits",
+            "First Six Digits",
+            "Card_Bin",
+            "Bin",
+            "Primeiros 6 dígitos",
+            "Primeiros 6 digitos",
+            contains_keywords=["FIRST", "SIX"],
+        )
+    )
+    if not p6:
+        p6 = clean_digits(get_row_val(r, contains_keywords=["PRIMEIROS"]))
+
+    p4 = clean_digits(
+        get_row_val(
+            r,
+            "Card_Last_Four_Digits",
+            "Card Last Four Digits",
+            "Last_Four_Digits",
+            "Last Four Digits",
+            "Card_Last4",
+            "Last4",
+            "Últimos 4 dígitos",
+            "Ultimos 4 digitos",
+            "Final do cartão",
+            "Final do cartao",
+            contains_keywords=["LAST", "FOUR"],
+        )
+    )
+    if not p4:
+        p4 = clean_digits(get_row_val(r, contains_keywords=["ULTIMOS"]))
+    if not p4:
+        p4 = clean_digits(get_row_val(r, contains_keywords=["FINAL", "CARTAO"]))
+
+    if p6 and p4:
+        return f"{p6}******{p4}"
+
+    if direct_card:
+        dc_clean = safe_str(direct_card)
+        digits_only = clean_digits(dc_clean)
+        if "*" in dc_clean or "X" in dc_clean.upper():
+            return dc_clean
+        if len(digits_only) == 4:
+            return f"{p6}******{digits_only}" if p6 else f"******{digits_only}"
+        if len(digits_only) >= 10:
+            return f"{digits_only[:6]}******{digits_only[-4:]}"
+        return dc_clean
+
+    if p4:
+        return f"******{p4}"
+    if p6:
+        return f"{p6}******"
+    return ""
 
 
 def card_match_score(card_a: str, card_b: str) -> int:
@@ -1194,9 +1302,8 @@ def resolve_sap_id(sap_index, doc="", nome="", email=""):
 def index_controlpay(cp_bytes: bytes):
     """
     Retorna (by_auth, by_nsu, entries_list):
-      - by_auth e by_nsu: comportamento original intacto para todas as operações.
-      - entries_list: usado EXCLUSIVAMENTE como fallback para o EC 1426773 (GetNet x PayGo)
-        cruzando por Valor + Bandeira + Parcelas para localizar o ID SAP do Cliente.
+      - by_auth e by_nsu: indexam Autorização e NSU/TID (incluindo decodificação de notação científica).
+      - entries_list: usado para prefixo científico em NSU/TID e fallback do EC 1426773.
     """
     df_cp = fast_read_excel_xml(cp_bytes, sheet_idx=1, header_row=1)
     by_auth, by_nsu, entries = {}, {}, []
@@ -1205,11 +1312,12 @@ def index_controlpay(cp_bytes: bytes):
 
     for idx, r in df_cp.iterrows():
         au = clean_auth(get_row_val(r, "Token/ Referência", "Token/Referência", "Autorização"))
-        nsu = clean_digits(get_row_val(r, "NSU/TID", "NSU"))
+        nsu = clean_digits(get_row_val(r, "NSU/TID", "NSU", contains_keywords=["NSU"]))
         cli_raw = get_row_val(r, "Cliente")
         m_doc = re.search(r"\(([\d\.\-\/]+)\)\s*(.*)", cli_raw)
         doc_cp = clean_digits(m_doc.group(1)) if m_doc else clean_digits(get_row_val(r, "CPF/CNPJ", "Documento"))
         nom_cp = m_doc.group(2).strip() if m_doc else cli_raw.strip()
+        card_cp = extract_pagarme_card(r)
 
         val_cp = round(abs(parse_brl_float(get_row_val(r, "Valor", "Valor Bruto", "Valor Total", contains_keywords=["VALOR"]))), 2)
         brand_cp = norm_brand(get_row_val(r, "Bandeira", "Produto", "Forma de Pagamento", contains_keywords=["BANDEIRA"]))
@@ -1221,6 +1329,7 @@ def index_controlpay(cp_bytes: bytes):
             "idx": idx,
             "doc": doc_cp,
             "nome": nom_cp,
+            "card": card_cp,
             "auth": au,
             "nsu": nsu,
             "val": val_cp,
@@ -1238,6 +1347,46 @@ def index_controlpay(cp_bytes: bytes):
             by_nsu[nsu] = ent
             by_nsu[nsu.lstrip("0")] = ent
     return by_auth, by_nsu, entries
+
+
+def match_controlpay_by_paygo_refhost(
+    ref_host_raw: str,
+    cp_nsu: dict,
+    cp_entries: list,
+    val: float = None,
+    dt_br: str = "",
+):
+    """
+    Cruza a coluna REF.HOST da PayGo (ex.: 4,38...+13 ou 6,12...+17) com NSU/TID do ControlPay:
+      1) Match exato dos dígitos completos decodificados;
+      2) Match por prefixo significativo + mesmo comprimento total caso o CSV tenha
+         sido salvo com arredondamento de exibição científica do Excel.
+    """
+    exact_digits, sig_prefix, total_len = parse_scientific_id_parts(ref_host_raw)
+    if not exact_digits:
+        return None
+
+    hit = cp_nsu.get(exact_digits) or cp_nsu.get(exact_digits.lstrip("0"))
+    if hit:
+        return hit
+
+    if len(sig_prefix) >= 3 and len(sig_prefix) < total_len and cp_entries:
+        cands = []
+        val_abs = round(abs(val), 2) if val is not None else None
+        for ent in cp_entries:
+            ent_nsu = ent.get("nsu", "")
+            if not ent_nsu or len(ent_nsu) != total_len:
+                continue
+            if not ent_nsu.startswith(sig_prefix):
+                continue
+            val_rank = 0 if (val_abs is not None and abs(ent["val"] - val_abs) <= 0.05) else 1
+            dt_rank = 0 if (dt_br and ent["dt_br"] == dt_br) else 1
+            cands.append((val_rank, dt_rank, ent["idx"], ent))
+        if cands:
+            cands.sort(key=lambda x: x[:3])
+            return cands[0][3]
+
+    return None
 
 
 def match_controlpay_ec1426773(cp_entries: list, val: float, brand: str, parcelas, dt_br: str = ""):
@@ -1496,7 +1645,7 @@ class AcquirerReconciler:
                 self.by_acq_nsu.setdefault((acq, nsu[:10]), []).append(item)
 
     @staticmethod
-    def _pick_unmatched(cands, source_platform: str, st_class: str = "", val: float = None):
+    def _pick_unmatched(cands, source_platform: str, st_class: str = "", val: float = None, allow_ec_1426773_for_pagarme: bool = False):
         if not cands:
             return None
 
@@ -1504,7 +1653,7 @@ class AcquirerReconciler:
         for c in cands:
             if c["matched"] or c["is_bauru_4374425"]:
                 continue
-            if source_platform == "Pagar.Me" and c["ec"] == EC_GETNET_PAYGO:
+            if source_platform == "Pagar.Me" and not allow_ec_1426773_for_pagarme and c["ec"] == EC_GETNET_PAYGO:
                 continue
             valid.append(c)
 
@@ -1548,14 +1697,18 @@ class AcquirerReconciler:
         val: float = None,
         st_class: str = "",
         strict_only: bool = False,
+        auth_only_mode: bool = False,
     ):
-        if acq_required not in ("Stone", "GetNet"):
+        acqs_to_check = [acq_required] if acq_required in ("Stone", "GetNet") else (
+            ["GetNet", "Stone"] if source_platform == "Pagar.Me" else []
+        )
+        if not acqs_to_check:
             return None
 
         auths = []
         for a in auth_candidates:
             ca = clean_auth(a)
-            if ca and ca not in auths:
+            if ca and ca not in ("0", "00", "000000") and ca not in auths:
                 auths.append(ca)
                 if ca.lstrip("0") and ca.lstrip("0") not in auths:
                     auths.append(ca.lstrip("0"))
@@ -1573,67 +1726,82 @@ class AcquirerReconciler:
         val_abs = round(abs(val), 2) if val is not None else None
         hit = None
 
-        for a in auths:
-            for n in nsus:
-                hit = self._pick_unmatched(
-                    self.by_acq_auth_nsu.get((acq_required, a, n)),
-                    source_platform,
-                    st_class,
-                    val_abs,
-                )
+        for acq_curr in acqs_to_check:
+            if auth_only_mode:
+                for a in auths:
+                    hit = self._pick_unmatched(
+                        self.by_acq_auth.get((acq_curr, a)),
+                        source_platform,
+                        st_class,
+                        val_abs,
+                        allow_ec_1426773_for_pagarme=True,
+                    )
+                    if hit:
+                        break
                 if hit:
                     break
+                continue
+
+            for a in auths:
+                for n in nsus:
+                    hit = self._pick_unmatched(
+                        self.by_acq_auth_nsu.get((acq_curr, a, n)),
+                        source_platform,
+                        st_class,
+                        val_abs,
+                    )
+                    if hit:
+                        break
+                if hit:
+                    break
+
+            if not hit and dt_br and val_abs is not None:
+                for a in auths:
+                    hit = self._pick_unmatched(
+                        self.by_acq_auth_dt_val.get((acq_curr, a, dt_br, val_abs)),
+                        source_platform,
+                        st_class,
+                        val_abs,
+                    )
+                    if hit:
+                        break
+
+            if not hit and dt_br and val_abs is not None:
+                for n in nsus:
+                    hit = self._pick_unmatched(
+                        self.by_acq_nsu_dt_val.get((acq_curr, n, dt_br, val_abs)),
+                        source_platform,
+                        st_class,
+                        val_abs,
+                    )
+                    if hit:
+                        break
+
+            if not hit and not strict_only:
+                for a in auths:
+                    hit = self._pick_unmatched(
+                        self.by_acq_auth.get((acq_curr, a)),
+                        source_platform,
+                        st_class,
+                        val_abs,
+                        allow_ec_1426773_for_pagarme=(source_platform == "Pagar.Me"),
+                    )
+                    if hit:
+                        break
+
+            if not hit and not strict_only:
+                for n in nsus:
+                    hit = self._pick_unmatched(
+                        self.by_acq_nsu.get((acq_curr, n)),
+                        source_platform,
+                        st_class,
+                        val_abs,
+                    )
+                    if hit:
+                        break
+
             if hit:
                 break
-
-        if not hit and dt_br and val_abs is not None:
-            for a in auths:
-                hit = self._pick_unmatched(
-                    self.by_acq_auth_dt_val.get((acq_required, a, dt_br, val_abs)),
-                    source_platform,
-                    st_class,
-                    val_abs,
-                )
-                if hit:
-                    break
-
-        if not hit and dt_br and val_abs is not None:
-            for n in nsus:
-                hit = self._pick_unmatched(
-                    self.by_acq_nsu_dt_val.get((acq_required, n, dt_br, val_abs)),
-                    source_platform,
-                    st_class,
-                    val_abs,
-                )
-                if hit:
-                    break
-
-        if strict_only:
-            if hit:
-                hit["matched"] = True
-            return hit
-
-        if not hit:
-            for a in auths:
-                hit = self._pick_unmatched(
-                    self.by_acq_auth.get((acq_required, a)),
-                    source_platform,
-                    st_class,
-                    val_abs,
-                )
-                if hit:
-                    break
-
-        if not hit:
-            for n in nsus:
-                hit = self._pick_unmatched(
-                    self.by_acq_nsu.get((acq_required, n)),
-                    source_platform,
-                    st_class,
-                    val_abs,
-                )
-                if hit:
-                    break
 
         if hit:
             hit["matched"] = True
@@ -2497,8 +2665,17 @@ def pagina_montar_dados_adquirentes():
                             if not st_class:
                                 continue
 
-                            ref_h1 = clean_auth(get_row_val(r, "REF. HOST", "REF HOST"))
-                            ref_h2 = clean_auth(get_row_val(r, "REF. HOST2", "REF HOST2"))
+                            ref_host_raw = get_row_val(
+                                r,
+                                "REF.HOST",
+                                "REF. HOST",
+                                "REF HOST",
+                                contains_keywords=["REF", "HOST"],
+                            )
+                            ref_host_digits = clean_digits(ref_host_raw)
+                            ref_h1 = ref_host_digits or clean_auth(ref_host_raw)
+                            ref_h2_raw = get_row_val(r, "REF.HOST2", "REF. HOST2", "REF HOST2")
+                            ref_h2 = clean_digits(ref_h2_raw) or clean_auth(ref_h2_raw)
                             pedido_pg = clean_auth(get_row_val(r, "PEDIDO", "PEDIDOS"))
                             nsu_col = clean_digits(get_row_val(r, "NSU", "NSU HOST"))
                             nom_val = get_row_val(r, "NOME CLIENTE")
@@ -2523,8 +2700,9 @@ def pagina_montar_dados_adquirentes():
                                 "raw": r,
                                 "st_class": st_class,
                                 "acq_req": acq_req,
-                                "auth_cands": [ref_h1, pedido_pg, ref_h2],
+                                "auth_cands": [pedido_pg, ref_h1, ref_h2],
                                 "nsu_cands": [nsu_col, ref_h2, ref_h1],
+                                "ref_host_raw": ref_host_raw,
                                 "ref_h1": ref_h1,
                                 "ref_h2": ref_h2,
                                 "pedido_pg": pedido_pg,
@@ -2546,28 +2724,55 @@ def pagina_montar_dados_adquirentes():
                             if not st_class:
                                 continue
 
-                            auth_code = clean_auth(get_row_val(r, "Acquirer_Authorization_Code", "Authorization_Code"))
+                            auth_acq = clean_auth(get_row_val(r, "Acquirer_Authorization_Code"))
+                            auth_gen = clean_auth(get_row_val(r, "Authorization_Code"))
+                            auth_pt = clean_auth(
+                                get_row_val(r, "Autorização", "Código de Autorização", contains_keywords=["AUTORIZ"])
+                            )
+                            auth_cands_pm = []
+                            for a_cand in (auth_acq, auth_gen, auth_pt):
+                                if a_cand and a_cand not in ("0", "00", "000000") and a_cand not in auth_cands_pm:
+                                    auth_cands_pm.append(a_cand)
+                            auth_code = auth_cands_pm[0] if auth_cands_pm else (auth_acq or auth_gen or auth_pt)
+
                             nsu_val = clean_digits(get_row_val(r, "NSU"))
                             doc_val = clean_digits(get_row_val(r, "Customer_Document"))
                             nom_val = get_row_val(r, "Customer_Name")
                             em_val = get_row_val(r, "Customer_Email")
                             dt_venda_br = format_date_br(get_row_val(r, "Created_Date"), data_lanc)
 
-                            raw_paid = get_row_val(r, "Paid_Amount_In_Cents") or get_row_val(r, "Amount_In_Cents")
-                            valor = abs(parse_brl_float(raw_paid)) / 100.0
+                            paid_cents = abs(parse_brl_float(get_row_val(r, "Paid_Amount_In_Cents")))
+                            amt_cents = abs(parse_brl_float(get_row_val(r, "Amount_In_Cents")))
+                            if paid_cents > 0:
+                                valor = paid_cents / 100.0
+                            elif amt_cents > 0:
+                                valor = amt_cents / 100.0
+                            else:
+                                valor = abs(
+                                    parse_brl_float(
+                                        get_row_val(r, "Amount", "Valor", "Valor Bruto", contains_keywords=["VALOR"])
+                                    )
+                                )
 
                             acq_raw = get_row_val(r, "Acquirer")
                             acq_norm_csv = norm_adquirente(acq_raw) if acq_raw else ("Pagarme" if fname_is_filial else "")
                             is_pagarme_filiais = fname_is_filial or (norm_text(acq_norm_csv) == "PAGARME")
 
-                            cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
+                            cp_hit = None
+                            for a_cand in auth_cands_pm:
+                                cp_hit = cp_auth.get(a_cand) or cp_auth.get(a_cand.lstrip("0"))
+                                if cp_hit:
+                                    break
+                            if not cp_hit and nsu_val:
+                                cp_hit = cp_nsu.get(nsu_val) or cp_nsu.get(nsu_val.lstrip("0"))
+
                             if cp_hit:
                                 doc_val = doc_val or cp_hit["doc"]
                                 nom_val = nom_val or cp_hit["nome"]
 
-                            p6 = clean_digits(get_row_val(r, "Card_First_Six_Digits"))
-                            p4 = clean_digits(get_row_val(r, "Card_Last_Four_Digits"))
-                            card_csv = f"{p6}******{p4}" if (p6 or p4) else ""
+                            card_csv = extract_pagarme_card(r)
+                            if not card_csv and cp_hit:
+                                card_csv = cp_hit.get("card", "")
 
                             if is_pagarme_filiais:
                                 reg, alerta = build_registro(
@@ -2594,6 +2799,7 @@ def pagina_montar_dados_adquirentes():
                                     "raw": r,
                                     "st_class": st_class,
                                     "acq_req": acq_norm_csv,
+                                    "auth_cands": auth_cands_pm,
                                     "auth_code": auth_code,
                                     "nsu_val": nsu_val,
                                     "doc_val": doc_val,
@@ -2605,7 +2811,7 @@ def pagina_montar_dados_adquirentes():
                                     "hit": None,
                                 })
 
-                    # PASS 1 (Estrito): PayGo e Pagar.Me Matriz buscam par exato por Auth/NSU
+                    # PASS 1 (Estrito): PayGo e Pagar.Me Matriz buscam par exato por Auth/NSU ou Data+Valor
                     for item_pg in paygo_rows:
                         item_pg["hit"] = reconciler.match(
                             acq_required=item_pg["acq_req"],
@@ -2621,7 +2827,7 @@ def pagina_montar_dados_adquirentes():
                         item_pm["hit"] = reconciler.match(
                             acq_required=item_pm["acq_req"],
                             source_platform="Pagar.Me",
-                            auth_candidates=[item_pm["auth_code"]],
+                            auth_candidates=item_pm["auth_cands"],
                             nsu_candidates=[item_pm["nsu_val"]],
                             dt_br=item_pm["dt_venda_br"],
                             val=item_pm["valor"],
@@ -2629,7 +2835,22 @@ def pagina_montar_dados_adquirentes():
                             strict_only=True,
                         )
 
-                    # PASS 2 (Fallback Auth/NSU isolado)
+                    # PASS 2A (Prioridade Código de Autorização Pagar.Me Matriz -> GetNet/Stone,
+                    # inclusive venda de R$ 1,00 na GetNet mesmo com NSU diferente)
+                    for item_pm in pagarme_matriz_rows:
+                        if item_pm["hit"] is None:
+                            item_pm["hit"] = reconciler.match(
+                                acq_required=item_pm["acq_req"],
+                                source_platform="Pagar.Me",
+                                auth_candidates=item_pm["auth_cands"],
+                                nsu_candidates=[item_pm["nsu_val"]],
+                                dt_br=item_pm["dt_venda_br"],
+                                val=item_pm["valor"],
+                                st_class=item_pm["st_class"],
+                                auth_only_mode=True,
+                            )
+
+                    # PASS 2B (Fallback Auth/NSU isolado para PayGo)
                     for item_pg in paygo_rows:
                         if item_pg["hit"] is None:
                             item_pg["hit"] = reconciler.match(
@@ -2640,18 +2861,6 @@ def pagina_montar_dados_adquirentes():
                                 dt_br=item_pg["dt_venda_br"],
                                 val=item_pg["valor"],
                                 st_class=item_pg["st_class"],
-                                strict_only=False,
-                            )
-                    for item_pm in pagarme_matriz_rows:
-                        if item_pm["hit"] is None:
-                            item_pm["hit"] = reconciler.match(
-                                acq_required=item_pm["acq_req"],
-                                source_platform="Pagar.Me",
-                                auth_candidates=[item_pm["auth_code"]],
-                                nsu_candidates=[item_pm["nsu_val"]],
-                                dt_br=item_pm["dt_venda_br"],
-                                val=item_pm["valor"],
-                                st_class=item_pm["st_class"],
                                 strict_only=False,
                             )
 
@@ -2679,9 +2888,9 @@ def pagina_montar_dados_adquirentes():
 
                     # ==========================================================
                     # ETAPA B: CONSOLIDAÇÃO PAYGO (PLATAFORMA = 'PayGo' SEMPRE)
+                    # - Cruzamento REF.HOST (PayGo: 4,38...+13 / 6,12...+17) com
+                    #   NSU/TID (ControlPay) -> traz Nome Cliente, CPF/CNPJ e ID SAP
                     # - Demais regras intactas
-                    # - EXCLUSIVAMENTE para EC 1426773 (GetNet x PayGo): cruza com
-                    #   ControlPay + Base ID SAP por Valor + Bandeira + Parcelas
                     # ==========================================================
                     for item_pg in paygo_rows:
                         r = item_pg["raw"]
@@ -2691,8 +2900,8 @@ def pagina_montar_dados_adquirentes():
                                 "Origem": "PayGo",
                                 "Adquirente_PayGo": item_pg["acq_req"] or "Vazia",
                                 "Data_Venda": item_pg["dt_venda_br"],
-                                "Cod_Autorizacao": item_pg["ref_h1"] or item_pg["pedido_pg"],
-                                "NSU": item_pg["ref_h2"] or item_pg["ref_h1"],
+                                "Cod_Autorizacao": item_pg["pedido_pg"] or item_pg["ref_h1"],
+                                "NSU": item_pg["ref_h1"] or item_pg["ref_h2"],
                                 "Cartao": item_pg["cartao_pg"],
                                 "Bandeira": norm_brand(item_pg["bandeira_pg"]),
                                 "Valor": round(item_pg["valor"], 2),
@@ -2702,7 +2911,7 @@ def pagina_montar_dados_adquirentes():
                             continue
 
                         acq_final = acq_hit["acq"]
-                        auth_search = item_pg["ref_h1"] or item_pg["pedido_pg"] or item_pg["ref_h2"]
+                        auth_search = item_pg["pedido_pg"] or item_pg["ref_h1"] or item_pg["ref_h2"]
                         auth_final = acq_hit["auth"] or auth_search
                         cartao_final = acq_hit["card"] or item_pg["cartao_pg"]
                         ref1_final = acq_hit["cv"] or item_pg["ref_h1"]
@@ -2718,16 +2927,26 @@ def pagina_montar_dados_adquirentes():
                             else "Confirmada"
                         )
 
-                        cp_hit = (
-                            cp_auth.get(auth_final)
-                            or cp_auth.get(auth_final.lstrip("0"))
-                            or cp_auth.get(auth_search)
-                            or cp_auth.get(item_pg["pedido_pg"])
-                            or cp_nsu.get(clean_digits(ref2_final))
+                        # 1) Cruzamento direto REF.HOST (PayGo) == NSU/TID (ControlPay)
+                        cp_hit = match_controlpay_by_paygo_refhost(
+                            ref_host_raw=item_pg["ref_host_raw"],
+                            cp_nsu=cp_nsu,
+                            cp_entries=cp_entries,
+                            val=item_pg["valor"],
+                            dt_br=dt_final,
                         )
 
-                        # REGRA EXCLUSIVA DO EC 1426773 (GetNet x PayGo):
-                        # Cruza ControlPay + Base ID SAP por Valor + Bandeira + Parcelas
+                        # 2) Fallback pelas chaves originais de Autorização / NSU
+                        if not cp_hit:
+                            cp_hit = (
+                                cp_auth.get(auth_final)
+                                or cp_auth.get(auth_final.lstrip("0"))
+                                or cp_auth.get(auth_search)
+                                or cp_auth.get(item_pg["pedido_pg"])
+                                or cp_nsu.get(clean_digits(ref2_final))
+                            )
+
+                        # 3) Regra exclusiva EC 1426773 (GetNet x PayGo)
                         is_ec_1426773 = (acq_final == "GetNet" and acq_hit.get("ec") == EC_GETNET_PAYGO)
                         if is_ec_1426773 and (not cp_hit or norm_text(nom_val) in ("", "SINIMPLANTE")):
                             cp_ec_hit = match_controlpay_ec1426773(
@@ -2741,9 +2960,16 @@ def pagina_montar_dados_adquirentes():
                                 cp_hit = cp_ec_hit
 
                         if cp_hit:
-                            doc_val = doc_val or cp_hit["doc"]
-                            if norm_text(nom_val) in ("", "SINIMPLANTE"):
-                                nom_val = cp_hit["nome"]
+                            if cp_hit["doc"]:
+                                doc_val = cp_hit["doc"]
+                            if cp_hit["nome"]:
+                                if norm_text(nom_val) in ("", "SINIMPLANTE", "SIN IMPLANTE", "SIN", "S I N"):
+                                    nom_val = cp_hit["nome"]
+                                else:
+                                    # Se o nome do PayGo não localizar o cliente na Base SAP, usa o nome do ControlPay
+                                    (sap_chk, _, _, _, _), _ = resolve_sap_id(sap_idx, doc_val, nom_val)
+                                    if sap_chk == 800921:
+                                        nom_val = cp_hit["nome"]
 
                         reg, alerta = build_registro(
                             plataforma="PayGo",
