@@ -432,20 +432,59 @@ UF_MAP = {
     "SE": "Sergipe", "TO": "Tocantins",
 }
 
+MESES_PT = {
+    1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
+    5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
+    9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
+}
+
 CONTAS_BANDEIRAS_FBL5N = {"123321", "123324", "123326", "123323"}  # Master, Visa, Elo, Amex
 
 
-def norm_text(s) -> str:
-    if s is None or pd.isna(s):
+def safe_str(v) -> str:
+    """Retorna string limpa e nunca converte NaN/None do Pandas em 'Nan' ou 'None'."""
+    if v is None:
         return ""
-    txt = unicodedata.normalize("NFKD", str(s)).encode("ASCII", "ignore").decode("ASCII")
+    try:
+        if pd.isna(v):
+            return ""
+    except Exception:
+        pass
+    s = str(v).strip()
+    if s.lower() in ("nan", "none", "null", "<na>", "nat"):
+        return ""
+    return s
+
+
+def norm_text(s) -> str:
+    raw = safe_str(s)
+    if not raw:
+        return ""
+    txt = unicodedata.normalize("NFKD", raw).encode("ASCII", "ignore").decode("ASCII")
     return re.sub(r"\s+", " ", txt).strip().upper()
 
 
+def get_row_val(row, *candidates):
+    """Busca coluna de forma tolerante a acentos, espaços e maiúsculas/minúsculas."""
+    for c in candidates:
+        if c in row.index:
+            val = safe_str(row.get(c))
+            if val != "":
+                return val
+    norm_map = {norm_text(col): col for col in row.index}
+    for c in candidates:
+        nc = norm_text(c)
+        if nc in norm_map:
+            val = safe_str(row.get(norm_map[nc]))
+            if val != "":
+                return val
+    return ""
+
+
 def clean_digits(v) -> str:
-    if v is None or pd.isna(v):
+    s = safe_str(v)
+    if not s:
         return ""
-    s = str(v).strip()
     if "e+" in s.lower():
         try:
             s = f"{int(Decimal(s))}"
@@ -457,22 +496,75 @@ def clean_digits(v) -> str:
 
 
 def clean_auth(v) -> str:
-    if v is None or pd.isna(v):
+    s = safe_str(v)
+    if not s:
         return ""
-    s = str(v).strip()
     if s.endswith(".0"):
         s = s[:-2]
     return re.sub(r"\s+", "", s).upper()
 
 
+def format_date_br(v, default_str: str = "") -> str:
+    """Padroniza qualquer data (ISO, serial Excel, DD-MM-YYYY, datetime) para dd/mm/aaaa."""
+    if v is None:
+        return default_str
+    if isinstance(v, (datetime.datetime, datetime.date, pd.Timestamp)):
+        return v.strftime("%d/%m/%Y")
+
+    s = safe_str(v)
+    if not s:
+        return default_str
+
+    # 1. Serial numérico do Excel (ex.: 46361 ou 46361.5892)
+    if re.fullmatch(r"\d{5}(?:\.\d+)?", s):
+        try:
+            serial_days = float(s)
+            if 30000 <= serial_days <= 80000:
+                dt = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=serial_days)
+                return dt.strftime("%d/%m/%Y")
+        except Exception:
+            pass
+
+    # 2. Formato ISO no início (YYYY-MM-DD ou YYYY/MM/DD, com ou sem horário)
+    m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
+    if m_iso:
+        ano, mes, dia = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        if 1 <= mes <= 12 and 1 <= dia <= 31:
+            return f"{dia:02d}/{mes:02d}/{ano:04d}"
+
+    # 3. Formato brasileiro no início (DD/MM/YYYY, DD-MM-YYYY ou DD.MM.YYYY)
+    m_br = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", s)
+    if m_br:
+        dia, mes, ano = int(m_br.group(1)), int(m_br.group(2)), int(m_br.group(3))
+        if 1 <= mes <= 12 and 1 <= dia <= 31:
+            return f"{dia:02d}/{mes:02d}/{ano:04d}"
+
+    # 4. Formato curto com ano em 2 dígitos (DD/MM/YY)
+    m_short = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})(?:\s|T|$)", s)
+    if m_short:
+        dia, mes, ano2 = int(m_short.group(1)), int(m_short.group(2)), int(m_short.group(3))
+        if 1 <= mes <= 12 and 1 <= dia <= 31:
+            return f"{dia:02d}/{mes:02d}/{2000 + ano2:04d}"
+
+    # 5. Fallback via pandas
+    try:
+        dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
+        if pd.notna(dt):
+            return dt.strftime("%d/%m/%Y")
+    except Exception:
+        pass
+
+    return default_str
+
+
 def parse_brl_float(v) -> float:
-    if v is None or pd.isna(v):
+    if v is None:
         return 0.0
     if isinstance(v, (int, float)):
         val = float(v)
         return 0.0 if (math.isnan(val) or math.isinf(val)) else val
-    s = str(v).replace("R$", "").replace(" ", "").strip()
-    if not s or s.lower() in ("-", "nan", "none", "null"):
+    s = safe_str(v).replace("R$", "").replace(" ", "")
+    if not s or s == "-":
         return 0.0
     if "," in s and "." in s:
         s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
@@ -486,16 +578,16 @@ def parse_brl_float(v) -> float:
 
 
 def parse_int_safe(v, default: int = 1) -> int:
-    """Converte parcelas ou inteiros de forma segura, imune a NaN, strings vazias ou sufixos como '1x'."""
-    if v is None or pd.isna(v):
+    """Converte parcelas ou inteiros de forma segura, imune a NaN, vazios ou textos como '1x'."""
+    if v is None:
         return default
     if isinstance(v, (int, float)):
         val = float(v)
         if math.isnan(val) or math.isinf(val):
             return default
         return int(val)
-    s = str(v).strip()
-    if not s or s.lower() in ("nan", "none", "null", "-"):
+    s = safe_str(v)
+    if not s or s == "-":
         return default
     try:
         val = float(s.replace(",", "."))
@@ -505,6 +597,26 @@ def parse_int_safe(v, default: int = 1) -> int:
     except Exception:
         digits = re.sub(r"\D", "", s)
         return int(digits) if digits else default
+
+
+def norm_adquirente(acq) -> str:
+    raw = safe_str(acq)
+    if not raw:
+        return "GetNet"
+    an = norm_text(raw)
+    if "GET" in an:
+        return "GetNet"
+    if "STONE" in an:
+        return "Stone"
+    if "PAGAR" in an:
+        return "Pagarme"
+    if "PAYGO" in an:
+        return "PayGo"
+    if "REDE" in an:
+        return "Rede"
+    if "CIELO" in an:
+        return "Cielo"
+    return raw.title()
 
 
 def norm_brand(b) -> str:
@@ -521,7 +633,8 @@ def norm_brand(b) -> str:
         return "Hiper"
     if "DINERS" in bn:
         return "Diners"
-    return str(b or "").strip().title() or "Outro"
+    raw = safe_str(b)
+    return raw.title() if raw else "Outro"
 
 
 def norm_method(m) -> str:
@@ -549,7 +662,7 @@ def fast_read_excel_xml(file_bytes: bytes, sheet_name: str = None, sheet_idx: in
             rels_xml = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
             rid_map = {rel.attrib["Id"]: rel.attrib["Target"] for rel in rels_xml}
             for el in wb_xml.iter():
-                if el.tag.endswith("}sheet") and el.attrib.get("name") == sheet_name:
+                if el.tag.endswith("}sheet") and norm_text(el.attrib.get("name")) == norm_text(sheet_name):
                     rid = el.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
                     t = rid_map[rid].lstrip("/")
                     sheet_target = t if t.startswith("xl/") else "xl/" + t
@@ -599,7 +712,7 @@ def fast_read_excel_xml(file_bytes: bytes, sheet_name: str = None, sheet_idx: in
     if not rows:
         return pd.DataFrame()
     matrix = [[r.get(c, None) for c in range(1, max_col + 1)] for r in rows]
-    hdr = [str(c).strip() if c is not None else f"col_{i}" for i, c in enumerate(matrix[0])]
+    hdr = [safe_str(c) if safe_str(c) else f"col_{i}" for i, c in enumerate(matrix[0])]
     return pd.DataFrame(matrix[1:], columns=hdr)
 
 
@@ -618,7 +731,7 @@ def build_sap_index(sap_bytes: bytes):
     s_doc, s_nom, s_n35, s_em = {}, {}, {}, {}
     for _, r in df_sap.iterrows():
         cli = r.get("Cliente")
-        if cli is None or pd.isna(cli):
+        if not safe_str(cli):
             continue
         cli_int = parse_int_safe(cli, 0)
         if cli_int <= 0:
@@ -626,13 +739,13 @@ def build_sap_index(sap_bytes: bytes):
         dc = clean_digits(r.get("CPF/CNPJ")) or clean_digits(r.get("CNPJ"))
         dp = dc.zfill(11) if 0 < len(dc) <= 11 else (dc.zfill(14) if 11 < len(dc) <= 14 else dc)
         nn = norm_text(r.get("Nome 1"))
-        em = str(r.get("Endereço de e-mail") or "").strip().upper()
+        em = safe_str(r.get("Endereço de e-mail")).upper()
         info = (
             cli_int,
-            str(r.get("Nome 1") or "").strip(),
+            safe_str(r.get("Nome 1")),
             dp,
-            str(r.get("Local") or "-").strip(),
-            UF_MAP.get(str(r.get("Rg") or "").strip().upper(), "-"),
+            safe_str(r.get("Local")) or "-",
+            UF_MAP.get(safe_str(r.get("Rg")).upper(), "-"),
         )
         if dp and dp not in s_doc:
             s_doc[dp] = info
@@ -656,19 +769,19 @@ def resolve_sap_id(sap_index, doc="", nome="", email=""):
         return s_nom[nn], "Nome Exato"
     if len(nn) >= 12 and nn[:35] in s_n35:
         return s_n35[nn[:35]], "Nome SAP (35 chars)"
-    em = str(email or "").strip().upper()
+    em = safe_str(email).upper()
     if "@" in em and em in s_em:
         return s_em[em], "E-mail"
-    return (800921, nome or "CLIENTE NÃO LOCALIZADO", dp, "-", "-"), "ALERTA_800921"
+    return (800921, safe_str(nome) or "CLIENTE NÃO LOCALIZADO", dp, "-", "-"), "ALERTA_800921"
 
 
 def index_controlpay(cp_bytes: bytes):
     df_cp = fast_read_excel_xml(cp_bytes, sheet_idx=1, header_row=1)
     by_auth, by_nsu = {}, {}
     for _, r in df_cp.iterrows():
-        au = clean_auth(r.get("Token/ Referência", ""))
-        nsu = clean_digits(r.get("NSU/TID", ""))
-        cli_raw = str(r.get("Cliente") or "")
+        au = clean_auth(get_row_val(r, "Token/ Referência", "Token/Referência", "Autorização"))
+        nsu = clean_digits(get_row_val(r, "NSU/TID", "NSU"))
+        cli_raw = get_row_val(r, "Cliente")
         m_doc = re.search(r"\(([\d\.\-\/]+)\)\s*(.*)", cli_raw)
         doc_cp = clean_digits(m_doc.group(1)) if m_doc else ""
         nom_cp = m_doc.group(2).strip() if m_doc else cli_raw.strip()
@@ -678,7 +791,84 @@ def index_controlpay(cp_bytes: bytes):
             by_auth[au.lstrip("0")] = ent
         if nsu:
             by_nsu[nsu] = ent
+            by_nsu[nsu.lstrip("0")] = ent
     return by_auth, by_nsu
+
+
+def index_adquirentes_cartoes(df_stone: pd.DataFrame, df_getnet: pd.DataFrame):
+    """
+    Indexa os números de cartão dos arquivos das adquirentes Stone e GetNet
+    por (NSU + Número de Autorização) e chaves individuais de fallback.
+    """
+    by_pair = {}
+    by_acq_auth = {}
+    by_auth = {}
+    by_nsu = {}
+
+    def register_card(acq_name: str, nsu_raw: str, auth_raw: str, card_raw: str):
+        card = safe_str(card_raw)
+        if not card:
+            return
+        nsu = clean_digits(nsu_raw)
+        auth = clean_auth(auth_raw)
+        nsu_nz = nsu.lstrip("0")
+        auth_nz = auth.lstrip("0")
+
+        if nsu and auth:
+            by_pair[(nsu, auth)] = card
+            by_pair[(nsu_nz, auth_nz)] = card
+        if auth:
+            by_acq_auth[(acq_name, auth)] = card
+            by_acq_auth[(acq_name, auth_nz)] = card
+            by_auth[auth] = card
+            by_auth[auth_nz] = card
+        if nsu:
+            by_nsu[nsu] = card
+            by_nsu[nsu_nz] = card
+
+    if df_stone is not None and not df_stone.empty:
+        for _, r in df_stone.iterrows():
+            auth_st = clean_auth(get_row_val(r, "CÓDIGO DE AUTORIZAÇÃO", "CODIGO DE AUTORIZACAO", "AUTORIZACAO"))
+            nsu_st = clean_digits(get_row_val(r, "STONE ID", "NSU"))
+            card_st = get_row_val(r, "N DO CARTAO", "Nº DO CARTÃO", "NUMERO DO CARTAO", "CARTAO")
+            register_card("Stone", nsu_st, auth_st, card_st)
+
+    if df_getnet is not None and not df_getnet.empty:
+        for _, r in df_getnet.iterrows():
+            auth_gt = clean_auth(get_row_val(r, "NÚMERO DE AUTORIZAÇÃO (AUT)", "NUMERO DE AUTORIZACAO (AUT)", "AUTORIZAÇÃO", "AUTORIZACAO"))
+            nsu_gt = clean_digits(get_row_val(r, "NÚMERO DO COMPROVANTE DE VENDAS (CV)", "NUMERO DO COMPROVANTE DE VENDAS (CV)", "CV", "NSU"))
+            card_gt = get_row_val(r, "NÚMERO DO CARTÃO", "Nº DO CARTÃO", "NUMERO DO CARTAO", "CARTÃO", "CARTAO")
+            register_card("GetNet", nsu_gt, auth_gt, card_gt)
+
+    return by_pair, by_acq_auth, by_auth, by_nsu
+
+
+def lookup_cartao_adquirente(card_index, acq_norm: str, nsu_val: str, auth_val: str, fallback_card: str = "") -> str:
+    """Resolve o cartão prioritariamente via NSU + Autorização nas bases Stone/GetNet."""
+    by_pair, by_acq_auth, by_auth, by_nsu = card_index
+    nsu = clean_digits(nsu_val)
+    auth = clean_auth(auth_val)
+    nsu_nz = nsu.lstrip("0")
+    auth_nz = auth.lstrip("0")
+
+    if nsu and auth:
+        hit = by_pair.get((nsu, auth)) or by_pair.get((nsu_nz, auth_nz))
+        if hit:
+            return hit
+    if auth:
+        hit = (
+            by_acq_auth.get((acq_norm, auth))
+            or by_acq_auth.get((acq_norm, auth_nz))
+            or by_auth.get(auth)
+            or by_auth.get(auth_nz)
+        )
+        if hit:
+            return hit
+    if nsu:
+        hit = by_nsu.get(nsu) or by_nsu.get(nsu_nz)
+        if hit:
+            return hit
+    return safe_str(fallback_card)
 
 
 def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = None, overwrite_status_map: dict = None) -> bytes:
@@ -717,7 +907,7 @@ def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = No
 
         def make_inline_cell(ref: str, val):
             c = ET.Element(f"{{{ns_main}}}c", {"r": ref})
-            if val is None or (isinstance(val, float) and (pd.isna(val) or math.isnan(val) or math.isinf(val))) or str(val).strip() == "":
+            if val is None or (isinstance(val, float) and (pd.isna(val) or math.isnan(val) or math.isinf(val))) or safe_str(val) == "":
                 return c
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 v = ET.SubElement(c, f"{{{ns_main}}}v")
@@ -726,7 +916,7 @@ def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = No
                 c.attrib["t"] = "inlineStr"
                 is_el = ET.SubElement(c, f"{{{ns_main}}}is")
                 t_el = ET.SubElement(is_el, f"{{{ns_main}}}t")
-                t_el.text = str(val)
+                t_el.text = safe_str(val)
             return c
 
         if overwrite_status_map is not None:
@@ -793,50 +983,73 @@ def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = No
 
 def build_registro(
     plataforma, data_venda, auth_code, adquirente, valor, nsu, bandeira, cartao,
-    parcelas, metodo_pgto, sap_idx, doc_val="", nom_val="", em_val="", data_lanc=""
+    parcelas, metodo_pgto, sap_idx, doc_val="", nom_val="", em_val="", data_lanc="",
+    ref_host2_override=""
 ):
-    (sap_id, sap_nome, sap_doc, cidade, estado), origem_match = resolve_sap_id(sap_idx, doc_val, nom_val, em_val)
+    (sap_id, sap_nome, sap_doc, cidade, estado), _ = resolve_sap_id(sap_idx, doc_val, nom_val, em_val)
     br_norm = norm_brand(bandeira)
-    acq_norm = str(adquirente or "").strip().title()
-    id_acq = 3 if "STONE" in acq_norm.upper() else (2 if "GET" in acq_norm.upper() else 1)
+    acq_norm = norm_adquirente(adquirente)
+
+    # Regra 2: Sempre que Adquirente for Pagarme, Plataforma é Filiais
+    plat_norm = "Filiais" if norm_text(acq_norm) == "PAGARME" else safe_str(plataforma)
+
+    # Regra 3: Garante preenchimento consistente de PEDIDOS, REF. HOST e REF. HOST2
+    ped_final = clean_auth(auth_code)
+    ref1_final = clean_auth(nsu) or ped_final
+    ref2_final = clean_auth(ref_host2_override) or ref1_final or ped_final
+    if not ped_final:
+        ped_final = ref1_final or ref2_final
+
+    # Regra 4: Datas sempre no padrão dd/mm/aaaa
+    data_lanc_br = format_date_br(data_lanc, datetime.date.today().strftime("%d/%m/%Y"))
+    data_venda_br = format_date_br(data_venda, data_lanc_br)
+
+    mes_nome = "Dezembro"
+    try:
+        mes_num = int(data_venda_br.split("/")[1])
+        mes_nome = MESES_PT.get(mes_num, "Dezembro")
+    except Exception:
+        pass
+
+    id_acq = 3 if "STONE" in norm_text(acq_norm) else (2 if "GET" in norm_text(acq_norm) else 1)
     id_br = 3 if br_norm == "Master" else (2 if br_norm == "Visa" else (4 if br_norm == "Elo" else 1))
 
     alerta = None
     if sap_id == 800921:
         alerta = {
-            "Plataforma": plataforma,
+            "Plataforma": plat_norm,
             "Adquirente": acq_norm,
-            "Cod_Autorizacao": auth_code,
-            "NSU": nsu,
-            "Cliente_Extrato": nom_val or "NÃO IDENTIFICADO",
-            "CPF_CNPJ": doc_val,
+            "Cod_Autorizacao": ped_final,
+            "NSU": ref1_final,
+            "Cliente_Extrato": safe_str(nom_val) or "NÃO IDENTIFICADO",
+            "CPF_CNPJ": safe_str(doc_val),
             "Bandeira": br_norm,
             "Valor": round(valor, 2),
             "ID_Atribuido": 800921,
         }
 
     reg = {
-        "PLATAFORMA": plataforma,
-        "TRANSACAO": str(data_venda or "")[:10],
-        "PEDIDOS": auth_code,
+        "PLATAFORMA": plat_norm,
+        "TRANSACAO": data_venda_br,
+        "PEDIDOS": ped_final,
         "ADQUIRENTE": acq_norm,
         "VALOR": round(valor, 2),
-        "REF. HOST": nsu,
-        "REF. HOST2": nsu,
+        "REF. HOST": ref1_final,
+        "REF. HOST2": ref2_final,
         "BANDEIRA": br_norm,
-        "CARTAO": str(cartao or "").strip(),
+        "CARTAO": safe_str(cartao),
         "STATUS TRANSACAO": "Confirmada",
         "PARCELAS": max(1, parse_int_safe(parcelas, default=1)),
         "NOME CLIENTE": sap_nome,
-        "CPF/CNPJ": sap_doc or doc_val,
+        "CPF/CNPJ": sap_doc or safe_str(doc_val),
         "SAP": sap_id,
         "STATUS": "Creditar",
-        "LANÇAMENTO": data_lanc,
-        "OBS": auth_code,
+        "LANÇAMENTO": data_lanc_br,
+        "OBS": ped_final,
         "METODO PGTO": norm_method(metodo_pgto),
         "OBSERVAÇÃO LOCAL": cidade,
         "DESCRIÇÃO": "-" if sap_id != 800921 else "NÃO LOCALIZADO BASE SAP (800921)",
-        "MÊS": "Dezembro",
+        "MÊS": mes_nome,
         "SEMANAS": "Semana 1",
         "ID_ADQUIRENTE": id_acq,
         "ID_BANDEIRA": id_br,
@@ -883,13 +1096,30 @@ def pagina_montar_dados_adquirentes():
                     sap_idx = build_sap_index(f_sap.getvalue())
                     cp_auth, cp_nsu = index_controlpay(f_cp.getvalue()) if f_cp else ({}, {})
 
+                    # Lê Stone e GetNet previamente para indexar todos os números de cartão
+                    df_st = (
+                        fast_read_excel_xml(f_stone.getvalue(), sheet_name="Report", sheet_idx=1, header_row=1)
+                        if f_stone
+                        else pd.DataFrame()
+                    )
+                    df_get = (
+                        fast_read_excel_xml(f_getnet.getvalue(), sheet_name="CARTÕES", sheet_idx=1, header_row=8)
+                        if f_getnet
+                        else pd.DataFrame()
+                    )
+                    card_index = index_adquirentes_cartoes(df_st, df_get)
+
                     registros = []
                     alertas_800921 = []
                     chaves_vistas = set()
                     data_lanc = datetime.date.today().strftime("%d/%m/%Y")
 
                     def add_if_unique(reg, alerta):
-                        chave = (clean_auth(reg["PEDIDOS"]), clean_digits(reg["REF. HOST"]), round(reg["VALOR"], 2))
+                        auth_k = clean_auth(reg["PEDIDOS"])
+                        nsu_k = clean_digits(reg["REF. HOST"])
+                        val_k = round(reg["VALOR"], 2)
+                        dt_k = reg["TRANSACAO"]
+                        chave = (auth_k, dt_k, val_k) if auth_k else (nsu_k, dt_k, val_k)
                         if chave in chaves_vistas and chave[0]:
                             return
                         chaves_vistas.add(chave)
@@ -901,36 +1131,42 @@ def pagina_montar_dados_adquirentes():
                     for fp in f_pagarme:
                         df_p = read_csv_smart(fp.getvalue())
                         for _, r in df_p.iterrows():
-                            if norm_text(r.get("Status", "")) != "PAID":
+                            if norm_text(get_row_val(r, "Status")) != "PAID":
                                 continue
-                            auth_code = clean_auth(r.get("Acquirer_Authorization_Code", ""))
-                            nsu_val = clean_digits(r.get("NSU", ""))
-                            doc_val = clean_digits(r.get("Customer_Document", ""))
-                            nom_val = str(r.get("Customer_Name") or "").strip()
-                            em_val = str(r.get("Customer_Email") or "").strip()
+                            auth_code = clean_auth(get_row_val(r, "Acquirer_Authorization_Code", "Authorization_Code"))
+                            nsu_val = clean_digits(get_row_val(r, "NSU"))
+                            doc_val = clean_digits(get_row_val(r, "Customer_Document"))
+                            nom_val = get_row_val(r, "Customer_Name")
+                            em_val = get_row_val(r, "Customer_Email")
 
                             cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
                             if cp_hit:
                                 doc_val = doc_val or cp_hit["doc"]
                                 nom_val = nom_val or cp_hit["nome"]
 
-                            raw_paid = r.get("Paid_Amount_In_Cents")
-                            if raw_paid is None or pd.isna(raw_paid) or str(raw_paid).strip() == "":
-                                raw_paid = r.get("Amount_In_Cents")
+                            raw_paid = get_row_val(r, "Paid_Amount_In_Cents") or get_row_val(r, "Amount_In_Cents")
                             valor = parse_brl_float(raw_paid) / 100.0
 
-                            cartao = f"{clean_digits(r.get('Card_First_Six_Digits',''))}******{clean_digits(r.get('Card_Last_Four_Digits',''))}"
+                            acq_raw = get_row_val(r, "Acquirer") or "Pagarme"
+                            acq_norm = norm_adquirente(acq_raw)
+                            plat_pg = "Filiais" if norm_text(acq_norm) == "PAGARME" else "Pagar.Me"
+
+                            p6 = clean_digits(get_row_val(r, "Card_First_Six_Digits"))
+                            p4 = clean_digits(get_row_val(r, "Card_Last_Four_Digits"))
+                            fallback_pg_card = f"{p6}******{p4}" if (p6 or p4) else ""
+                            cartao = lookup_cartao_adquirente(card_index, acq_norm, nsu_val, auth_code, fallback_pg_card)
+
                             reg, alerta = build_registro(
-                                plataforma="Pagar.Me",
-                                data_venda=r.get("Created_Date", data_lanc),
+                                plataforma=plat_pg,
+                                data_venda=get_row_val(r, "Created_Date") or data_lanc,
                                 auth_code=auth_code,
-                                adquirente=r.get("Acquirer") or "Pagarme",
+                                adquirente=acq_norm,
                                 valor=valor,
                                 nsu=nsu_val,
-                                bandeira=r.get("Card_Brand"),
+                                bandeira=get_row_val(r, "Card_Brand"),
                                 cartao=cartao,
-                                parcelas=r.get("Installments"),
-                                metodo_pgto=r.get("Payment_Method"),
+                                parcelas=get_row_val(r, "Installments"),
+                                metodo_pgto=get_row_val(r, "Payment_Method"),
                                 sap_idx=sap_idx,
                                 doc_val=doc_val,
                                 nom_val=nom_val,
@@ -943,47 +1179,77 @@ def pagina_montar_dados_adquirentes():
                     if f_paygo:
                         df_pg = read_csv_smart(f_paygo.getvalue())
                         for _, r in df_pg.iterrows():
-                            if "CONFIRM" not in norm_text(r.get("STATUS TRANSACAO", "")):
+                            if "CONFIRM" not in norm_text(get_row_val(r, "STATUS TRANSACAO")):
                                 continue
-                            auth_code = clean_auth(r.get("REF. HOST", ""))
-                            pedido_pg = clean_auth(r.get("PEDIDO", ""))
-                            nom_val = str(r.get("NOME CLIENTE") or "").strip()
+                            ref_h1 = clean_auth(get_row_val(r, "REF. HOST", "REF HOST"))
+                            ref_h2 = clean_auth(get_row_val(r, "REF. HOST2", "REF HOST2"))
+                            pedido_pg = clean_auth(get_row_val(r, "PEDIDO", "PEDIDOS"))
+                            nsu_pg = clean_digits(get_row_val(r, "NSU", "NSU HOST")) or clean_digits(ref_h1) or clean_digits(pedido_pg)
+                            nom_val = get_row_val(r, "NOME CLIENTE")
                             doc_val = ""
 
-                            cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_auth.get(pedido_pg)
+                            # Quando ADQUIRENTE vem vazio (NaN) no PayGo, trata-se de GetNet
+                            acq_raw_pg = get_row_val(r, "ADQUIRENTE")
+                            is_nan_getnet = (acq_raw_pg == "")
+                            acq_norm_pg = "GetNet" if is_nan_getnet else norm_adquirente(acq_raw_pg)
+
+                            # Para GetNet / Nan, os pedidos correspondem a REF. HOST e REF. HOST2
+                            if is_nan_getnet or acq_norm_pg == "GetNet":
+                                ref1_final = ref_h1 or ref_h2 or pedido_pg
+                                ref2_final = ref_h2 or ref_h1 or pedido_pg
+                                auth_code = ref1_final
+                            else:
+                                auth_code = ref_h1 or pedido_pg
+                                ref1_final = ref_h1 or pedido_pg
+                                ref2_final = ref_h2 or ref1_final
+
+                            cp_hit = (
+                                cp_auth.get(auth_code)
+                                or cp_auth.get(auth_code.lstrip("0"))
+                                or cp_auth.get(pedido_pg)
+                                or cp_nsu.get(nsu_pg)
+                            )
                             if cp_hit:
                                 doc_val = cp_hit["doc"]
                                 if norm_text(nom_val) in ("", "SINIMPLANTE"):
                                     nom_val = cp_hit["nome"]
 
+                            cartao = lookup_cartao_adquirente(
+                                card_index,
+                                acq_norm_pg,
+                                nsu_pg,
+                                auth_code,
+                                get_row_val(r, "CARTAO"),
+                            )
+
                             reg, alerta = build_registro(
                                 plataforma="PayGo",
-                                data_venda=r.get("TRANSACAO", data_lanc),
-                                auth_code=auth_code or pedido_pg,
-                                adquirente=r.get("ADQUIRENTE") or "PayGo",
-                                valor=parse_brl_float(r.get("VALOR", 0)),
-                                nsu=auth_code,
-                                bandeira=r.get("BANDEIRA"),
-                                cartao=r.get("CARTAO"),
-                                parcelas=r.get("PARCELAS"),
-                                metodo_pgto=r.get("METODO PGTO") or r.get("PRODUTO"),
+                                data_venda=get_row_val(r, "TRANSACAO") or data_lanc,
+                                auth_code=auth_code,
+                                adquirente=acq_norm_pg,
+                                valor=parse_brl_float(get_row_val(r, "VALOR")),
+                                nsu=ref1_final,
+                                bandeira=get_row_val(r, "BANDEIRA"),
+                                cartao=cartao,
+                                parcelas=get_row_val(r, "PARCELAS"),
+                                metodo_pgto=get_row_val(r, "METODO PGTO") or get_row_val(r, "PRODUTO"),
                                 sap_idx=sap_idx,
                                 doc_val=doc_val,
                                 nom_val=nom_val,
                                 data_lanc=data_lanc,
+                                ref_host2_override=ref2_final,
                             )
                             add_if_unique(reg, alerta)
 
                     # 3. Extrato Stone (.xlsx -> aba Report)
-                    if f_stone:
-                        df_st = fast_read_excel_xml(f_stone.getvalue(), sheet_name="Report", sheet_idx=1, header_row=1)
+                    if not df_st.empty:
                         for _, r in df_st.iterrows():
-                            st_status = norm_text(r.get("ULTIMO STATUS", ""))
+                            st_status = norm_text(get_row_val(r, "ULTIMO STATUS"))
                             if st_status and "APROV" not in st_status and "CONFIRM" not in st_status:
                                 continue
-                            auth_code = clean_auth(r.get("CÓDIGO DE AUTORIZAÇÃO", ""))
-                            nsu_val = clean_digits(r.get("STONE ID", ""))
-                            doc_val = clean_digits(r.get("DOCUMENTO", ""))
+                            auth_code = clean_auth(get_row_val(r, "CÓDIGO DE AUTORIZAÇÃO", "CODIGO DE AUTORIZACAO", "AUTORIZACAO"))
+                            nsu_val = clean_digits(get_row_val(r, "STONE ID", "NSU"))
+                            doc_val = clean_digits(get_row_val(r, "DOCUMENTO"))
                             nom_val = ""
 
                             cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
@@ -992,17 +1258,20 @@ def pagina_montar_dados_adquirentes():
                                 if len(doc_val) != 11 and cp_hit["doc"]:
                                     doc_val = cp_hit["doc"]
 
+                            card_st = get_row_val(r, "N DO CARTAO", "Nº DO CARTÃO", "NUMERO DO CARTAO", "CARTAO")
+                            cartao = lookup_cartao_adquirente(card_index, "Stone", nsu_val, auth_code, card_st)
+
                             reg, alerta = build_registro(
                                 plataforma="Stone",
-                                data_venda=r.get("DATA DA VENDA", data_lanc),
+                                data_venda=get_row_val(r, "DATA DA VENDA") or data_lanc,
                                 auth_code=auth_code,
                                 adquirente="Stone",
-                                valor=parse_brl_float(r.get("VALOR BRUTO", 0)),
+                                valor=parse_brl_float(get_row_val(r, "VALOR BRUTO")),
                                 nsu=nsu_val,
-                                bandeira=r.get("BANDEIRA"),
-                                cartao=r.get("N DO CARTAO"),
-                                parcelas=r.get("N DE PARCELAS"),
-                                metodo_pgto=r.get("PRODUTO"),
+                                bandeira=get_row_val(r, "BANDEIRA"),
+                                cartao=cartao,
+                                parcelas=get_row_val(r, "N DE PARCELAS", "Nº DE PARCELAS", "PARCELAS"),
+                                metodo_pgto=get_row_val(r, "PRODUTO"),
                                 sap_idx=sap_idx,
                                 doc_val=doc_val,
                                 nom_val=nom_val,
@@ -1011,14 +1280,13 @@ def pagina_montar_dados_adquirentes():
                             add_if_unique(reg, alerta)
 
                     # 4. Extrato GetNet (.xlsx -> aba CARTÕES, header na linha 8)
-                    if f_getnet:
-                        df_get = fast_read_excel_xml(f_getnet.getvalue(), sheet_name="CARTÕES", sheet_idx=1, header_row=8)
+                    if not df_get.empty:
                         for _, r in df_get.iterrows():
-                            st_get = norm_text(r.get("STATUS DA TRANSAÇÃO", ""))
+                            st_get = norm_text(get_row_val(r, "STATUS DA TRANSAÇÃO", "STATUS DA TRANSACAO"))
                             if "APROV" not in st_get and "CONFIRM" not in st_get:
                                 continue
-                            auth_code = clean_auth(r.get("NÚMERO DE AUTORIZAÇÃO (AUT)", ""))
-                            nsu_val = clean_digits(r.get("NÚMERO DO COMPROVANTE DE VENDAS (CV)", ""))
+                            auth_code = clean_auth(get_row_val(r, "NÚMERO DE AUTORIZAÇÃO (AUT)", "NUMERO DE AUTORIZACAO (AUT)", "AUTORIZAÇÃO", "AUTORIZACAO"))
+                            nsu_val = clean_digits(get_row_val(r, "NÚMERO DO COMPROVANTE DE VENDAS (CV)", "NUMERO DO COMPROVANTE DE VENDAS (CV)", "CV", "NSU"))
                             doc_val = ""
                             nom_val = ""
 
@@ -1027,17 +1295,20 @@ def pagina_montar_dados_adquirentes():
                                 doc_val = cp_hit["doc"]
                                 nom_val = cp_hit["nome"]
 
+                            card_gt = get_row_val(r, "NÚMERO DO CARTÃO", "Nº DO CARTÃO", "NUMERO DO CARTAO", "CARTÃO", "CARTAO")
+                            cartao = lookup_cartao_adquirente(card_index, "GetNet", nsu_val, auth_code, card_gt)
+
                             reg, alerta = build_registro(
                                 plataforma="GetNet",
-                                data_venda=r.get("DATA/HORA DA VENDA", data_lanc),
+                                data_venda=get_row_val(r, "DATA/HORA DA VENDA", "DATA DA VENDA") or data_lanc,
                                 auth_code=auth_code,
                                 adquirente="GetNet",
-                                valor=parse_brl_float(r.get("VALOR BRUTO", 0)),
+                                valor=parse_brl_float(get_row_val(r, "VALOR BRUTO")),
                                 nsu=nsu_val,
-                                bandeira=r.get("BANDEIRA"),
-                                cartao=r.get("NÚMERO DO CARTÃO"),
-                                parcelas=r.get("PARCELAS"),
-                                metodo_pgto=r.get("MODALIDADE"),
+                                bandeira=get_row_val(r, "BANDEIRA"),
+                                cartao=cartao,
+                                parcelas=get_row_val(r, "PARCELAS"),
+                                metodo_pgto=get_row_val(r, "MODALIDADE"),
                                 sap_idx=sap_idx,
                                 doc_val=doc_val,
                                 nom_val=nom_val,
