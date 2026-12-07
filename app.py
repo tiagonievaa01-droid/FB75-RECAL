@@ -877,196 +877,99 @@ def resolve_sap_id(sap_index, doc="", nome="", email=""):
     return (800921, safe_str(nome) or "CLIENTE NÃO LOCALIZADO", dp, "-", "-"), "ALERTA_800921"
 
 
-class ControlPayIndex:
+def index_controlpay(cp_bytes: bytes):
     """
-    Indexa o relatório analítico ControlPay para enriquecer o cliente (CPF/CNPJ e Nome)
-    antes de consultar a Base ID SAP:
-      1. Por Token/Referência (Autorização)
-      2. Por NSU/TID
-      3. Por Valor + Bandeira + Parcelas (essencial para as 6 vendas GetNet/PayGo EC 1426773
-         que chegam no PayGo como 'SINIMPLANTE' sem vínculo direto por código).
+    Retorna (by_auth, by_nsu, entries_list):
+      - by_auth e by_nsu: comportamento original intacto para todas as operações.
+      - entries_list: usado EXCLUSIVAMENTE como fallback para o EC 1426773 (GetNet x PayGo)
+        cruzando por Valor + Bandeira + Parcelas para localizar o ID SAP do cliente.
     """
+    df_cp = fast_read_excel_xml(cp_bytes, sheet_idx=1, header_row=1)
+    by_auth, by_nsu, entries = {}, {}, []
+    if df_cp is None or df_cp.empty:
+        return by_auth, by_nsu, entries
 
-    def __init__(self, cp_bytes: bytes = None):
-        self.by_auth = {}
-        self.by_nsu = {}
-        self.entries = []
+    for idx, r in df_cp.iterrows():
+        au = clean_auth(get_row_val(r, "Token/ Referência", "Token/Referência", "Autorização"))
+        nsu = clean_digits(get_row_val(r, "NSU/TID", "NSU"))
+        cli_raw = get_row_val(r, "Cliente")
+        m_doc = re.search(r"\(([\d\.\-\/]+)\)\s*(.*)", cli_raw)
+        doc_cp = clean_digits(m_doc.group(1)) if m_doc else clean_digits(get_row_val(r, "CPF/CNPJ", "Documento"))
+        nom_cp = m_doc.group(2).strip() if m_doc else cli_raw.strip()
 
-        if not cp_bytes:
-            return
+        val_cp = round(abs(parse_brl_float(get_row_val(r, "Valor", "Valor Bruto", "Valor Total", contains_keywords=["VALOR"]))), 2)
+        brand_cp = norm_brand(get_row_val(r, "Bandeira", "Produto", "Forma de Pagamento", contains_keywords=["BANDEIRA"]))
+        parc_cp = max(1, parse_int_safe(get_row_val(r, "Parcelas", "Qtd. Parcelas", "Nº Parcelas", contains_keywords=["PARCELA"]), default=1))
+        dt_cp = format_date_br(get_row_val(r, "Data", "Data da Venda", "Data Transação", contains_keywords=["DATA"]), "")
+        ec_cp = extract_known_ec(get_row_val(r, "Estabelecimento", "EC", contains_keywords=["ESTABELECIMENTO"]))
 
-        df_cp = fast_read_excel_xml(cp_bytes, sheet_idx=1, header_row=1)
-        if df_cp is None or df_cp.empty:
-            return
+        ent = {
+            "idx": idx,
+            "doc": doc_cp,
+            "nome": nom_cp,
+            "auth": au,
+            "nsu": nsu,
+            "val": val_cp,
+            "brand": brand_cp,
+            "parcelas": parc_cp,
+            "dt_br": dt_cp,
+            "ec": ec_cp,
+            "used_ec1426773": False,
+        }
+        entries.append(ent)
+        if au:
+            by_auth[au] = ent
+            by_auth[au.lstrip("0")] = ent
+        if nsu:
+            by_nsu[nsu] = ent
+            by_nsu[nsu.lstrip("0")] = ent
+    return by_auth, by_nsu, entries
 
-        for idx, r in df_cp.iterrows():
-            au = clean_auth(
-                get_row_val(
-                    r,
-                    "Token/ Referência",
-                    "Token/Referência",
-                    "Token / Referência",
-                    "Autorização",
-                    "Código de Autorização",
-                    contains_keywords=["TOKEN"],
-                )
-            )
-            nsu = clean_digits(get_row_val(r, "NSU/TID", "NSU", "TID", contains_keywords=["NSU"]))
-            cli_raw = get_row_val(r, "Cliente", "Sacado", "Comprador", contains_keywords=["CLIENTE"])
-            m_doc = re.search(r"\(([\d\.\-\/]+)\)\s*(.*)", cli_raw)
-            if m_doc:
-                doc_cp = clean_digits(m_doc.group(1))
-                nom_cp = m_doc.group(2).strip()
-            else:
-                doc_cp = clean_digits(get_row_val(r, "CPF/CNPJ", "Documento", "CPF", "CNPJ", contains_keywords=["CPF"]))
-                nom_cp = cli_raw.strip()
 
-            val_cp = round(
-                abs(
-                    parse_brl_float(
-                        get_row_val(
-                            r,
-                            "Valor",
-                            "Valor Bruto",
-                            "Valor Total",
-                            "Valor da Transação",
-                            "Valor Venda",
-                            contains_keywords=["VALOR"],
-                        )
-                    )
-                ),
-                2,
-            )
-            brand_cp = norm_brand(
-                get_row_val(
-                    r,
-                    "Bandeira",
-                    "Forma de Pagamento",
-                    "Produto",
-                    "Cartão",
-                    contains_keywords=["BANDEIRA"],
-                )
-            )
-            parc_cp = max(
-                1,
-                parse_int_safe(
-                    get_row_val(
-                        r,
-                        "Parcelas",
-                        "Qtd. Parcelas",
-                        "Nº Parcelas",
-                        "Numero Parcelas",
-                        "Plano",
-                        contains_keywords=["PARCELA"],
-                    ),
-                    default=1,
-                ),
-            )
-            dt_cp = format_date_br(
-                get_row_val(
-                    r,
-                    "Data",
-                    "Data da Venda",
-                    "Data Transação",
-                    "Data/Hora",
-                    contains_keywords=["DATA"],
-                ),
-                "",
-            )
-            st_cp = classify_transaction_status(get_row_val(r, "Status", "Situação", contains_keywords=["STATUS"]))
-
-            ent = {
-                "idx": idx,
-                "doc": doc_cp,
-                "nome": nom_cp,
-                "auth": au,
-                "nsu": nsu,
-                "val": val_cp,
-                "brand": brand_cp,
-                "parcelas": parc_cp,
-                "dt_br": dt_cp,
-                "status": st_cp,
-                "used_val_match": False,
-            }
-            self.entries.append(ent)
-
-            if au:
-                self.by_auth[au] = ent
-                self.by_auth[au.lstrip("0")] = ent
-            if nsu:
-                self.by_nsu[nsu] = ent
-                self.by_nsu[nsu.lstrip("0")] = ent
-
-    def find_by_auth_or_nsu(self, auth_candidates: list, nsu_candidates: list):
-        for a in auth_candidates:
-            ca = clean_auth(a)
-            if not ca:
-                continue
-            hit = self.by_auth.get(ca) or self.by_auth.get(ca.lstrip("0"))
-            if hit and (hit["doc"] or hit["nome"]):
-                return hit
-        for n in nsu_candidates:
-            cn = clean_digits(n)
-            if not cn:
-                continue
-            hit = self.by_nsu.get(cn) or self.by_nsu.get(cn.lstrip("0"))
-            if hit and (hit["doc"] or hit["nome"]):
-                return hit
+def match_controlpay_ec1426773(cp_entries: list, val: float, brand: str, parcelas, dt_br: str = ""):
+    """
+    Regra exclusiva para EC 1426773 (GetNet x PayGo):
+    Cruza ControlPay x PayGo x Base ID SAP por Valor + Bandeira + Parcelas.
+    """
+    if not cp_entries:
         return None
+    val_abs = round(abs(val), 2)
+    if val_abs <= 0:
+        return None
+    brand_target = norm_brand(brand)
+    parc_target = max(1, parse_int_safe(parcelas, default=1))
 
-    def find_by_val_brand_parc(self, val: float, brand: str, parcelas: int, dt_br: str = ""):
-        """
-        Cruza ControlPay x PayGo x XLSM por:
-          - Valor (tolerância de R$ 0,05)
-          - Bandeira (Visa, Master, Elo, Amex...)
-          - Parcelas (quantidade exata de parcelas)
-        """
-        val_abs = round(abs(val), 2)
-        if val_abs <= 0:
-            return None
+    cands = []
+    for ent in cp_entries:
+        if not (ent["doc"] or ent["nome"]):
+            continue
+        val_diff = abs(ent["val"] - val_abs)
+        if val_diff > 0.05:
+            continue
+        if brand_target != "Outro" and ent["brand"] != "Outro" and ent["brand"] != brand_target:
+            continue
+        if ent["parcelas"] != parc_target:
+            continue
 
-        brand_target = norm_brand(brand)
-        parc_target = max(1, parse_int_safe(parcelas, default=1))
-        candidates = []
+        used_rank = 1 if ent["used_ec1426773"] else 0
+        ec_rank = 0 if ent["ec"] == EC_GETNET_PAYGO else 1
+        date_rank = 0 if (dt_br and ent["dt_br"] == dt_br) else 1
+        exact_val_rank = 0 if val_diff <= 0.01 else 1
+        cands.append((used_rank, ec_rank, exact_val_rank, date_rank, ent["idx"], ent))
 
-        for ent in self.entries:
-            if not (ent["doc"] or ent["nome"]):
-                continue
-            if ent["status"] == "Cancelada":
-                continue
-
-            val_diff = abs(ent["val"] - val_abs)
-            if val_diff > 0.05:
-                continue
-
-            # Bandeira deve coincidir quando ambos estiverem preenchidos
-            if brand_target != "Outro" and ent["brand"] != "Outro":
-                if ent["brand"] != brand_target:
-                    continue
-
-            # Parcelas devem coincidir
-            if ent["parcelas"] != parc_target:
-                continue
-
-            used_rank = 1 if ent["used_val_match"] else 0
-            date_rank = 0 if (dt_br and ent["dt_br"] == dt_br) else 1
-            exact_val_rank = 0 if val_diff <= 0.01 else 1
-            candidates.append((used_rank, exact_val_rank, date_rank, ent["idx"], ent))
-
-        if not candidates:
-            return None
-
-        candidates.sort(key=lambda x: x[:4])
-        best = candidates[0][4]
-        best["used_val_match"] = True
-        return best
+    if not cands:
+        return None
+    cands.sort(key=lambda x: x[:5])
+    best = cands[0][5]
+    best["used_ec1426773"] = True
+    return best
 
 
 class AcquirerReconciler:
     """
     Indexa estritamente os registros reais (Confirmados e Cancelados) de Stone (Report)
     e GetNet (CARTÕES). Respeita os ECs da GetNet:
-      - 1426773 -> PayGo (cruza com PayGo por Valor + Bandeira + Número do Cartão, pois não há NSU/AUT no PayGo)
+      - 1426773 -> PayGo (cruza com PayGo por Valor + Bandeira + Número do Cartão)
       - 4374425 -> Filiais Bauru (SAP 800921)
       - 9529899 -> PayGo (quando na base PayGo) ou Pagar.Me Matriz (quando na base Pagar.Me)
     """
@@ -1487,13 +1390,7 @@ class AcquirerReconciler:
         return [it for it in self.items if not it["matched"]]
 
 
-def update_xlsm_dados_adquirentes(
-    xlsm_bytes: bytes,
-    df_novos: pd.DataFrame = None,
-    overwrite_status_map: dict = None,
-    cp_index: ControlPayIndex = None,
-    sap_idx=None,
-) -> bytes:
+def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = None, overwrite_status_map: dict = None) -> bytes:
     ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     ET.register_namespace("", ns_main)
     in_mem = io.BytesIO()
@@ -1552,52 +1449,6 @@ def update_xlsm_dados_adquirentes(
             if v_el is not None:
                 return v_el.text or ""
             return ""
-
-        def set_row_cell(row_el, col_let: str, r_num: int, val):
-            ref_target = f"{col_let}{r_num}"
-            for existing_c in list(row_el):
-                if existing_c.attrib.get("r") == ref_target:
-                    row_el.remove(existing_c)
-                    break
-            row_el.append(make_inline_cell(ref_target, val))
-
-        # Enriquecimento retroativo de linhas existentes na aba Dados_Adquirentes que estejam com SAP 800921 / SINIMPLANTE
-        if cp_index is not None and sap_idx is not None:
-            for row_el in list(sheet_data):
-                r_num = parse_int_safe(row_el.attrib.get("r"), 0)
-                if r_num <= 4:
-                    continue
-                vals_map = {}
-                for c_el in list(row_el):
-                    ref = c_el.attrib.get("r", "")
-                    c_let = "".join(ch for ch in ref if ch.isalpha())
-                    vals_map[c_let] = read_cell_text(c_el)
-
-                plat_v = norm_text(vals_map.get("A", ""))
-                nome_v = norm_text(vals_map.get("L", ""))
-                sap_v = clean_digits(vals_map.get("N", ""))
-                if plat_v == "PAYGO" and (sap_v == "800921" or nome_v in ("", "SINIMPLANTE", "CLIENTE NAO LOCALIZADO")):
-                    val_f = parse_brl_float(vals_map.get("E", "0"))
-                    brand_v = vals_map.get("H", "")
-                    parc_v = parse_int_safe(vals_map.get("K", "1"), default=1)
-                    dt_v = format_date_br(vals_map.get("B", ""), "")
-                    auth_v = vals_map.get("C", "")
-                    nsu_v = vals_map.get("F", "")
-
-                    cp_hit = cp_index.find_by_auth_or_nsu([auth_v], [nsu_v]) or cp_index.find_by_val_brand_parc(
-                        val=val_f, brand=brand_v, parcelas=parc_v, dt_br=dt_v
-                    )
-                    if cp_hit:
-                        (new_sap, new_nome, new_doc, new_cid, new_est), _ = resolve_sap_id(
-                            sap_idx, cp_hit["doc"], cp_hit["nome"], ""
-                        )
-                        if new_sap != 800921:
-                            set_row_cell(row_el, "L", r_num, new_nome)
-                            set_row_cell(row_el, "M", r_num, new_doc or cp_hit["doc"])
-                            set_row_cell(row_el, "N", r_num, new_sap)
-                            set_row_cell(row_el, "S", r_num, new_cid)
-                            set_row_cell(row_el, "T", r_num, "-")
-                            set_row_cell(row_el, "Y", r_num, new_est)
 
         if overwrite_status_map is not None:
             for row_el in list(sheet_data):
@@ -1819,7 +1670,7 @@ def pagina_montar_dados_adquirentes():
             else:
                 with st.spinner("Lendo bases, realizando batimentos por EC/adquirente e vinculando ID SAP..."):
                     sap_idx = build_sap_index(f_sap.getvalue())
-                    cp_index = ControlPayIndex(f_cp.getvalue() if f_cp else None)
+                    cp_auth, cp_nsu, cp_entries = index_controlpay(f_cp.getvalue()) if f_cp else ({}, {}, [])
                     data_lanc = datetime.date.today().strftime("%d/%m/%Y")
 
                     df_st = (
@@ -1890,7 +1741,6 @@ def pagina_montar_dados_adquirentes():
                             dt_venda_br = format_date_br(get_row_val(r, "TRANSACAO"), data_lanc)
                             valor = abs(parse_brl_float(get_row_val(r, "VALOR")))
                             bandeira_pg = get_row_val(r, "BANDEIRA") or get_row_val(r, "PRODUTO")
-                            parcelas_pg = get_row_val(r, "PARCELAS")
                             cartao_pg = get_row_val(
                                 r,
                                 "CARTAO",
@@ -1918,7 +1768,6 @@ def pagina_montar_dados_adquirentes():
                                 "dt_venda_br": dt_venda_br,
                                 "valor": valor,
                                 "bandeira_pg": bandeira_pg,
-                                "parcelas_pg": parcelas_pg,
                                 "cartao_pg": cartao_pg,
                                 "hit": None,
                             })
@@ -1947,7 +1796,7 @@ def pagina_montar_dados_adquirentes():
                             acq_norm_csv = norm_adquirente(acq_raw) if acq_raw else ("Pagarme" if fname_is_filial else "")
                             is_pagarme_filiais = fname_is_filial or (norm_text(acq_norm_csv) == "PAGARME")
 
-                            cp_hit = cp_index.find_by_auth_or_nsu([auth_code], [nsu_val])
+                            cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
                             if cp_hit:
                                 doc_val = doc_val or cp_hit["doc"]
                                 nom_val = nom_val or cp_hit["nome"]
@@ -2066,10 +1915,9 @@ def pagina_montar_dados_adquirentes():
 
                     # ==========================================================
                     # ETAPA B: CONSOLIDAÇÃO PAYGO (PLATAFORMA = 'PayGo' SEMPRE)
-                    # Cruza também com ControlPay por Autorização/NSU e, quando
-                    # ausente (caso das 6 vendas GetNet EC 1426773 / SINIMPLANTE),
-                    # cruza ControlPay x PayGo x XLSM x Base ID SAP por:
-                    #   Valor + Bandeira + Parcelas
+                    # - Demais regras intactas
+                    # - EXCLUSIVAMENTE para EC 1426773 (GetNet x PayGo): cruza com
+                    #   ControlPay + Base ID SAP por Valor + Bandeira + Parcelas
                     # ==========================================================
                     for item_pg in paygo_rows:
                         r = item_pg["raw"]
@@ -2096,7 +1944,7 @@ def pagina_montar_dados_adquirentes():
                         ref1_final = acq_hit["cv"] or item_pg["ref_h1"]
                         ref2_final = acq_hit["cv"] or item_pg["ref_h2"] or ref1_final
                         bandeira_final = acq_hit["bandeira"] or item_pg["bandeira_pg"]
-                        parcelas_final = acq_hit["parcelas"] or item_pg["parcelas_pg"]
+                        parcelas_final = acq_hit["parcelas"] or get_row_val(r, "PARCELAS")
                         dt_final = acq_hit["dt_br"] or item_pg["dt_venda_br"]
                         doc_val = acq_hit["doc"]
                         nom_val = item_pg["nom_val"]
@@ -2106,26 +1954,31 @@ def pagina_montar_dados_adquirentes():
                             else "Confirmada"
                         )
 
-                        # 1º: Tenta ControlPay por Código de Autorização / NSU
-                        cp_hit = cp_index.find_by_auth_or_nsu(
-                            [auth_final, auth_search, item_pg["pedido_pg"]],
-                            [ref1_final, ref2_final],
+                        cp_hit = (
+                            cp_auth.get(auth_final)
+                            or cp_auth.get(auth_final.lstrip("0"))
+                            or cp_auth.get(auth_search)
+                            or cp_auth.get(item_pg["pedido_pg"])
+                            or cp_nsu.get(clean_digits(ref2_final))
                         )
-                        # 2º: Fallback obrigatório para as 6 vendas GetNet/PayGo (SINIMPLANTE):
-                        # Cruza ControlPay por Valor + Bandeira + Parcelas para localizar o cliente e o ID SAP
-                        if not cp_hit or norm_text(nom_val) in ("", "SINIMPLANTE"):
-                            cp_val_hit = cp_index.find_by_val_brand_parc(
+
+                        # REGRA EXCLUSIVA DO EC 1426773 (GetNet x PayGo):
+                        # Cruza ControlPay + Base ID SAP por Valor + Bandeira + Parcelas
+                        is_ec_1426773 = (acq_final == "GetNet" and acq_hit.get("ec") == EC_GETNET_PAYGO)
+                        if is_ec_1426773 and (not cp_hit or norm_text(nom_val) in ("", "SINIMPLANTE")):
+                            cp_ec_hit = match_controlpay_ec1426773(
+                                cp_entries=cp_entries,
                                 val=item_pg["valor"],
                                 brand=bandeira_final,
                                 parcelas=parcelas_final,
                                 dt_br=dt_final,
                             )
-                            if cp_val_hit:
-                                cp_hit = cp_val_hit
+                            if cp_ec_hit:
+                                cp_hit = cp_ec_hit
 
                         if cp_hit:
                             doc_val = doc_val or cp_hit["doc"]
-                            if norm_text(nom_val) in ("", "SINIMPLANTE") and cp_hit["nome"]:
+                            if norm_text(nom_val) in ("", "SINIMPLANTE"):
                                 nom_val = cp_hit["nome"]
 
                         reg, alerta = build_registro(
@@ -2175,43 +2028,26 @@ def pagina_montar_dados_adquirentes():
                         ref1_final = acq_hit["cv"] or item_pm["nsu_val"]
                         ref2_final = acq_hit["cv"] or ref1_final
                         doc_final = item_pm["doc_val"] or acq_hit["doc"]
-                        nom_final = item_pm["nom_val"]
-                        bandeira_final = acq_hit["bandeira"] or get_row_val(r, "Card_Brand")
-                        parcelas_final = acq_hit["parcelas"] or get_row_val(r, "Installments")
-                        dt_final = acq_hit["dt_br"] or item_pm["dt_venda_br"]
                         st_final = (
                             "Cancelada"
                             if (item_pm["st_class"] == "Cancelada" or acq_hit["status"] == "Cancelada")
                             else "Confirmada"
                         )
 
-                        # Se ainda não localizou na Base ID SAP, tenta fallback no ControlPay por Valor + Bandeira + Parcelas
-                        (sap_check, _, _, _, _), _ = resolve_sap_id(sap_idx, doc_final, nom_final, item_pm["em_val"])
-                        if sap_check == 800921:
-                            cp_val_hit = cp_index.find_by_val_brand_parc(
-                                val=item_pm["valor"],
-                                brand=bandeira_final,
-                                parcelas=parcelas_final,
-                                dt_br=dt_final,
-                            )
-                            if cp_val_hit:
-                                doc_final = cp_val_hit["doc"] or doc_final
-                                nom_final = cp_val_hit["nome"] or nom_final
-
                         reg, alerta = build_registro(
                             plataforma="Pagar.Me",
-                            data_venda=dt_final,
+                            data_venda=acq_hit["dt_br"] or item_pm["dt_venda_br"],
                             auth_code=auth_final,
                             adquirente=acq_final,
                             valor=item_pm["valor"],
                             nsu=ref1_final,
-                            bandeira=bandeira_final,
+                            bandeira=acq_hit["bandeira"] or get_row_val(r, "Card_Brand"),
                             cartao=cartao_final,
-                            parcelas=parcelas_final,
+                            parcelas=acq_hit["parcelas"] or get_row_val(r, "Installments"),
                             metodo_pgto=acq_hit["modalidade"] or get_row_val(r, "Payment_Method"),
                             sap_idx=sap_idx,
                             doc_val=doc_final,
-                            nom_val=nom_final,
+                            nom_val=item_pm["nom_val"],
                             em_val=item_pm["em_val"],
                             data_lanc=data_lanc,
                             ref_host2_override=ref2_final,
@@ -2263,12 +2099,7 @@ def pagina_montar_dados_adquirentes():
                         })
 
                     df_novos = pd.DataFrame(registros)
-                    xlsm_out = update_xlsm_dados_adquirentes(
-                        f_xlsm.getvalue(),
-                        df_novos=df_novos,
-                        cp_index=cp_index,
-                        sap_idx=sap_idx,
-                    )
+                    xlsm_out = update_xlsm_dados_adquirentes(f_xlsm.getvalue(), df_novos=df_novos)
 
                     qtd_conf = int((df_novos["STATUS TRANSACAO"] == "Confirmada").sum()) if not df_novos.empty else 0
                     qtd_canc = int((df_novos["STATUS TRANSACAO"] == "Cancelada").sum()) if not df_novos.empty else 0
