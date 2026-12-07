@@ -2397,6 +2397,9 @@ def build_fb75_lote_e_vbs(
         dt_trans = format_date_br(get_row_val(r, "TRANSACAO"), datetime.date.today().strftime("%d/%m/%Y"))
         adq_norm = norm_text(norm_adquirente(get_row_val(r, "ADQUIRENTE")))
 
+        nsu_raw_xlsm = get_row_val(r, "REF. HOST2", "REF HOST2") or get_row_val(r, "REF. HOST", "REF HOST")
+        ref_host2_10, ref_host2_sig, ref_host2_len = _normalizar_nsu_10_digitos_fb75(nsu_raw_xlsm)
+
         if status_alvo and norm_text(st_contabil) != norm_text(status_alvo):
             continue
         if exigir_confirmada and norm_text(st_trans) != "CONFIRMADA":
@@ -2405,7 +2408,7 @@ def build_fb75_lote_e_vbs(
         motivos = []
         if sap_id <= 0:
             motivos.append("ID SAP inválido ou ausente")
-        if not pedido:
+        if not pedido and not (usar_batimento_ext and ref_host2_10):
             motivos.append("PEDIDOS vazio")
         if val_dec <= Decimal("0.00"):
             motivos.append("VALOR zerado ou inválido")
@@ -2414,8 +2417,10 @@ def build_fb75_lote_e_vbs(
 
         itens_fmt = []
         if not motivos and usar_batimento_ext:
-            # Validação por Cód. Autorização (PEDIDOS) + Data da Venda + Adquirente + Bandeira
-            matches = list(ext_by_auth.get(pedido) or ext_by_auth.get(pedido.lstrip("0")) or [])
+            # 1) Busca pelas chaves principais (Cód. Autorização + Data da Venda + Adquirente + Bandeira)
+            matches = []
+            if pedido:
+                matches = list(ext_by_auth.get(pedido) or ext_by_auth.get(pedido.lstrip("0")) or [])
 
             if matches:
                 if dt_trans:
@@ -2441,10 +2446,52 @@ def build_fb75_lote_e_vbs(
                         motivos.append(f"Bandeira divergente (XLSM: {brand_key})")
                     else:
                         matches = m_br
+
+                # 2) ÚLTIMO CASO (Desempate): se houver mais parcelas/linhas do que o esperado
+                #    para a mesma Autorização + Data + Adquirente + Bandeira, desempata por NSU 10 dígitos
+                if not motivos and len(matches) > parcelas_qtd and ref_host2_10:
+                    m_nsu = [
+                        m for m in matches
+                        if _nsu_match_fb75(
+                            ref_host2_10, ref_host2_sig, ref_host2_len,
+                            m["cv10"], m["cv_sig"], m["cv_len"],
+                        )
+                    ]
+                    if m_nsu:
+                        matches = m_nsu
             else:
-                motivos.append(
-                    "Não localizado no Equals por Cód. Autorização (PEDIDOS)"
-                )
+                # 3) ÚLTIMO CASO (Fallback): Cód. Autorização não localizado no Equals -> busca por NSU 10 dígitos
+                #    (com leitura científica) + Data da Venda + Adquirente + Bandeira
+                if ref_host2_10:
+                    cands_nsu = list(
+                        ext_by_cv10.get(ref_host2_10)
+                        or ext_by_cv10.get(ref_host2_10.lstrip("0"))
+                        or []
+                    )
+                    if not cands_nsu and ref_host2_sig:
+                        cands_nsu = [
+                            m for m in ext_all_items
+                            if _nsu_match_fb75(
+                                ref_host2_10, ref_host2_sig, ref_host2_len,
+                                m["cv10"], m["cv_sig"], m["cv_len"],
+                            )
+                        ]
+                    if cands_nsu and dt_trans:
+                        cands_nsu = [m for m in cands_nsu if not m["dt_venda"] or m["dt_venda"] == dt_trans]
+                    if cands_nsu and adq_norm:
+                        cands_nsu = [m for m in cands_nsu if not m["operadora"] or m["operadora"] == adq_norm]
+                    if cands_nsu and brand_key:
+                        cands_nsu = [
+                            m for m in cands_nsu
+                            if not m["bandeira"] or m["bandeira"] == "OUTRO" or m["bandeira"] == brand_key
+                        ]
+                    if cands_nsu:
+                        matches = cands_nsu
+
+                if not matches:
+                    motivos.append(
+                        "Não localizado no Equals (Autorização/Data/Adquirente/Bandeira e fallback NSU 10 dígitos)"
+                    )
 
             # 4) Validação de Parcelas (linhas somadas no Equals) e Valor Bruto (valores somados no Equals)
             #    + Ordenação pela Previsão de Pagamento do Equals para a grade inferior da FB75
@@ -2522,7 +2569,7 @@ def build_fb75_lote_e_vbs(
             "cliente": str(sap_id),
             "data_doc": dt_trans,
             "data_lanc": dt_trans,
-            "pedido": pedido,
+            "pedido": pedido or ref_host2_10[:16],
             "valor_dec": val_dec,
             "valor_fmt": format_sap_brl(val_dec),
             "bandeira": brand_key or "CARTAO",
@@ -2573,23 +2620,44 @@ def build_fb75_lote_e_vbs(
         "",
         "docCount = 0 : okCount = 0 : errCount = 0",
         "",
-        "Function FindCtrlRecursive(root, suffixUpper)",
-        "    Dim i, child, found, cid, cname",
+        "Function MatchFieldId(fullId, ctrlName, candidates)",
+        "    Dim cand, upId, upName",
+        "    MatchFieldId = False",
+        "    upId = UCase(fullId)",
+        "    upName = UCase(ctrlName)",
+        "    For Each cand In candidates",
+        "        If Len(cand) > 0 Then",
+        "            If upName = cand Or Right(upId, Len(cand)) = cand Or Right(upId, Len(cand) + 1) = \"/\" & cand Then",
+        "                MatchFieldId = True",
+        "                Exit Function",
+        "            End If",
+        "        End If",
+        "    Next",
+        "End Function",
+        "",
+        "Function FindCtrlRecursive(root, candidates)",
+        "    Dim i, child, found, cid, cname, ctype",
         "    Set FindCtrlRecursive = Nothing",
         "    If root Is Nothing Then Exit Function",
         "    On Error Resume Next",
-        "    cid = UCase(root.Id)",
-        "    cname = UCase(root.Name)",
-        "    If Right(cid, Len(suffixUpper)) = suffixUpper Or cname = suffixUpper Then",
-        "        Set FindCtrlRecursive = root",
-        "        Err.Clear",
-        "        On Error GoTo 0",
-        "        Exit Function",
+        "    cid = root.Id",
+        "    cname = root.Name",
+        "    ctype = root.Type",
+        "    If Err.Number = 0 Then",
+        "        If ctype = \"GuiTextField\" Or ctype = \"GuiCTextField\" Or ctype = \"GuiCheckBox\" Or ctype = \"GuiComboBox\" Or ctype = \"GuiTableControl\" Or ctype = \"GuiShell\" Then",
+        "            If MatchFieldId(cid, cname, candidates) Then",
+        "                Set FindCtrlRecursive = root",
+        "                Err.Clear",
+        "                On Error GoTo 0",
+        "                Exit Function",
+        "            End If",
+        "        End If",
         "    End If",
+        "    Err.Clear",
         "    If root.Children.Count > 0 Then",
         "        For i = 0 To root.Children.Count - 1",
         "            Set child = root.Children(i)",
-        "            Set found = FindCtrlRecursive(child, suffixUpper)",
+        "            Set found = FindCtrlRecursive(child, candidates)",
         "            If Not found Is Nothing Then",
         "                Set FindCtrlRecursive = found",
         "                Err.Clear",
@@ -2602,51 +2670,53 @@ def build_fb75_lote_e_vbs(
         "    On Error GoTo 0",
         "End Function",
         "",
-        "Function GetFieldCtrl(fieldSuffix)",
-        "    Dim suf, paths, p, ctrl",
-        "    suf = UCase(fieldSuffix)",
+        "Function GetFieldCtrl(candidates)",
+        "    Dim prefixes, pfx, cand, ctrl",
         "    Set GetFieldCtrl = Nothing",
-        "    paths = Array( _",
-        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLFDCB:0510/\" & fieldSuffix, _",
-        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLFDCB:0010/\" & fieldSuffix, _",
-        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLZFI_FB75:0100/\" & fieldSuffix, _",
-        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpPAYM/ssubPAYM_SUB:SAPLZFI_FB75:0200/\" & fieldSuffix, _",
-        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL/ssubDETAIL_SUB:SAPLFSKB:0100/\" & fieldSuffix, _",
-        "        \"wnd[0]/usr/\" & fieldSuffix _",
+        "    prefixes = Array( _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLFDCB:0510/\", _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLFDCB:0010/\", _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLZFI_FB75:0100/\", _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLFSKB:0100/\", _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpPAYM/ssubPAYM_SUB:SAPLZFI_FB75:0200/\", _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL/ssubDETAIL_SUB:SAPLFSKB:0100/\", _",
+        "        \"wnd[0]/usr/\" _",
         "    )",
         "    On Error Resume Next",
-        "    For Each p In paths",
-        "        Set ctrl = session.findById(p)",
-        "        If Err.Number = 0 And Not ctrl Is Nothing Then",
-        "            Set GetFieldCtrl = ctrl",
+        "    For Each pfx In prefixes",
+        "        For Each cand In candidates",
+        "            Set ctrl = session.findById(pfx & cand)",
+        "            If Err.Number = 0 And Not ctrl Is Nothing Then",
+        "                Set GetFieldCtrl = ctrl",
+        "                Err.Clear",
+        "                On Error GoTo 0",
+        "                Exit Function",
+        "            End If",
         "            Err.Clear",
-        "            On Error GoTo 0",
-        "            Exit Function",
-        "        End If",
-        "        Err.Clear",
+        "        Next",
         "    Next",
-        "    Set GetFieldCtrl = FindCtrlRecursive(session.findById(\"wnd[0]\"), suf)",
+        "    Set GetFieldCtrl = FindCtrlRecursive(session.findById(\"wnd[0]\"), candidates)",
         "    Err.Clear",
         "    On Error GoTo 0",
         "End Function",
         "",
-        "Function SetFieldText(fieldSuffix, valor)",
+        "Function SetFieldMulti(candidates, valor)",
         "    Dim ctrl",
-        "    SetFieldText = False",
-        "    Set ctrl = GetFieldCtrl(fieldSuffix)",
+        "    SetFieldMulti = False",
+        "    Set ctrl = GetFieldCtrl(candidates)",
         "    If Not ctrl Is Nothing Then",
         "        On Error Resume Next",
         "        ctrl.SetFocus",
         "        ctrl.text = valor",
-        "        If Err.Number = 0 Then SetFieldText = True",
+        "        If Err.Number = 0 Then SetFieldMulti = True",
         "        Err.Clear",
         "        On Error GoTo 0",
         "    End If",
         "End Function",
         "",
-        "Sub SetFieldChecked(fieldSuffix, flagVal)",
+        "Sub SetCheckMulti(candidates, flagVal)",
         "    Dim ctrl",
-        "    Set ctrl = GetFieldCtrl(fieldSuffix)",
+        "    Set ctrl = GetFieldCtrl(candidates)",
         "    If Not ctrl Is Nothing Then",
         "        On Error Resume Next",
         "        ctrl.selected = flagVal",
@@ -2661,7 +2731,7 @@ def build_fb75_lote_e_vbs(
         "        On Error Resume Next",
         "        Set w = session.findById(\"wnd[\" & i & \"]\")",
         "        If Err.Number = 0 And Not w Is Nothing Then",
-        "            Set hasBukrs = FindCtrlRecursive(w, \"BUKRS\")",
+        "            Set hasBukrs = FindCtrlRecursive(w, Array(\"CTXTBKPF-BUKRS\", \"CTXTINVFO-BUKRS\", \"BUKRS\"))",
         "            If hasBukrs Is Nothing Then",
         "                w.sendVKey 0",
         "            End If",
@@ -2678,9 +2748,7 @@ def build_fb75_lote_e_vbs(
         "    On Error Resume Next",
         "    Set w1 = session.findById(\"wnd[1]\")",
         "    If Err.Number = 0 And Not w1 Is Nothing Then",
-        "        Set bukrsCtrl = FindCtrlRecursive(w1, \"CTXTBKPF-BUKRS\")",
-        "        If bukrsCtrl Is Nothing Then Set bukrsCtrl = FindCtrlRecursive(w1, \"CTXTINVFO-BUKRS\")",
-        "        If bukrsCtrl Is Nothing Then Set bukrsCtrl = FindCtrlRecursive(w1, \"BUKRS\")",
+        "        Set bukrsCtrl = FindCtrlRecursive(w1, Array(\"CTXTBKPF-BUKRS\", \"CTXTINVFO-BUKRS\", \"BUKRS\"))",
         "        If Not bukrsCtrl Is Nothing Then",
         f'            bukrsCtrl.text = "{emp_esc}"',
         "            w1.sendVKey 0",
@@ -2702,7 +2770,7 @@ def build_fb75_lote_e_vbs(
         "    Set tbl = session.findById(\"wnd[0]/usr/tabsTAB_MAIN/tabpITEM/ssubITEM_SUB:SAPLFSKB:0100/tblSAPLFSKBTABLE\")",
         "    If Err.Number <> 0 Or tbl Is Nothing Then",
         "        Err.Clear",
-        "        Set tbl = FindCtrlRecursive(session.findById(\"wnd[0]\"), \"TBLSAPLFSKBTABLE\")",
+        "        Set tbl = FindCtrlRecursive(session.findById(\"wnd[0]\"), Array(\"TBLSAPLFSKBTABLE\"))",
         "    End If",
         "    Set GetTabelaItens = tbl",
         "    Err.Clear",
@@ -2776,7 +2844,7 @@ def build_fb75_lote_e_vbs(
         "            Exit Function",
         "        End If",
         "    End If",
-        "    If InStr(sbTxt, \"ERRO\") = 0 And InStr(sbTxt, \"BLOQUE\") = 0 And InStr(sbTxt, \"FECHAD\") = 0 And InStr(sbTxt, \"OBRIGAT\") = 0 And InStr(sbTxt, \"SALDO\") = 0 And InStr(sbTxt, \"INDICAR\") = 0 Then",
+        "    If InStr(sbTxt, \"ERRO\") = 0 And InStr(sbTxt, \"BLOQUE\") = 0 And InStr(sbTxt, \"FECHAD\") = 0 And InStr(sbTxt, \"OBRIGAT\") = 0 And InStr(sbTxt, \"SALDO\") = 0 Then",
         "        SemaforoVerde = True",
         "    End If",
         "    Err.Clear",
@@ -2786,27 +2854,32 @@ def build_fb75_lote_e_vbs(
     ]
 
     for lote in lotes_validos:
+        cli_esc = _vbs_escape(lote["cliente"])
+        ped_esc = _vbs_escape(lote["pedido"])
+        val_esc = _vbs_escape(lote["valor_fmt"])
+        cab_esc = _vbs_escape(lote["texto_cab"])
+
         lines.append("' ------------------------------------------------------------------------")
-        lines.append(f"' Linha {lote['linha']} | Cliente SAP {lote['cliente']} | Pedido {lote['pedido']} | Valor {lote['valor_fmt']}")
+        lines.append(f"' Linha {lote['linha']} | Cliente SAP {cli_esc} | Pedido {ped_esc} | Valor {val_esc}")
         lines.append("docCount = docCount + 1")
         lines.append("PrepararFB75")
         lines.append("On Error Resume Next")
-        lines.append(f'If Not SetFieldText("CTXTINVFO-ACCNT", "{_vbs_escape(lote["cliente"])}") Then')
-        lines.append(f'    logFile.WriteLine "ERRO CAMPO CLIENTE | Linha {lote["linha"]} | Cliente {_vbs_escape(lote["cliente"])} | Campo INVFO-ACCNT não localizado"')
+        lines.append(f'If Not SetFieldMulti(Array("CTXTINVFO-ACCNT", "INVFO-ACCNT", "RF05A-KUNNR", "BSEG-KUNNR", "ACCNT", "KUNNR"), "{cli_esc}") Then')
+        lines.append(f'    logFile.WriteLine "ERRO CAMPO CLIENTE | Linha {lote["linha"]} | Cliente {cli_esc} | Campo Cliente não localizado"')
         lines.append("End If")
-        lines.append(f'SetFieldText "CTXTINVFO-BLDAT", "{_vbs_escape(lote["data_doc"])}"')
-        lines.append(f'SetFieldText "CTXTINVFO-BUDAT", "{_vbs_escape(lote["data_lanc"])}"')
-        lines.append(f'SetFieldText "TXTINVFO-XBLNR", "{_vbs_escape(lote["pedido"])}"')
-        lines.append(f'SetFieldText "TXTINVFO-WRBTR", "{_vbs_escape(lote["valor_fmt"])}"')
-        lines.append('SetFieldText "CTXTINVFO-WAERS", "BRL"')
-        lines.append(f'SetFieldText "TXTINVFO-SGTXT", "{_vbs_escape(lote["texto_cab"])}"')
-        lines.append('SetFieldChecked "CHKINVFO-XMWST", False')
+        lines.append(f'SetFieldMulti Array("CTXTINVFO-BLDAT", "INVFO-BLDAT", "BKPF-BLDAT", "BLDAT"), "{_vbs_escape(lote["data_doc"])}"')
+        lines.append(f'SetFieldMulti Array("CTXTINVFO-BUDAT", "INVFO-BUDAT", "BKPF-BUDAT", "BUDAT"), "{_vbs_escape(lote["data_lanc"])}"')
+        lines.append(f'SetFieldMulti Array("TXTINVFO-XBLNR", "INVFO-XBLNR", "BKPF-XBLNR", "XBLNR"), "{ped_esc}"')
+        lines.append(f'SetFieldMulti Array("TXTINVFO-WRBTR", "INVFO-WRBTR", "BSEG-WRBTR", "WRBTR"), "{val_esc}"')
+        lines.append('SetFieldMulti Array("CTXTINVFO-WAERS", "INVFO-WAERS", "BKPF-WAERS", "WAERS"), "BRL"')
+        lines.append(f'SetFieldMulti Array("TXTINVFO-SGTXT", "INVFO-SGTXT", "BSEG-SGTXT", "SGTXT"), "{cab_esc}"')
+        lines.append('SetCheckMulti Array("CHKINVFO-XMWST", "INVFO-XMWST", "XMWST"), False')
         lines.append('session.findById("wnd[0]").sendVKey 0')
         lines.append("FecharPopups")
-        lines.append(f'SetFieldText "TXTINVFO-XBLNR", "{_vbs_escape(lote["pedido"])}"')
-        lines.append(f'SetFieldText "TXTINVFO-WRBTR", "{_vbs_escape(lote["valor_fmt"])}"')
-        lines.append(f'SetFieldText "TXTINVFO-SGTXT", "{_vbs_escape(lote["texto_cab"])}"')
-        lines.append('SetFieldChecked "CHKINVFO-XMWST", False')
+        lines.append(f'SetFieldMulti Array("TXTINVFO-XBLNR", "INVFO-XBLNR", "BKPF-XBLNR", "XBLNR"), "{ped_esc}"')
+        lines.append(f'SetFieldMulti Array("TXTINVFO-WRBTR", "INVFO-WRBTR", "BSEG-WRBTR", "WRBTR"), "{val_esc}"')
+        lines.append(f'SetFieldMulti Array("TXTINVFO-SGTXT", "INVFO-SGTXT", "BSEG-SGTXT", "SGTXT"), "{cab_esc}"')
+        lines.append('SetCheckMulti Array("CHKINVFO-XMWST", "INVFO-XMWST", "XMWST"), False')
 
         for it in lote["itens"]:
             r_i = it["parcela_num"] - 1
@@ -2820,15 +2893,15 @@ def build_fb75_lote_e_vbs(
         lines.append("FecharPopups")
         lines.append("If SemaforoVerde() Then")
         lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM").select')
-        lines.append('    SetFieldText "CTXTINVFO-ZLSCH", "8"')
+        lines.append('    SetFieldMulti Array("CTXTINVFO-ZLSCH", "INVFO-ZLSCH", "ZLSCH"), "8"')
         lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL").select')
-        lines.append('    SetFieldText "TXTINVFO-ZUONR", "CONCILIAÇÃO CAR"')
+        lines.append('    SetFieldMulti Array("TXTINVFO-ZUONR", "INVFO-ZUONR", "ZUONR"), "CONCILIAÇÃO CAR"')
         lines.append(f"    {final_cmd}")
         lines.append("    FecharPopups")
-        lines.append('    logFile.WriteLine "OK | Linha " & ' + str(lote["linha"]) + ' & " | Cliente ' + _vbs_escape(lote["cliente"]) + ' | Pedido ' + _vbs_escape(lote["pedido"]) + ' | Msg: " & session.findById("wnd[0]/sbar").Text')
+        lines.append(f'    logFile.WriteLine "OK | Linha {lote["linha"]} | Cliente {cli_esc} | Pedido {ped_esc} | Msg: " & session.findById("wnd[0]/sbar").Text')
         lines.append("    okCount = okCount + 1")
         lines.append("Else")
-        lines.append('    logFile.WriteLine "BLOQUEADO (SEMÁFORO) | Linha " & ' + str(lote["linha"]) + ' & " | Cliente ' + _vbs_escape(lote["cliente"]) + ' | Pedido ' + _vbs_escape(lote["pedido"]) + ' | Msg: " & session.findById("wnd[0]/sbar").Text')
+        lines.append(f'    logFile.WriteLine "BLOQUEADO (SEMÁFORO) | Linha {lote["linha"]} | Cliente {cli_esc} | Pedido {ped_esc} | Msg: " & session.findById("wnd[0]/sbar").Text')
         lines.append("    errCount = errCount + 1")
         lines.append("End If")
         lines.append("Err.Clear")
