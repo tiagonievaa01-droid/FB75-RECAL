@@ -5,7 +5,7 @@ import os
 import re
 import unicodedata
 from datetime import datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
@@ -218,27 +218,9 @@ def normalizar_texto(valor) -> str:
     return txt[:-2] if txt.endswith(".0") else txt
 
 
-def decodificar_notacao_cientifica_texto(txt: str) -> str:
-    """Converte notação científica (ex.: 4,35E+13 ou 4.35e13) para representação decimal inteira exata."""
-    limpo = txt.strip()
-    if not limpo:
-        return ""
-    # Só tenta converter se houver padrão exponencial claro
-    if re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?[eE][+-]?\d+", limpo):
-        candidato = limpo.replace(",", ".")
-        try:
-            dec_val = Decimal(candidato)
-            if dec_val == dec_val.to_integral_value():
-                return format(dec_val.quantize(Decimal("1")), "f")
-            return format(dec_val.normalize(), "f").rstrip("0").rstrip(".")
-        except (InvalidOperation, ValueError):
-            pass
-    return limpo
-
-
 def normalizar_codigo_chave(valor) -> str:
-    """Normaliza códigos como Pedido, Autorização, Comprovante e REF. HOST2 (suporta notação científica)."""
-    txt = decodificar_notacao_cientifica_texto(normalizar_texto(valor)).upper()
+    """Normaliza códigos como Pedido e Número de Autorização."""
+    txt = normalizar_texto(valor).upper()
     txt = re.sub(r"\s+", "", txt)
     return txt
 
@@ -249,14 +231,84 @@ def chave_sem_zeros(valor) -> str:
     return sem_zeros if sem_zeros else txt
 
 
-def prefixo_comprovante_10(valor) -> str:
-    """Retorna os 10 primeiros caracteres da esquerda para a direita do comprovante normalizado."""
-    txt = normalizar_codigo_chave(valor)
-    return txt[:10]
+def interpretar_comprovante_10(valor) -> dict:
+    """
+    Lê REF. HOST2 (XLSM) ou N° DO COMPROVANTE DE VENDAS (CSV), mesmo em notação
+    científica (ex.: 4,35E+13), extraindo até os 10 primeiros caracteres da esquerda para a direita.
+    """
+    if pd.isna(valor):
+        return {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
+
+    if isinstance(valor, (int, float)):
+        if isinstance(valor, float) and valor.is_integer():
+            txt = f"{int(valor)}"
+        else:
+            txt = str(valor).strip()
+    else:
+        txt = str(valor).strip()
+
+    if not txt:
+        return {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
+
+    txt_sci = txt.replace(" ", "").replace(",", ".")
+    match_sci = re.match(r"^([+-]?\d+(?:\.\d+)?)[eE]([+-]?\d+)$", txt_sci)
+    if match_sci:
+        try:
+            mantissa_str = match_sci.group(1).lstrip("+")
+            exp_val = int(match_sci.group(2))
+            dec_val = Decimal(txt_sci)
+            inteiro_str = format(dec_val.quantize(Decimal("1")), "f")
+            digitos_reais = re.sub(r"\D", "", inteiro_str)
+            sig_digits = re.sub(r"\D", "", mantissa_str)
+            total_len = len(digitos_reais)
+            prefixo_10 = digitos_reais[:10]
+            is_sci_trunc = (exp_val >= 0) and (len(sig_digits) < min(10, total_len))
+            return {
+                "raw": txt,
+                "prefixo_10": prefixo_10,
+                "sig_digits": sig_digits[:10],
+                "total_len": total_len,
+                "is_sci_trunc": is_sci_trunc,
+            }
+        except Exception:
+            pass
+
+    if re.match(r"^\d+\.0+$", txt):
+        txt = txt.split(".")[0]
+
+    limpo = re.sub(r"\s+", "", txt).upper()
+    return {
+        "raw": txt,
+        "prefixo_10": limpo[:10],
+        "sig_digits": limpo[:10],
+        "total_len": len(limpo),
+        "is_sci_trunc": False,
+    }
+
+
+def comprovantes_batem(info_xlsm: dict, info_csv: dict) -> bool:
+    """Compara os 10 primeiros caracteres da esquerda para a direita entre REF. HOST2 e Comprovante CSV."""
+    p_xlsm = info_xlsm["prefixo_10"]
+    p_csv = info_csv["prefixo_10"]
+    if not p_xlsm or not p_csv:
+        return False
+
+    if p_xlsm == p_csv:
+        return True
+
+    if info_csv["is_sci_trunc"] and info_csv["sig_digits"]:
+        if info_xlsm["total_len"] == info_csv["total_len"] and p_xlsm.startswith(info_csv["sig_digits"]):
+            return True
+
+    if info_xlsm["is_sci_trunc"] and info_xlsm["sig_digits"]:
+        if info_xlsm["total_len"] == info_csv["total_len"] and p_csv.startswith(info_xlsm["sig_digits"]):
+            return True
+
+    return False
 
 
 def normalizar_adquirente(valor) -> str:
-    """Normaliza nomes de adquirentes/operadoras sem pontuação (ex.: Pagar.me -> PAGARME, Getnet -> GETNET)."""
+    """Normaliza operadora/adquirente em maiúsculo sem pontos ou traços (ex.: GETNET, PAGARME, STONE)."""
     txt = remover_acentos(normalizar_texto(valor)).upper()
     txt = re.sub(r"[^A-Z0-9]", "", txt)
     if "GETNET" in txt:
@@ -269,7 +321,7 @@ def normalizar_adquirente(valor) -> str:
         return "REDE"
     if "CIELO" in txt:
         return "CIELO"
-    return txt
+    return txt[:50]
 
 
 def normalizar_bandeira(valor) -> str:
@@ -349,18 +401,6 @@ def converter_data_segura(valor):
     if re.match(r"^\d{4}-\d{2}-\d{2}", txt):
         return pd.to_datetime(txt, errors="coerce")
     return pd.to_datetime(txt, dayfirst=True, errors="coerce")
-
-
-def calcular_parcelas(valor_total: float, qtd_parcelas: int) -> list[float]:
-    """Divide o valor total pelas parcelas e ajusta eventual diferença de centavos na última parcela."""
-    qtd = max(1, int(qtd_parcelas))
-    total_dec = Decimal(str(valor_total)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    base_dec = (total_dec / Decimal(qtd)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-    lista = [base_dec for _ in range(qtd)]
-    diferenca = total_dec - sum(lista)
-    lista[-1] = (lista[-1] + diferenca).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    return [float(x) for x in lista]
 
 
 def resumir_parcelas_brl(parcelas_lista: list[float]) -> str:
@@ -673,60 +713,34 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "    End If",
         "End Function",
         "",
-        "Function GetColIndex(tbl, techSuffix, titlePart, fallbackIdx)",
-        "    Dim i, colObj, cName, cTitle",
+        "Function DumpVisibleCols(tbl, rowIdx)",
+        "    Dim c, cellObj, colObj, cTitle, cName, res",
+        '    res = ""',
         "    On Error Resume Next",
-        "    For i = 0 To tbl.Columns.Count - 1",
-        "        Set colObj = tbl.Columns.ElementAt(i)",
-        "        cName = colObj.Name",
-        "        cTitle = colObj.Title",
-        "        If InStr(1, cName, techSuffix, vbTextCompare) > 0 Then",
-        "            GetColIndex = i",
-        "            On Error GoTo 0",
-        "            Exit Function",
-        "        End If",
-        '        If titlePart <> "" And InStr(1, cTitle, titlePart, vbTextCompare) > 0 Then',
-        "            GetColIndex = i",
-        "            On Error GoTo 0",
-        "            Exit Function",
+        "    For c = 0 To tbl.Columns.Count - 1",
+        "        Err.Clear",
+        '        cTitle = "" : cName = ""',
+        "        Set colObj = tbl.Columns.ElementAt(c)",
+        "        If Err.Number = 0 And Not colObj Is Nothing Then cTitle = Trim(colObj.Title)",
+        "        Err.Clear",
+        "        Set cellObj = tbl.GetCell(rowIdx, c)",
+        "        If Err.Number = 0 And Not cellObj Is Nothing Then",
+        "            cName = cellObj.Name",
+        '            res = res & "[" & c & ":" & cTitle & "=" & cName & "]"',
         "        End If",
         "    Next",
         "    On Error GoTo 0",
-        "    GetColIndex = fallbackIdx",
+        "    DumpVisibleCols = res",
         "End Function",
         "",
-        "Function ColunaBloqueadaOuOculta(tbl, colIdx)",
-        "    Dim colObj, cName, cTitle",
-        "    ColunaBloqueadaOuOculta = False",
-        "    If colIdx < 0 Then",
-        "        ColunaBloqueadaOuOculta = True",
-        "        Exit Function",
-        "    End If",
+        "Function SetCellDirect(tbl, techName, rowIdx, valText)",
+        "    Dim cellObj, c, colObj, cTitle, cName, cId, canEdit",
         "    On Error Resume Next",
-        "    Set colObj = tbl.Columns.ElementAt(colIdx)",
-        "    If Err.Number = 0 And Not colObj Is Nothing Then",
-        "        cName = UCase(colObj.Name)",
-        "        cTitle = LCase(colObj.Title)",
-        '        If InStr(cName, "TXJCD") > 0 Or InStr(cTitle, "domicilio") > 0 Or InStr(cTitle, "domicílio") > 0 Then',
-        "            ColunaBloqueadaOuOculta = True",
-        "            On Error GoTo 0",
-        "            Exit Function",
-        "        End If",
-        "    End If",
-        "    Err.Clear",
-        "    On Error GoTo 0",
-        "End Function",
-        "",
-        "Function SetCellDirect(tbl, prefix, techName, colIdx, rowIdx, valText)",
-        "    Dim fullId, cellObj",
-        "    SetCellDirect = False",
-        "    If colIdx < 0 Or ColunaBloqueadaOuOculta(tbl, colIdx) Then Exit Function",
-        '    fullId = tbl.Id & "/" & prefix & techName & "[" & colIdx & "," & rowIdx & "]"',
-        "    On Error Resume Next",
-        "    Err.Clear",
-        "    Set cellObj = session.findById(fullId)",
-        "    If Err.Number = 0 And Not cellObj Is Nothing Then",
-        "        If cellObj.Changeable Then",
+        "    ' 1. Busca em todas as colunas visiveis pelo ID tecnico exato (prefixo txt ou ctxt)",
+        "    For c = 0 To tbl.Columns.Count - 1",
+        "        Err.Clear",
+        '        Set cellObj = session.findById(tbl.Id & "/txt" & techName & "[" & c & "," & rowIdx & "]")',
+        "        If Err.Number = 0 And Not cellObj Is Nothing Then",
         "            cellObj.text = valText",
         "            If Err.Number = 0 Then",
         "                SetCellDirect = True",
@@ -734,11 +748,9 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "                Exit Function",
         "            End If",
         "        End If",
-        "    End If",
-        "    Err.Clear",
-        "    Set cellObj = tbl.GetCell(rowIdx, colIdx)",
-        "    If Err.Number = 0 And Not cellObj Is Nothing Then",
-        "        If cellObj.Changeable Then",
+        "        Err.Clear",
+        '        Set cellObj = session.findById(tbl.Id & "/ctxt" & techName & "[" & c & "," & rowIdx & "]")',
+        "        If Err.Number = 0 And Not cellObj Is Nothing Then",
         "            cellObj.text = valText",
         "            If Err.Number = 0 Then",
         "                SetCellDirect = True",
@@ -746,57 +758,111 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "                Exit Function",
         "            End If",
         "        End If",
-        "    End If",
+        "    Next",
+        "    ' 2. Busca via GetCell(rowIdx, c) inspecionando Name/Id do controle editavel",
+        "    For c = 0 To tbl.Columns.Count - 1",
+        "        Err.Clear",
+        "        Set cellObj = tbl.GetCell(rowIdx, c)",
+        "        If Err.Number = 0 And Not cellObj Is Nothing Then",
+        "            canEdit = False : cName = \"\" : cId = \"\"",
+        "            canEdit = cellObj.Changeable",
+        "            cName = cellObj.Name",
+        "            cId = cellObj.Id",
+        "            If canEdit And (InStr(1, cName, techName, vbTextCompare) > 0 Or InStr(1, cId, techName, vbTextCompare) > 0) Then",
+        "                cellObj.text = valText",
+        "                If Err.Number = 0 Then",
+        "                    SetCellDirect = True",
+        "                    On Error GoTo 0",
+        "                    Exit Function",
+        "                End If",
+        "            End If",
+        "        End If",
+        "    Next",
         "    SetCellDirect = False",
         "    On Error GoTo 0",
         "End Function",
         "",
-        "Function SetCellComRolagemHorizontal(tbl, prefix, techName, colIdx, rowIdx, valText)",
-        "    Dim s, maxScroll, okSet",
-        "    SetCellComRolagemHorizontal = False",
-        "    If colIdx < 0 Or ColunaBloqueadaOuOculta(tbl, colIdx) Then Exit Function",
-        "    okSet = SetCellDirect(tbl, prefix, techName, colIdx, rowIdx, valText)",
-        "    If okSet Then",
-        "        SetCellComRolagemHorizontal = True",
+        "Function SetTextoItemCell(tbl, rowIdx, valText)",
+        "    Dim c, cellObj, colObj, cTitle, cName, cId, canEdit, colDtEfetiva, nextCell, nName, nCanEdit",
+        "    ' NUNCA preenche Dt. efetiva (VALUT) nem Domicilio fiscal (TXJCD) - apenas Texto (SGTXT) ao lado de Dt. efetiva",
+        "    If SetCellDirect(tbl, \"ACGL_ITEM-SGTXT\", rowIdx, valText) Then",
+        "        SetTextoItemCell = True",
         "        Exit Function",
         "    End If",
         "    On Error Resume Next",
-        "    Err.Clear",
-        "    maxScroll = tbl.Columns.Count",
-        "    For s = 0 To maxScroll",
+        "    ' Busca pelo titulo exato da coluna 'Texto' (ignorando 'Texto breve') ou pelo sufixo SGTXT",
+        "    For c = 0 To tbl.Columns.Count - 1",
         "        Err.Clear",
-        "        tbl.horizontalScrollbar.Position = s",
-        "        If Err.Number = 0 Then",
-        "            okSet = SetCellDirect(tbl, prefix, techName, colIdx, rowIdx, valText)",
-        "            If okSet Then",
-        "                SetCellComRolagemHorizontal = True",
-        "                On Error GoTo 0",
-        "                Exit Function",
+        "        Set cellObj = tbl.GetCell(rowIdx, c)",
+        "        If Err.Number = 0 And Not cellObj Is Nothing Then",
+        "            canEdit = False : cName = \"\" : cId = \"\" : cTitle = \"\"",
+        "            canEdit = cellObj.Changeable",
+        "            cName = cellObj.Name",
+        "            cId = cellObj.Id",
+        "            Set colObj = tbl.Columns.ElementAt(c)",
+        "            If Not colObj Is Nothing Then cTitle = Trim(colObj.Title)",
+        "            If canEdit And InStr(1, cName, \"TXJCD\", vbTextCompare) = 0 And InStr(1, cName, \"VALUT\", vbTextCompare) = 0 Then",
+        "                If InStr(1, cName, \"SGTXT\", vbTextCompare) > 0 Or InStr(1, cId, \"SGTXT\", vbTextCompare) > 0 Or LCase(cTitle) = \"texto\" Then",
+        "                    cellObj.text = valText",
+        "                    If Err.Number = 0 Then",
+        "                        SetTextoItemCell = True",
+        "                        On Error GoTo 0",
+        "                        Exit Function",
+        "                    End If",
+        "                End If",
         "            End If",
         "        End If",
         "    Next",
-        "    Err.Clear",
+        "    ' Busca pela posicao imediatamente a direita de Dt. efetiva (VALUT), pulando Dt. efetiva sem preencher",
+        "    colDtEfetiva = -1",
+        "    For c = 0 To tbl.Columns.Count - 1",
+        "        Err.Clear",
+        "        Set cellObj = tbl.GetCell(rowIdx, c)",
+        "        If Err.Number = 0 And Not cellObj Is Nothing Then",
+        "            cName = cellObj.Name : cTitle = \"\"",
+        "            Set colObj = tbl.Columns.ElementAt(c)",
+        "            If Not colObj Is Nothing Then cTitle = Trim(colObj.Title)",
+        "            If InStr(1, cName, \"VALUT\", vbTextCompare) > 0 Or InStr(1, LCase(cTitle), \"efetiva\") > 0 Then",
+        "                colDtEfetiva = c",
+        "                Exit For",
+        "            End If",
+        "        End If",
+        "    Next",
+        "    If colDtEfetiva >= 0 And (colDtEfetiva + 1) < tbl.Columns.Count Then",
+        "        Err.Clear",
+        "        Set nextCell = tbl.GetCell(rowIdx, colDtEfetiva + 1)",
+        "        If Err.Number = 0 And Not nextCell Is Nothing Then",
+        "            nCanEdit = False : nName = \"\"",
+        "            nCanEdit = nextCell.Changeable",
+        "            nName = nextCell.Name",
+        "            If nCanEdit And InStr(1, nName, \"TXJCD\", vbTextCompare) = 0 And InStr(1, nName, \"VALUT\", vbTextCompare) = 0 Then",
+        "                nextCell.text = valText",
+        "                If Err.Number = 0 Then",
+        "                    SetTextoItemCell = True",
+        "                    On Error GoTo 0",
+        "                    Exit Function",
+        "                End If",
+        "            End If",
+        "        End If",
+        "    End If",
+        "    SetTextoItemCell = False",
         "    On Error GoTo 0",
         "End Function",
         "",
-        "Sub SetComboDebito(tbl, colIdx, rowIdx)",
-        "    Dim fullId, cmbObj",
-        "    If colIdx < 0 Then Exit Sub",
-        '    fullId = tbl.Id & "/cmbACGL_ITEM-SHKZG[" & colIdx & "," & rowIdx & "]"',
+        "Sub SetComboDebito(tbl, rowIdx)",
+        "    Dim fullId, cmbObj, c",
         "    On Error Resume Next",
-        "    Err.Clear",
-        "    Set cmbObj = session.findById(fullId)",
-        "    If Err.Number = 0 And Not cmbObj Is Nothing Then",
-        '        cmbObj.key = "S"',
+        "    For c = 0 To tbl.Columns.Count - 1",
         "        Err.Clear",
-        "        On Error GoTo 0",
-        "        Exit Sub",
-        "    End If",
-        "    Err.Clear",
-        "    Set cmbObj = tbl.GetCell(rowIdx, colIdx)",
-        "    If Err.Number = 0 And Not cmbObj Is Nothing Then",
-        '        cmbObj.key = "S"',
-        "    End If",
+        '        fullId = tbl.Id & "/cmbACGL_ITEM-SHKZG[" & c & "," & rowIdx & "]"',
+        "        Set cmbObj = session.findById(fullId)",
+        "        If Err.Number = 0 And Not cmbObj Is Nothing Then",
+        '            cmbObj.key = "S"',
+        "            Err.Clear",
+        "            On Error GoTo 0",
+        "            Exit Sub",
+        "        End If",
+        "    Next",
         "    Err.Clear",
         "    On Error GoTo 0",
         "End Sub",
@@ -833,7 +899,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         '    If InStr(dataTela, "/") > 0 Then sep = "/" Else sep = "."',
         "    dataSap = dd & sep & mm & sep & aaaa",
         "",
-        "    ' 1. Aba Dados Basicos",
+        "    ' 1. Aba Dados Basicos (Cabecalho -> Texto = CREDITO <BANDEIRA>)",
         '    okCli = SetFieldText(usr, "INVFO-ACCNT", cliente)',
         '    Call SetFieldText(usr, "INVFO-BLDAT", dataSap)',
         '    okRef = SetFieldText(usr, "INVFO-XBLNR", refPed)',
@@ -855,9 +921,8 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        If chkIva.Selected Then chkIva.Selected = False",
         "    End If",
         "",
-        "    ' 2. Grade de Itens (SAPLFSKBTABLE): Conta, D/C, Montante, Atribuicao (<BANDEIRA> <DD/MM/AAAA>) e Texto (<OPERADORA>)",
-        "    ' Nota: Dt. efetiva (VALUT) e preenchida automaticamente pelo SAP; Domicilio fiscal (TXJCD) e bloqueado.",
-        "    Dim tbl, colCta, colDc, colVal, colAtrib, colTxtItem, visRows, idx, linVis, arrParc, arrAtrib, arrTxtItem",
+        "    ' 2. Grade de Itens (SAPLFSKBTABLE): Atribuicao = Previsao Pagto | Pula Dt. efetiva | Texto = Operadora CSV",
+        "    Dim tbl, visRows, idx, linVis, arrParc, arrAtrib, arrTxtItem, hPosOrig",
         "    Dim okCta, okVal, okAtrib, okTxtItem",
         '    Set tbl = FindControlByName(usr, "SAPLFSKBTABLE")',
         "    If tbl Is Nothing Then",
@@ -867,11 +932,6 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "        Exit Sub",
         "    End If",
         "",
-        '    colCta = GetColIndex(tbl, "HKONT", "Raz", 1)',
-        '    colDc = GetColIndex(tbl, "SHKZG", "D/C", 3)',
-        '    colVal = GetColIndex(tbl, "WRBTR", "moeda doc", 4)',
-        '    colAtrib = GetColIndex(tbl, "ZUONR", "Atrib", 9)',
-        '    colTxtItem = GetColIndex(tbl, "SGTXT", "Texto", -1)',
         "    visRows = tbl.VisibleRowCount",
         "    If visRows <= 0 Then visRows = 4",
         '    arrParc = Split(parcelasLista, "|")',
@@ -887,21 +947,27 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         '            Set tbl = FindControlByName(usr, "SAPLFSKBTABLE")',
         "        End If",
         "        linVis = idx - tbl.verticalScrollbar.Position",
-        "        Err.Clear",
-        "        tbl.horizontalScrollbar.Position = 0",
-        "        Err.Clear",
         "",
-        '        okCta = SetCellComRolagemHorizontal(tbl, "ctxt", "ACGL_ITEM-HKONT", colCta, linVis, ctaRazao)',
-        "        Call SetComboDebito(tbl, colDc, linVis)",
-        '        okVal = SetCellComRolagemHorizontal(tbl, "txt", "ACGL_ITEM-WRBTR", colVal, linVis, arrParc(idx))',
-        '        okAtrib = SetCellComRolagemHorizontal(tbl, "txt", "ACGL_ITEM-ZUONR", colAtrib, linVis, arrAtrib(idx))',
-        "        okTxtItem = True",
-        "        If colTxtItem >= 0 Then",
-        '            okTxtItem = SetCellComRolagemHorizontal(tbl, "txt", "ACGL_ITEM-SGTXT", colTxtItem, linVis, arrTxtItem(idx))',
+        '        okCta = SetCellDirect(tbl, "ACGL_ITEM-HKONT", linVis, ctaRazao)',
+        "        Call SetComboDebito(tbl, linVis)",
+        '        okVal = SetCellDirect(tbl, "ACGL_ITEM-WRBTR", linVis, arrParc(idx))',
+        '        okAtrib = SetCellDirect(tbl, "ACGL_ITEM-ZUONR", linVis, arrAtrib(idx))',
+        "        ' Pula Dt. efetiva (VALUT) e preenche Texto (ACGL_ITEM-SGTXT) com a operadora do CSV",
+        "        okTxtItem = SetTextoItemCell(tbl, linVis, arrTxtItem(idx))",
+        "        If Not okTxtItem Then",
+        "            Err.Clear",
+        "            hPosOrig = tbl.horizontalScrollbar.Position",
+        "            tbl.horizontalScrollbar.Position = hPosOrig + 3",
+        '            Set usr = session.findById("wnd[0]/usr")',
+        '            Set tbl = FindControlByName(usr, "SAPLFSKBTABLE")',
+        "            okTxtItem = SetTextoItemCell(tbl, linVis, arrTxtItem(idx))",
+        "            tbl.horizontalScrollbar.Position = hPosOrig",
+        '            Set usr = session.findById("wnd[0]/usr")',
+        '            Set tbl = FindControlByName(usr, "SAPLFSKBTABLE")',
         "        End If",
         "",
         "        If (Not okCta) Or (Not okVal) Or (Not okAtrib) Or (Not okTxtItem) Then",
-        '            logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";;ERRO_CELULA;Parcela=" & (idx + 1) & " | CtaOk=" & okCta & " | ValOk=" & okVal & " | AtribOk=" & okAtrib & " | TxtItemOk=" & okTxtItem',
+        '            logFile.WriteLine usuarioSapAtivo & ";" & ambienteSap & ";" & linhaEx & ";" & cliente & ";" & refPed & ";" & valTotStr & ";" & (UBound(arrParc) + 1) & ";;ERRO_CELULA;Parcela=" & (idx + 1) & " | CtaOk=" & okCta & " | ValOk=" & okVal & " | AtribOk=" & okAtrib & " | TextoItemOk=" & okTxtItem & " | Cols=" & DumpVisibleCols(tbl, linVis)',
         "            totalErro = totalErro + 1",
         "            On Error GoTo 0",
         "            Exit Sub",
@@ -953,7 +1019,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
         "            Exit Sub",
         "        End If",
         "",
-        "        ' 6. Aba Detalhe -> Atribuicao = CONCILIAÇÃO CAR",
+        "        ' 6. Aba Detalhe -> Atribuicao = CONCILIACAO CAR",
         "        Dim okAbaDet, okAtribDet",
         '        okAbaDet = OpenTab("tabpDETAIL", "Detalh")',
         "        Call ConfirmarAvisos()",
@@ -1143,11 +1209,17 @@ if arquivo_xlsm and arquivo_csv:
             index=localizar_coluna_padrao(cols_csv, ["NUMERO DE AUTORIZACAO", "NUMERO AUTORIZACAO", "AUTORIZACAO"]),
         )
         col_csv_comprovante = r1c4.selectbox(
-            "Nº COMPROVANTE DE VENDAS ↔ REF. HOST2 (10 dígitos)",
+            "Nº COMPROVANTE DE VENDAS ↔ REF. HOST2",
             cols_csv,
             index=localizar_coluna_padrao(
                 cols_csv,
-                ["NO DO COMPROVANTE DE VENDAS", "N DO COMPROVANTE DE VENDAS", "NUMERO DO COMPROVANTE DE VENDAS", "COMPROVANTE DE VENDAS", "COMPROVANTE"],
+                [
+                    "NO DO COMPROVANTE DE VENDAS",
+                    "N DO COMPROVANTE DE VENDAS",
+                    "NUMERO DO COMPROVANTE DE VENDAS",
+                    "COMPROVANTE DE VENDAS",
+                    "COMPROVANTE",
+                ],
             ),
         )
 
@@ -1177,11 +1249,8 @@ if arquivo_xlsm and arquivo_csv:
     df_csv_proc = df_csv_raw.copy()
     df_csv_proc["_AUTH_EXATA"] = df_csv_proc[col_csv_autorizacao].apply(normalizar_codigo_chave)
     df_csv_proc["_AUTH_SEM_ZERO"] = df_csv_proc[col_csv_autorizacao].apply(chave_sem_zeros)
-    df_csv_proc["_COMP_10"] = df_csv_proc[col_csv_comprovante].apply(prefixo_comprovante_10)
-    df_csv_proc["_COMP_10_SEM_ZERO"] = df_csv_proc["_COMP_10"].apply(lambda x: x.lstrip("0") if x.lstrip("0") else x)
-    df_csv_proc["_COMP_RAW"] = df_csv_proc[col_csv_comprovante].apply(
-        lambda v: decodificar_notacao_cientifica_texto(normalizar_texto(v))
-    )
+    df_csv_proc["_COMP_INFO"] = df_csv_proc[col_csv_comprovante].apply(interpretar_comprovante_10)
+    df_csv_proc["_COMP_10"] = df_csv_proc["_COMP_INFO"].apply(lambda d: d["prefixo_10"])
     df_csv_proc["_DT_VENDA"] = df_csv_proc[col_csv_data_venda].apply(converter_data_segura)
     df_csv_proc["_DT_PREV"] = df_csv_proc[col_csv_prev_pagto].apply(converter_data_segura)
     df_csv_proc["_VALOR_NUM"] = df_csv_proc[col_csv_valor_bruto].apply(limpar_valor_brl)
@@ -1208,17 +1277,16 @@ if arquivo_xlsm and arquivo_csv:
         band_norm = normalizar_bandeira(band_xlsm_raw)
         qtd_parcelas = max(1, int(normalizar_id_cliente(row["PARCELAS"]) or "1"))
 
-        pedido_raw = decodificar_notacao_cientifica_texto(normalizar_texto(row["PEDIDOS"]))
+        pedido_raw = normalizar_texto(row["PEDIDOS"])
         auth_exata = normalizar_codigo_chave(row["PEDIDOS"])
         auth_sem_zero = chave_sem_zeros(row["PEDIDOS"])
 
-        ref_host2_raw = (
-            decodificar_notacao_cientifica_texto(normalizar_texto(row[col_xlsm_ref_host2]))
+        info_host2 = (
+            interpretar_comprovante_10(row[col_xlsm_ref_host2])
             if col_xlsm_ref_host2
-            else ""
+            else {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
         )
-        ref_host2_10 = prefixo_comprovante_10(ref_host2_raw)
-        ref_host2_10_sem_zero = ref_host2_10.lstrip("0") if ref_host2_10.lstrip("0") else ref_host2_10
+        ref_host2_10 = info_host2["prefixo_10"]
 
         dt_venda_xlsm = converter_data_segura(row["TRANSACAO"])
         data_venda_xlsm_br = dt_venda_xlsm.strftime("%d/%m/%Y") if pd.notna(dt_venda_xlsm) else ""
@@ -1250,8 +1318,8 @@ if arquivo_xlsm and arquivo_csv:
                     "Linha_Excel": linha_excel,
                     "Cliente_SAP": cliente,
                     "Pedido_Autorizacao": pedido_raw,
-                    "Ref_Host2_XLSM": ref_host2_raw,
-                    "Comprovante_CSV": "Não encontrado",
+                    "Ref_Host2_XLSM_10": ref_host2_10,
+                    "Comprovante_CSV_10": "Não encontrado",
                     "Adquirente_XLSM": adq_xlsm_raw,
                     "Operadora_CSV": "Não encontrado",
                     "Bandeira_XLSM": band_xlsm_raw,
@@ -1269,22 +1337,20 @@ if arquivo_xlsm and arquivo_csv:
             )
             continue
 
-        # 2. Conferencia 10 primeiros caracteres de Nº DO COMPROVANTE DE VENDAS (CSV) == REF. HOST2 (XLSM)
+        # 2. Conferencia Nº DO COMPROVANTE DE VENDAS (CSV) == REF. HOST2 (XLSM) (10 primeiros caracteres)
         grupo_csv = grupo_auth.copy()
         if col_xlsm_ref_host2 and ref_host2_10:
-            sub_comp = grupo_auth[
-                (grupo_auth["_COMP_10"] == ref_host2_10)
-                | (grupo_auth["_COMP_10_SEM_ZERO"] == ref_host2_10_sem_zero)
-            ].copy()
+            mask_comp = grupo_auth["_COMP_INFO"].apply(lambda d: comprovantes_batem(info_host2, d))
+            sub_comp = grupo_auth[mask_comp].copy()
             if not sub_comp.empty:
                 grupo_csv = sub_comp
             else:
-                comp_csv_encontrados = ", ".join(sorted({c for c in grupo_auth["_COMP_RAW"] if c}))
+                comp_csv_encontrados = ", ".join(sorted({c for c in grupo_auth["_COMP_10"] if c}))
                 motivos.append(
-                    f"Comprovante divergente nos 10 primeiros dígitos (REF. HOST2 XLSM: '{ref_host2_raw}' [{ref_host2_10}] vs CSV: '{comp_csv_encontrados or 'Vazio'}')"
+                    f"Comprovante divergente nos 10 primeiros caracteres (REF. HOST2 XLSM: '{ref_host2_10}' vs CSV: '{comp_csv_encontrados or 'Vazio'}')"
                 )
 
-        comp_csv_str = ", ".join(sorted({c for c in grupo_csv["_COMP_RAW"] if c}))
+        comp_csv_10_str = ", ".join(sorted({c for c in grupo_csv["_COMP_10"] if c}))
 
         # 3. Conferencia DATA DA VENDA (CSV) == TRANSACAO (XLSM)
         datas_csv_validas = grupo_csv["_DT_VENDA"].dropna()
@@ -1346,8 +1412,8 @@ if arquivo_xlsm and arquivo_csv:
                     "Linha_Excel": linha_excel,
                     "Cliente_SAP": cliente,
                     "Pedido_Autorizacao": pedido_raw,
-                    "Ref_Host2_XLSM": ref_host2_raw,
-                    "Comprovante_CSV": comp_csv_str,
+                    "Ref_Host2_XLSM_10": ref_host2_10,
+                    "Comprovante_CSV_10": comp_csv_10_str,
                     "Adquirente_XLSM": adq_xlsm_raw,
                     "Operadora_CSV": operadoras_csv_raw,
                     "Bandeira_XLSM": band_xlsm_raw,
@@ -1371,13 +1437,11 @@ if arquivo_xlsm and arquivo_csv:
             ajuste_centavos = round(valor_xlsm - sum(parcelas_csv_vals), 2)
             parcelas_csv_vals[-1] = round(parcelas_csv_vals[-1] + ajuste_centavos, 2)
 
-        # Atribuição por item: <BANDEIRA> <DD/MM/AAAA> (máx. 18 chars no SAP ZUONR)
-        atribuicoes_itens = [f"{band_norm} {dt_prev}"[:18].strip() for dt_prev in datas_prev_br]
-
-        # Texto por item na grade: nome normalizado da operadora em maiúsculas sem pontuação
-        operadora_item_norm = adq_xlsm_norm or normalizar_adquirente(operadoras_csv_raw)
-        textos_itens = [operadora_item_norm[:50] for _ in datas_prev_br]
-
+        # Operadora CSV em maiusculas, sem pontos ou tracos (ex.: GETNET, PAGARME, STONE) para coluna Texto das parcelas
+        operadoras_itens_lista = [
+            op if op else adq_xlsm_norm for op in grupo_csv["_OPERADORA_NORM"].tolist()
+        ]
+        operadora_exibicao = ", ".join(sorted(set(operadoras_itens_lista)))
         texto_cabecalho = f"CRÉDITO {band_norm}"[:50]
 
         lote_conciliado.append(
@@ -1385,23 +1449,24 @@ if arquivo_xlsm and arquivo_csv:
                 "Linha_Excel": linha_excel,
                 "empresa": empresa,
                 "cliente_sap": cliente,
-                "adquirente": operadora_item_norm or adq_xlsm_raw or operadoras_csv_raw,
-                "comprovante_host2": ref_host2_10 or comp_csv_str,
+                "adquirente": operadora_exibicao,
+                "comprovante_10_chars": ref_host2_10 or comp_csv_10_str,
                 "data_venda_dt": dt_venda_xlsm,
                 "data_doc_e_lcto": data_venda_xlsm_br,
                 "referencia": pedido_raw,
                 "valor_total": formatar_valor_brl(valor_xlsm),
                 "valor_total_num": valor_xlsm,
+                "texto_cabecalho": texto_cabecalho,
                 "texto": texto_cabecalho,
                 "conta_razao": conta_razao,
                 "dc": "Débito",
                 "qtd_parcelas": qtd_parcelas,
                 "valores_parcelas": resumir_parcelas_brl(parcelas_csv_vals),
                 "parcelas_lista": parcelas_csv_vals,
-                "atribuicao_parcelas": " | ".join(atribuicoes_itens),
-                "atribuicoes_lista": atribuicoes_itens,
-                "texto_itens_resumo": " | ".join(textos_itens),
-                "textos_itens_lista": textos_itens,
+                "atribuicao_parcelas": " | ".join(datas_prev_br),
+                "atribuicoes_lista": datas_prev_br,
+                "texto_parcelas_csv": operadora_exibicao,
+                "textos_itens_lista": operadoras_itens_lista,
                 "frm_pgto": "8",
                 "atrib_detalhe": "CONCILIAÇÃO CAR",
                 "Status_Conciliacao": "OK - Batido",
@@ -1453,18 +1518,15 @@ if arquivo_xlsm and arquivo_csv:
             if df_ok.empty:
                 st.warning("Nenhum lançamento bateu 100% entre o Excel e o CSV. Verifique a aba de Divergências ao lado.")
             else:
-                cols_exibir_ok = [
-                    c
-                    for c in df_ok.columns
-                    if c
-                    not in (
-                        "data_venda_dt",
-                        "parcelas_lista",
-                        "atribuicoes_lista",
-                        "textos_itens_lista",
-                        "valor_total_num",
-                    )
-                ]
+                cols_ocultar = {
+                    "data_venda_dt",
+                    "parcelas_lista",
+                    "atribuicoes_lista",
+                    "textos_itens_lista",
+                    "valor_total_num",
+                    "texto",
+                }
+                cols_exibir_ok = [c for c in df_ok.columns if c not in cols_ocultar]
                 st.dataframe(df_ok[cols_exibir_ok], use_container_width=True)
 
                 itens_validos = [r.to_dict() for _, r in df_ok.iterrows()]
