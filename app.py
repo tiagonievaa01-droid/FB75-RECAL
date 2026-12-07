@@ -36,6 +36,7 @@ SIN_COLORS = {
     "vermelho": "#C20019",
     "cinza_claro": "#D8D4D7",
     "cinza_chumbo": "#545860",
+    "texto_escuro": "#23272D",
     "fundo_app": "#F5F5F6",
     "branco": "#FFFFFF",
 }
@@ -82,29 +83,77 @@ header[data-testid="stHeader"] {{
 }}
 
 /* ============================================================================
-   BARRA LATERAL — AZUL S.I.N. (#00629D) + LOGO AUXILIAR 1 BRANCO (PÁGS. 27 & 44)
+   BARRA LATERAL — AZUL S.I.N. (#00629D) COM CONTRASTE TOTAL
    ============================================================================ */
 section[data-testid="stSidebar"] {{
     background-color: {SIN_COLORS["azul"]} !important;
     border-right: 1px solid {SIN_COLORS["azul_hover"]};
 }}
 
-section[data-testid="stSidebar"] p,
-section[data-testid="stSidebar"] span,
-section[data-testid="stSidebar"] label,
-section[data-testid="stSidebar"] a,
+/* Textos diretamente sobre o fundo Azul S.I.N. (#00629D) -> Branco puro */
+section[data-testid="stSidebar"] [data-testid="stSidebarNav"] a,
+section[data-testid="stSidebar"] [data-testid="stSidebarNav"] span,
+section[data-testid="stSidebar"] [data-testid="stSidebarNavItems"] a,
+section[data-testid="stSidebar"] [data-testid="stSidebarNavItems"] span,
+section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] label,
 section[data-testid="stSidebar"] h1,
 section[data-testid="stSidebar"] h2,
-section[data-testid="stSidebar"] h3,
-section[data-testid="stSidebar"] strong {{
+section[data-testid="stSidebar"] h3 {{
     color: {SIN_COLORS["branco"]} !important;
+}}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] [data-testid="stMarkdownContainer"] > p,
+section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] [data-testid="stMarkdownContainer"] > strong {{
+    color: {SIN_COLORS["branco"]} !important;
+}}
+
+/* Cartões, caixas brancas, alertas e expanders dentro da Sidebar -> Texto escuro de alto contraste */
+section[data-testid="stSidebar"] div[style*="background"],
+section[data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"],
+section[data-testid="stSidebar"] [data-testid="stAlert"],
+section[data-testid="stSidebar"] [data-testid="stExpander"],
+section[data-testid="stSidebar"] [data-testid="stForm"] {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    color: {SIN_COLORS["texto_escuro"]} !important;
+    border-radius: 10px !important;
+}}
+
+section[data-testid="stSidebar"] div[style*="background"] p,
+section[data-testid="stSidebar"] div[style*="background"] span,
+section[data-testid="stSidebar"] div[style*="background"] div,
+section[data-testid="stSidebar"] div[style*="background"] label,
+section[data-testid="stSidebar"] div[style*="background"] small,
+section[data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"] p,
+section[data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"] span,
+section[data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"] label,
+section[data-testid="stSidebar"] [data-testid="stAlert"] p,
+section[data-testid="stSidebar"] [data-testid="stAlert"] span,
+section[data-testid="stSidebar"] [data-testid="stAlert"] div,
+section[data-testid="stSidebar"] [data-testid="stExpander"] summary,
+section[data-testid="stSidebar"] [data-testid="stExpander"] summary span,
+section[data-testid="stSidebar"] [data-testid="stExpander"] label,
+section[data-testid="stSidebar"] [data-testid="stExpander"] p,
+section[data-testid="stSidebar"] [data-testid="stForm"] p,
+section[data-testid="stSidebar"] [data-testid="stForm"] span,
+section[data-testid="stSidebar"] [data-testid="stForm"] label {{
+    color: {SIN_COLORS["texto_escuro"]} !important;
+}}
+
+section[data-testid="stSidebar"] div[style*="background"] strong,
+section[data-testid="stSidebar"] div[style*="background"] h1,
+section[data-testid="stSidebar"] div[style*="background"] h2,
+section[data-testid="stSidebar"] div[style*="background"] h3,
+section[data-testid="stSidebar"] div[style*="background"] h4,
+section[data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"] strong {{
+    color: {SIN_COLORS["azul"]} !important;
 }}
 
 /* Posição 1 (Topo Esquerdo) com margem de segurança (100% Shield) e largura >= 85px */
 .sin-sidebar-logo {{
     padding: 14px 16px 18px 16px;
     margin-bottom: 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.25);
     display: flex;
     align-items: center;
     justify-content: flex-start;
@@ -128,25 +177,26 @@ section[data-testid="stSidebar"] strong {{
 
 [data-testid="stSidebarNav"] a:hover,
 [data-testid="stSidebarNavItems"] a:hover {{
-    background-color: rgba(255, 255, 255, 0.16) !important;
+    background-color: rgba(255, 255, 255, 0.18) !important;
 }}
 
 [data-testid="stSidebarNav"] a[aria-current="page"],
 [data-testid="stSidebarNavItems"] a[aria-current="page"] {{
-    background-color: rgba(255, 255, 255, 0.24) !important;
-    border-left: 3px solid {SIN_COLORS["laranja"]} !important;
+    background-color: rgba(255, 255, 255, 0.26) !important;
+    border-left: 4px solid {SIN_COLORS["laranja"]} !important;
     font-weight: 700 !important;
 }}
 
-/* Inputs dentro da Sidebar (fundo branco e texto Cinza Chumbo S.I.N.) */
+/* Inputs dentro da Sidebar (fundo branco e texto escuro nítido) */
 section[data-testid="stSidebar"] input,
 section[data-testid="stSidebar"] [data-baseweb="select"] > div {{
     background-color: {SIN_COLORS["branco"]} !important;
-    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    color: {SIN_COLORS["texto_escuro"]} !important;
+    border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
 }}
 
 section[data-testid="stSidebar"] [data-baseweb="select"] span {{
-    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    color: {SIN_COLORS["texto_escuro"]} !important;
 }}
 
 /* Botões da Sidebar (Alterar senha = branco + Laranja/Vermelho S.I.N.; Sair = Vermelho S.I.N.) */
@@ -373,7 +423,7 @@ div[data-testid="stForm"] {{
 
 div[data-testid="stTextInput"] input {{
     background-color: {SIN_COLORS["branco"]} !important;
-    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    color: {SIN_COLORS["texto_escuro"]} !important;
     border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
     border-radius: 8px !important;
 }}
@@ -452,7 +502,7 @@ div[data-baseweb="tab-highlight"] {{
 
 [data-testid="stAlert"] p,
 [data-testid="stAlert"] span {{
-    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    color: {SIN_COLORS["texto_escuro"]} !important;
 }}
 </style>
 """
@@ -2978,7 +3028,33 @@ def pagina_lancamento_fb75():
 
 
 # ==============================================================================
-# ROTEAMENTO E AUTENTICAÇÃO UNIFICADA VIA SUPABASE
+# 1) BARREIRA DE AUTENTICAÇÃO SEPARADA (EXIBE APENAS O LOGIN ANTES DO ACESSO)
+# ==============================================================================
+def _esta_autenticado() -> bool:
+    auth_ret = verificar_autenticacao()
+    if auth_ret is True:
+        return True
+    if auth_ret is False:
+        return False
+    # Fallback caso verificar_autenticacao() retorne None após validar a sessão
+    auth_tokens = ("auth", "user", "usuario", "login", "logado", "token", "sessao", "session", "perfil")
+    return any(
+        bool(v)
+        for k, v in st.session_state.items()
+        if any(tok in k.lower() for tok in auth_tokens)
+    )
+
+
+if not _esta_autenticado():
+    st.markdown(
+        "<style>section[data-testid='stSidebar'] { display: none !important; }</style>",
+        unsafe_allow_html=True,
+    )
+    st.stop()
+
+
+# ==============================================================================
+# 2) ROTEAMENTO DO PORTAL (EXECUTADO SOMENTE APÓS LOGIN CONFIRMADO)
 # ==============================================================================
 pag_principal = st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
 pag_fb75 = st.Page(pagina_lancamento_fb75, title="Lançamento FB75")
@@ -2994,9 +3070,6 @@ if os.path.isdir("pages"):
 paginas = [pag_principal, *paginas_pasta, pag_fb75]
 
 nav = st.navigation(paginas)
-
-# Valida o acesso via Supabase antes de abrir qualquer página
-verificar_autenticacao()
 
 # Renderiza a logo Auxiliar 1 branca no topo da barra lateral Azul S.I.N. (#00629D)
 render_sidebar_logo()
