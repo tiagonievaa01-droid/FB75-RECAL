@@ -251,7 +251,7 @@ def _format_date_br(v, default_str: str = "") -> str:
 
 def _norm_brand(b) -> str:
     bn = _norm_text(b)
-    if "MASTER" in bn:
+    if "MASTER" in bn or "MAESTRO" in bn:
         return "Master"
     if "VISA" in bn:
         return "Visa"
