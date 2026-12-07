@@ -70,33 +70,137 @@ header[data-testid="stHeader"] {{
 [data-testid="stMain"] h2,
 [data-testid="stMain"] h3,
 [data-testid="stMain"] h4,
-[data-testid="stWidgetLabel"],
-[data-testid="stWidgetLabel"] p,
-[data-testid="stMarkdownContainer"] p {{
+[data-testid="stMain"] [data-testid="stWidgetLabel"],
+[data-testid="stMain"] [data-testid="stWidgetLabel"] p,
+[data-testid="stMain"] [data-testid="stMarkdownContainer"] p {{
     color: {SIN_COLORS["cinza_chumbo"]};
 }}
 
-[data-testid="stCaptionContainer"],
-[data-testid="stCaptionContainer"] p {{
+[data-testid="stMain"] [data-testid="stCaptionContainer"],
+[data-testid="stMain"] [data-testid="stCaptionContainer"] p {{
     color: {SIN_COLORS["cinza_chumbo"]} !important;
     opacity: 0.85;
 }}
 
 /* ============================================================================
-   BARRA LATERAL — AZUL S.I.N. (#00629D) COM CONTRASTE TOTAL
+   BARRA LATERAL — AZUL S.I.N. (#00629D) + BRANDBOOK POSIÇÃO 1 E CONTRASTE
    ============================================================================ */
 section[data-testid="stSidebar"] {{
     background-color: {SIN_COLORS["azul"]} !important;
     border-right: 1px solid {SIN_COLORS["azul_hover"]};
 }}
 
-/* Textos diretamente sobre o fundo Azul S.I.N. (#00629D) -> Branco puro */
-section[data-testid="stSidebar"] [data-testid="stSidebarNav"] a,
-section[data-testid="stSidebar"] [data-testid="stSidebarNav"] span,
-section[data-testid="stSidebar"] [data-testid="stSidebarNavItems"] a,
-section[data-testid="stSidebar"] [data-testid="stSidebarNavItems"] span,
+/* Cabeçalho da Sidebar: Logo Auxiliar 1 Branca (Posição 1) + Botão Recolher */
+[data-testid="stSidebarHeader"] {{
+    padding: 16px 14px 14px 18px !important;
+    margin-bottom: 6px !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.22) !important;
+    align-items: center !important;
+}}
+
+[data-testid="stSidebarHeader"] img,
+[data-testid="stLogo"] {{
+    height: 36px !important;
+    min-width: 112px !important;
+    width: auto !important;
+    max-width: 175px !important;
+    object-fit: contain !important;
+}}
+
+[data-testid="stSidebarHeader"] button,
+[data-testid="stSidebarCollapseButton"] button {{
+    color: {SIN_COLORS["branco"]} !important;
+    background: transparent !important;
+}}
+
+[data-testid="stSidebarHeader"] svg,
+[data-testid="stSidebarCollapseButton"] svg {{
+    fill: {SIN_COLORS["branco"]} !important;
+    color: {SIN_COLORS["branco"]} !important;
+}}
+
+/* Fallback se st.logo não estiver disponível */
+.sin-sidebar-logo {{
+    padding: 14px 16px 18px 16px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.25);
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+}}
+
+.sin-sidebar-logo img {{
+    min-width: 110px;
+    height: 36px;
+    width: auto;
+    object-fit: contain;
+    display: block;
+}}
+
+/* Menu de Navegação Lateral (Páginas) — Alto Contraste */
+[data-testid="stSidebarNav"] {{
+    padding-top: 6px !important;
+    padding-bottom: 8px !important;
+}}
+
+[data-testid="stSidebarNav"] ul,
+[data-testid="stSidebarNavItems"] {{
+    padding: 0 10px !important;
+    gap: 4px !important;
+}}
+
+[data-testid="stSidebarNav"] a,
+[data-testid="stSidebarNavLink"],
+[data-testid="stSidebarNavItems"] a {{
+    border-radius: 8px !important;
+    padding: 10px 14px !important;
+    margin: 2px 0 !important;
+    background-color: transparent !important;
+    border-left: 4px solid transparent !important;
+    transition: all 0.18s ease !important;
+    text-decoration: none !important;
+}}
+
+[data-testid="stSidebarNav"] a *,
+[data-testid="stSidebarNavLink"] *,
+[data-testid="stSidebarNavItems"] a * {{
+    color: {SIN_COLORS["branco"]} !important;
+    font-size: 14px !important;
+    font-weight: 500 !important;
+    letter-spacing: 0.01em !important;
+}}
+
+[data-testid="stSidebarNav"] a:hover,
+[data-testid="stSidebarNavLink"]:hover,
+[data-testid="stSidebarNavItems"] a:hover {{
+    background-color: rgba(255, 255, 255, 0.16) !important;
+}}
+
+/* Página Selecionada: Cartão Branco + Laranja S.I.N. (#ED8C00) + Texto Azul S.I.N. (#00629D) */
+[data-testid="stSidebarNav"] a[aria-current="page"],
+[data-testid="stSidebarNavLink"][aria-current="page"],
+[data-testid="stSidebarNavItems"] a[aria-current="page"] {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    border-left: 4px solid {SIN_COLORS["laranja"]} !important;
+    box-shadow: 0 2px 8px rgba(0, 45, 75, 0.25) !important;
+}}
+
+[data-testid="stSidebarNav"] a[aria-current="page"] *,
+[data-testid="stSidebarNavLink"][aria-current="page"] *,
+[data-testid="stSidebarNavItems"] a[aria-current="page"] * {{
+    color: {SIN_COLORS["azul"]} !important;
+    font-weight: 700 !important;
+}}
+
+[data-testid="stSidebarNavSeparator"] {{
+    border-bottom: 1px solid rgba(255, 255, 255, 0.22) !important;
+    margin: 8px 16px !important;
+}}
+
+/* Textos diretamente sobre o fundo Azul S.I.N. (#00629D) na área inferior da sidebar */
 section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
 section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] label,
+section[data-testid="stSidebar"] [data-testid="stCheckbox"] label span,
 section[data-testid="stSidebar"] h1,
 section[data-testid="stSidebar"] h2,
 section[data-testid="stSidebar"] h3 {{
@@ -104,8 +208,13 @@ section[data-testid="stSidebar"] h3 {{
 }}
 
 section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] [data-testid="stMarkdownContainer"] > p,
-section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] [data-testid="stMarkdownContainer"] > strong {{
+section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] [data-testid="stMarkdownContainer"] > strong,
+section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{
     color: {SIN_COLORS["branco"]} !important;
+}}
+
+section[data-testid="stSidebar"] hr {{
+    border-color: rgba(255, 255, 255, 0.22) !important;
 }}
 
 /* Cartões, caixas brancas, alertas e expanders dentro da Sidebar -> Texto escuro de alto contraste */
@@ -147,44 +256,6 @@ section[data-testid="stSidebar"] div[style*="background"] h3,
 section[data-testid="stSidebar"] div[style*="background"] h4,
 section[data-testid="stSidebar"] [data-testid="stVerticalBlockBorderWrapper"] strong {{
     color: {SIN_COLORS["azul"]} !important;
-}}
-
-/* Posição 1 (Topo Esquerdo) com margem de segurança (100% Shield) e largura >= 85px */
-.sin-sidebar-logo {{
-    padding: 14px 16px 18px 16px;
-    margin-bottom: 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.25);
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-}}
-
-.sin-sidebar-logo img {{
-    min-width: 110px;
-    height: 36px;
-    width: auto;
-    object-fit: contain;
-    display: block;
-}}
-
-[data-testid="stSidebarNav"] a,
-[data-testid="stSidebarNavItems"] a {{
-    border-radius: 8px;
-    margin: 3px 10px;
-    padding: 8px 12px;
-    transition: background 0.2s ease;
-}}
-
-[data-testid="stSidebarNav"] a:hover,
-[data-testid="stSidebarNavItems"] a:hover {{
-    background-color: rgba(255, 255, 255, 0.18) !important;
-}}
-
-[data-testid="stSidebarNav"] a[aria-current="page"],
-[data-testid="stSidebarNavItems"] a[aria-current="page"] {{
-    background-color: rgba(255, 255, 255, 0.26) !important;
-    border-left: 4px solid {SIN_COLORS["laranja"]} !important;
-    font-weight: 700 !important;
 }}
 
 /* Inputs dentro da Sidebar (fundo branco e texto escuro nítido) */
@@ -538,24 +609,17 @@ LOGO_MAP_BRANDBOOK = {
 
 
 @st.cache_data(show_spinner=False)
-def get_repo_logo_data_uri(variante: str = "colorido") -> str:
-    """Carrega o arquivo original da logo S.I.N. do repositório conforme o contraste do fundo."""
-    preferred = LOGO_MAP_BRANDBOOK.get(variante, LOGO_MAP_BRANDBOOK["colorido"])
+def get_repo_logo_path(variante: str = "branco") -> str:
+    """Retorna o caminho físico do arquivo original da logo S.I.N. no repositório."""
+    preferred = LOGO_MAP_BRANDBOOK.get(variante, LOGO_MAP_BRANDBOOK["branco"])
     search_dirs = [".", "assets", "images", "img", "static", "pages"]
 
     for fname in preferred:
         for d in search_dirs:
             path = os.path.join(d, fname) if d != "." else fname
             if os.path.isfile(path):
-                try:
-                    with open(path, "rb") as f:
-                        raw = f.read()
-                    b64 = base64.b64encode(raw).decode("ascii")
-                    return f"data:image/png;base64,{b64}"
-                except Exception:
-                    continue
+                return path
 
-    # Fallback para qualquer arquivo original da logo S.I.N. no diretório
     exts = (".png", ".jpg", ".jpeg", ".svg", ".webp")
     for d in search_dirs:
         if not os.path.isdir(d):
@@ -563,21 +627,29 @@ def get_repo_logo_data_uri(variante: str = "colorido") -> str:
         for fname in sorted(os.listdir(d)):
             low = fname.lower()
             if low.endswith(exts) and ("s.i.n." in low or "sin" in low or "logo" in low):
-                path = os.path.join(d, fname)
-                try:
-                    with open(path, "rb") as f:
-                        raw = f.read()
-                    ext = os.path.splitext(path)[1].lower()
-                    mime = (
-                        "image/svg+xml"
-                        if ext == ".svg"
-                        else ("image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}")
-                    )
-                    b64 = base64.b64encode(raw).decode("ascii")
-                    return f"data:{mime};base64,{b64}"
-                except Exception:
-                    continue
+                return os.path.join(d, fname)
     return ""
+
+
+@st.cache_data(show_spinner=False)
+def get_repo_logo_data_uri(variante: str = "colorido") -> str:
+    """Carrega o arquivo original da logo S.I.N. em Base64 conforme o contraste do fundo."""
+    path = get_repo_logo_path(variante)
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        ext = os.path.splitext(path)[1].lower()
+        mime = (
+            "image/svg+xml"
+            if ext == ".svg"
+            else ("image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}")
+        )
+        b64 = base64.b64encode(raw).decode("ascii")
+        return f"data:{mime};base64,{b64}"
+    except Exception:
+        return ""
 
 
 def get_repo_logo_html() -> str:
@@ -3036,7 +3108,6 @@ def _esta_autenticado() -> bool:
         return True
     if auth_ret is False:
         return False
-    # Fallback caso verificar_autenticacao() retorne None após validar a sessão
     auth_tokens = ("auth", "user", "usuario", "login", "logado", "token", "sessao", "session", "perfil")
     return any(
         bool(v)
@@ -3071,8 +3142,12 @@ paginas = [pag_principal, *paginas_pasta, pag_fb75]
 
 nav = st.navigation(paginas)
 
-# Renderiza a logo Auxiliar 1 branca no topo da barra lateral Azul S.I.N. (#00629D)
-render_sidebar_logo()
+# Renderiza a logo Auxiliar 1 branca na Posição 1 (topo esquerdo da barra lateral)
+logo_branco_path = get_repo_logo_path("branco")
+if logo_branco_path and hasattr(st, "logo"):
+    st.logo(logo_branco_path)
+else:
+    render_sidebar_logo()
 
 # Renderiza os controles laterais do Colaborador nas páginas internas do app.py
 if nav in (pag_principal, pag_fb75):
