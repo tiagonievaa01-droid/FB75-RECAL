@@ -1,5 +1,6 @@
 import io
 import re
+import hmac
 import zipfile
 import unicodedata
 import datetime
@@ -8,8 +9,362 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="Conciliação SAP x Adquirentes", layout="wide")
+st.set_page_config(
+    page_title="Conciliação Adquirentes x SAP — S.I.N.",
+    page_icon="🔷",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
+# ==============================================================================
+# IDENTIDADE VISUAL CORPORATIVA — S.I.N. IMPLANT SYSTEM
+# ==============================================================================
+SIN_CSS = """
+<style>
+    /* Fundo geral da aplicação */
+    .stApp {
+        background-color: #F4F6F9;
+    }
+
+    header[data-testid="stHeader"] {
+        background: transparent;
+    }
+
+    /* Evita corte no topo da página */
+    .block-container {
+        padding-top: 2.4rem !important;
+        padding-bottom: 2.5rem !important;
+        max-width: 1260px;
+    }
+
+    /* Barra lateral azul corporativo S.I.N. */
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #00457C 0%, #00335E 100%) !important;
+        border-right: 1px solid #002B4E;
+    }
+
+    section[data-testid="stSidebar"] * {
+        color: #FFFFFF !important;
+    }
+
+    [data-testid="stSidebarNav"] a {
+        border-radius: 8px;
+        margin: 2px 8px;
+        padding: 8px 12px;
+        transition: background 0.2s ease;
+    }
+
+    [data-testid="stSidebarNav"] a:hover {
+        background-color: rgba(255, 255, 255, 0.12) !important;
+    }
+
+    [data-testid="stSidebarNav"] a[aria-current="page"] {
+        background-color: rgba(255, 255, 255, 0.18) !important;
+        font-weight: 600 !important;
+        border-left: 3px solid #F37021;
+    }
+
+    /* Renomeia 'app' no menu lateral esquerdo para 'Montar XLSM' */
+    [data-testid="stSidebarNav"] ul li:first-child a span {
+        font-size: 0 !important;
+    }
+
+    [data-testid="stSidebarNav"] ul li:first-child a span::after {
+        content: "Montar XLSM";
+        font-size: 0.92rem !important;
+        color: #FFFFFF !important;
+    }
+
+    /* Cartão de Cabeçalho Corporativo S.I.N. */
+    .sin-header-card {
+        background-color: #FFFFFF;
+        border-top: 4px solid #F37021;
+        border-bottom: 4px solid #D01E28;
+        border-radius: 14px;
+        padding: 26px 34px;
+        margin-bottom: 24px;
+        box-shadow: 0 4px 18px rgba(11, 30, 54, 0.06);
+    }
+
+    .sin-badge {
+        display: inline-block;
+        border: 1px solid #F37021;
+        color: #F37021;
+        background-color: #FFF9F5;
+        border-radius: 999px;
+        padding: 4px 14px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        margin-bottom: 14px;
+    }
+
+    .sin-title {
+        color: #0B1E36;
+        font-size: 28px;
+        font-weight: 800;
+        line-height: 1.2;
+        margin: 0 0 8px 0;
+        letter-spacing: -0.01em;
+    }
+
+    .sin-subtitle {
+        color: #5A6A7E;
+        font-size: 13.5px;
+        font-weight: 500;
+        margin: 0 0 16px 0;
+    }
+
+    /* Cartão de Login Corporativo */
+    .sin-login-header {
+        color: #0B1E36;
+        font-size: 22px;
+        font-weight: 700;
+        margin-bottom: 6px;
+    }
+
+    div[data-testid="stForm"] {
+        background-color: #FFFFFF;
+        border: 1px solid #DCE3EC;
+        border-radius: 14px;
+        padding: 26px 28px;
+        box-shadow: 0 4px 16px rgba(11, 30, 54, 0.05);
+    }
+
+    /* Inputs */
+    div[data-testid="stTextInput"] input {
+        background-color: #FFFFFF !important;
+        color: #0B1E36 !important;
+        border: 1px solid #CBD5E1 !important;
+        border-radius: 8px !important;
+    }
+
+    div[data-testid="stTextInput"] input:focus {
+        border-color: #00457C !important;
+        box-shadow: 0 0 0 2px rgba(0, 69, 124, 0.15) !important;
+    }
+
+    /* Botões principais S.I.N. */
+    button[kind="primary"],
+    [data-testid="baseButton-primary"],
+    [data-testid="stFormSubmitButton"] button {
+        background-color: #00457C !important;
+        color: #FFFFFF !important;
+        border: none !important;
+        border-bottom: 3px solid #D01E28 !important;
+        border-radius: 8px !important;
+        font-weight: 600 !important;
+        padding: 0.55rem 1.2rem !important;
+        transition: all 0.2s ease !important;
+    }
+
+    button[kind="primary"]:hover,
+    [data-testid="baseButton-primary"]:hover,
+    [data-testid="stFormSubmitButton"] button:hover {
+        background-color: #00335E !important;
+        border-bottom-color: #F37021 !important;
+    }
+
+    /* Botão secundário na sidebar */
+    section[data-testid="stSidebar"] button {
+        background-color: rgba(255, 255, 255, 0.12) !important;
+        border: 1px solid rgba(255, 255, 255, 0.3) !important;
+        color: #FFFFFF !important;
+        border-radius: 8px !important;
+    }
+
+    section[data-testid="stSidebar"] button:hover {
+        background-color: #D01E28 !important;
+        border-color: #D01E28 !important;
+    }
+
+    /* Abas (Tabs) */
+    button[data-baseweb="tab"] {
+        font-weight: 600 !important;
+        color: #475569 !important;
+    }
+
+    button[data-baseweb="tab"][aria-selected="true"] {
+        color: #00457C !important;
+    }
+
+    div[data-baseweb="tab-highlight"] {
+        background-color: #F37021 !important;
+    }
+
+    /* Cards de Seção */
+    .sin-section-card {
+        background-color: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-left: 4px solid #00457C;
+        border-radius: 10px;
+        padding: 14px 18px;
+        margin-bottom: 16px;
+    }
+</style>
+"""
+st.markdown(SIN_CSS, unsafe_allow_html=True)
+
+SIN_LOGO_SVG = """
+<div style="display:flex; align-items:center; gap:10px; margin-top:4px;">
+  <svg width="26" height="26" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M18 3L5 16L13 24L18 19L12 13L18 7L24 13L27 10L18 3Z" fill="#F37021"/>
+    <path d="M18 33L31 20L23 12L18 17L24 23L18 29L12 23L9 26L18 33Z" fill="#D01E28"/>
+  </svg>
+  <span style="font-family: 'Segoe UI', Arial, sans-serif; font-weight: 800; font-size: 16px; color: #00457C; letter-spacing: 0.08em;">
+    S. I. N.
+  </span>
+</div>
+"""
+
+
+def render_sin_header(titulo: str, subtitulo: str = "Acesso Restrito • Departamento Financeiro / Contas a Receber"):
+    st.markdown(
+        f"""
+        <div class="sin-header-card">
+            <div class="sin-badge">S.I.N. IMPLANT SYSTEM &bull; CONTAS A RECEBER</div>
+            <h1 class="sin-title">{titulo}</h1>
+            <p class="sin-subtitle">{subtitulo}</p>
+            {SIN_LOGO_SVG}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ==============================================================================
+# AUTENTICAÇÃO CORPORATIVA (PROTEÇÃO DE ACESSO ANTES DAS DUAS PÁGINAS)
+# ==============================================================================
+def get_configured_users() -> dict:
+    users = {}
+    try:
+        if "auth" in st.secrets:
+            auth_sec = st.secrets["auth"]
+            if "users" in auth_sec and isinstance(auth_sec["users"], dict):
+                for k, v in auth_sec["users"].items():
+                    users[str(k).strip().lower()] = str(v)
+            else:
+                for k, v in auth_sec.items():
+                    if isinstance(v, (str, int, float)):
+                        users[str(k).strip().lower()] = str(v)
+    except Exception:
+        pass
+    return users
+
+
+def verificar_autenticacao():
+    if "autenticado" not in st.session_state:
+        st.session_state["autenticado"] = False
+    if "usuario_logado" not in st.session_state:
+        st.session_state["usuario_logado"] = ""
+    if "senhas_primeiro_acesso" not in st.session_state:
+        st.session_state["senhas_primeiro_acesso"] = {}
+    if "aguardando_nova_senha" not in st.session_state:
+        st.session_state["aguardando_nova_senha"] = ""
+
+    if st.session_state["autenticado"]:
+        with st.sidebar:
+            st.markdown("---")
+            st.markdown(f"**Analista Conectado:**  \n`{st.session_state['usuario_logado']}`")
+            if st.button("Sair / Encerrar Sessão", use_container_width=True):
+                for k in ["autenticado", "usuario_logado", "aguardando_nova_senha"]:
+                    st.session_state[k] = False if k == "autenticado" else ""
+                st.rerun()
+        return
+
+    render_sin_header(
+        titulo="Conciliação Adquirentes x SAP",
+        subtitulo="Acesso Restrito • Departamento Financeiro / Contas a Receber",
+    )
+
+    _, col_center, _ = st.columns([1, 1.35, 1])
+    with col_center:
+        if st.session_state["aguardando_nova_senha"]:
+            usr_novo = st.session_state["aguardando_nova_senha"]
+            with st.form("form_primeiro_acesso"):
+                st.markdown('<div class="sin-login-header">Primeiro Acesso — Definir Senha</div>', unsafe_allow_html=True)
+                st.caption(f"Usuário: **{usr_novo}**")
+                nova_senha = st.text_input("Cadastre sua senha de acesso", type="password")
+                conf_senha = st.text_input("Confirme sua senha", type="password")
+                c_ok, c_voltar = st.columns(2)
+                btn_salvar = c_ok.form_submit_button("Salvar e Entrar", type="primary", use_container_width=True)
+                btn_cancelar = c_voltar.form_submit_button("Voltar", use_container_width=True)
+
+                if btn_cancelar:
+                    st.session_state["aguardando_nova_senha"] = ""
+                    st.rerun()
+                if btn_salvar:
+                    if len(nova_senha.strip()) < 4:
+                        st.error("Defina uma senha com pelo menos 4 caracteres.")
+                    elif not hmac.compare_digest(nova_senha, conf_senha):
+                        st.error("As senhas digitadas não coincidem.")
+                    else:
+                        st.session_state["senhas_primeiro_acesso"][usr_novo.lower()] = nova_senha
+                        st.session_state["autenticado"] = True
+                        st.session_state["usuario_logado"] = usr_novo
+                        st.session_state["aguardando_nova_senha"] = ""
+                        st.rerun()
+        else:
+            with st.form("form_login_corporativo"):
+                st.markdown('<div class="sin-login-header">Autenticação Corporativa</div>', unsafe_allow_html=True)
+                usuario_in = st.text_input("Usuário", placeholder="Ex.: tiago.nieva")
+                senha_in = st.text_input("Senha (deixe em branco no 1º acesso)", type="password")
+                submit_login = st.form_submit_button(
+                    "Acessar Painel de Conciliação",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+                if submit_login:
+                    usr_clean = usuario_in.strip()
+                    usr_key = usr_clean.lower()
+                    if not usr_clean:
+                        st.error("Informe o seu usuário corporativo.")
+                    else:
+                        secrets_users = get_configured_users()
+                        local_users = st.session_state["senhas_primeiro_acesso"]
+
+                        if secrets_users:
+                            if usr_key not in secrets_users:
+                                st.error("Usuário não autorizado no cofre corporativo.")
+                            else:
+                                expected = secrets_users[usr_key]
+                                if expected == "" and senha_in == "":
+                                    st.session_state["aguardando_nova_senha"] = usr_clean
+                                    st.rerun()
+                                elif hmac.compare_digest(senha_in, expected):
+                                    st.session_state["autenticado"] = True
+                                    st.session_state["usuario_logado"] = usr_clean
+                                    st.rerun()
+                                else:
+                                    st.error("Senha inválida para este usuário.")
+                        else:
+                            if usr_key in local_users:
+                                if hmac.compare_digest(senha_in, local_users[usr_key]):
+                                    st.session_state["autenticado"] = True
+                                    st.session_state["usuario_logado"] = usr_clean
+                                    st.rerun()
+                                else:
+                                    st.error("Senha incorreta.")
+                            elif senha_in == "":
+                                st.session_state["aguardando_nova_senha"] = usr_clean
+                                st.rerun()
+                            else:
+                                st.session_state["senhas_primeiro_acesso"][usr_key] = senha_in
+                                st.session_state["autenticado"] = True
+                                st.session_state["usuario_logado"] = usr_clean
+                                st.rerun()
+
+    st.stop()
+
+
+# Bloqueia todo o conteúdo abaixo até autenticar
+verificar_autenticacao()
+
+# ==============================================================================
+# MOTOR DE CONCILIAÇÃO MULTI-BASE, VÍNCULO ID SAP E PÓS-PROCESSAMENTO FBL5N
+# ==============================================================================
 UF_MAP = {
     "AC": "Acre", "AL": "Alagoas", "AP": "Amapá", "AM": "Amazonas", "BA": "Bahia",
     "CE": "Ceará", "DF": "Distrito Federal", "ES": "Espírito Santo", "GO": "Goiás",
@@ -96,7 +451,7 @@ def norm_method(m) -> str:
 
 
 def fast_read_excel_xml(file_bytes: bytes, sheet_name: str = None, sheet_idx: int = 1, header_row: int = 1) -> pd.DataFrame:
-    """Lê XLSX/XLSM em streaming XML com root.clear() (< 0.5s para 20+ MB) e ignora bugs de styles.xml."""
+    """Leitor streaming XML ultrarrápido (<0.5s para 20+ MB) imune a erros de styles.xml."""
     with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as z:
         shared = []
         if "xl/sharedStrings.xml" in z.namelist():
@@ -126,13 +481,18 @@ def fast_read_excel_xml(file_bytes: bytes, sheet_name: str = None, sheet_idx: in
             ctx = ET.iterparse(f, events=("start", "end"))
             _, root = next(ctx)
             cur_row = {}
+            seq_idx = 0
             for ev, el in ctx:
                 if ev == "end" and el.tag.endswith("}c"):
+                    seq_idx += 1
                     ref = el.attrib.get("r", "")
                     col_str = "".join(ch for ch in ref if ch.isalpha())
-                    col_idx = 0
-                    for ch in col_str:
-                        col_idx = col_idx * 26 + (ord(ch) - 64)
+                    if col_str:
+                        col_idx = 0
+                        for ch in col_str:
+                            col_idx = col_idx * 26 + (ord(ch) - 64)
+                    else:
+                        col_idx = seq_idx
                     if col_idx > max_col:
                         max_col = col_idx
                     t = el.attrib.get("t", "")
@@ -145,12 +505,15 @@ def fast_read_excel_xml(file_bytes: bytes, sheet_name: str = None, sheet_idx: in
                         val = "".join(x.text or "" for x in is_el.iter() if x.tag.endswith("}t"))
                     elif v_el is not None and v_el.text is not None:
                         val = v_el.text
+                    elif is_el is not None:
+                        val = "".join(x.text or "" for x in is_el.iter() if x.tag.endswith("}t"))
                     cur_row[col_idx] = val
                 elif ev == "end" and el.tag.endswith("}row"):
                     r_num = int(el.attrib.get("r", 0))
-                    if r_num >= header_row and cur_row:
+                    if (r_num == 0 or r_num >= header_row) and cur_row:
                         rows.append(dict(cur_row))
                     cur_row = {}
+                    seq_idx = 0
                     root.clear()
 
     if not rows:
@@ -403,15 +766,25 @@ def build_registro(
     return reg, alerta
 
 
-st.title("Conciliação Adquirentes x SAP (100% Vínculo + Stone/GetNet + Pós-FBL5N)")
+# ==============================================================================
+# CABEÇALHO PRINCIPAL AUTENTICADO
+# ==============================================================================
+render_sin_header(
+    titulo="Conciliação Adquirentes x SAP",
+    subtitulo="Acesso Restrito • Departamento Financeiro / Contas a Receber",
+)
 
 aba1, aba2 = st.tabs([
-    "1️⃣ Montar .XLSM Consolidado (Pagar.me, PayGo, Stone, GetNet + ID SAP)",
-    "2️⃣ Cruzar FBL5N Bandeiras (Baixa Automática vs. Creditar)",
+    "Etapa 1 - Montagem Dados Adquirentes",
+    "Etapa 2 - Validação de Baixa Automática",
 ])
 
 with aba1:
-    st.subheader("Etapa 1 — Consolidação Multi-Base e Vínculo 100% com Base ID SAP")
+    st.markdown(
+        '<div class="sin-section-card"><strong>Etapa 1 - Montagem Dados Adquirentes</strong><br>'
+        '<span style="color:#5A6A7E;font-size:13px;">Consolidação das bases Pagar.me, PayGo, Stone e GetNet com vínculo automático à Base ID SAP.</span></div>',
+        unsafe_allow_html=True,
+    )
     c1, c2 = st.columns(2)
     with c1:
         f_xlsm = st.file_uploader("Planilha Base (.xlsm)", type=["xlsm"])
@@ -423,9 +796,9 @@ with aba1:
         f_stone = st.file_uploader("Extrato Stone (.xlsx)", type=["xlsx"])
         f_getnet = st.file_uploader("Extrato GetNet (.xlsx)", type=["xlsx"])
 
-    if st.button("Processar Todas as Bases e Gerar .XLSM", type="primary"):
+    if st.button("Processar Bases e Gerar .XLSM", type="primary"):
         if not (f_xlsm and f_sap):
-            st.error("Envie ao menos a planilha .xlsm e a Base ID SAP.XLSX.")
+            st.error("Envie ao menos a planilha base .xlsm e a Base ID SAP (.xlsx).")
         else:
             with st.spinner("Lendo bases, vinculando ID SAP e consolidando transações..."):
                 sap_idx = build_sap_index(f_sap.getvalue())
@@ -592,7 +965,11 @@ with aba1:
                 df_novos = pd.DataFrame(registros)
                 xlsm_out = update_xlsm_dados_adquirentes(f_xlsm.getvalue(), df_novos=df_novos)
 
-                st.success(f"Consolidação concluída: {len(df_novos)} transações | Valor bruto: R$ {df_novos['VALOR'].sum():,.2f}")
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Transações Consolidadas", f"{len(df_novos)}")
+                m2.metric("Valor Bruto Total", f"R$ {df_novos['VALOR'].sum():,.2f}" if not df_novos.empty else "R$ 0,00")
+                m3.metric("Alertas ID 800921", f"{len(alertas_800921)}")
+
                 if alertas_800921:
                     st.warning(
                         f"⚠️ {len(alertas_800921)} transação(ões) sem vínculo na Base ID SAP receberam o ID **800921**. "
@@ -608,11 +985,15 @@ with aba1:
                 )
 
 with aba2:
-    st.subheader("Etapa 2 — Pós-Processamento com FBL5N (Bandeiras 123321, 123324, 123326, 123323)")
+    st.markdown(
+        '<div class="sin-section-card"><strong>Etapa 2 - Validação de Baixa Automática</strong><br>'
+        '<span style="color:#5A6A7E;font-size:13px;">Cruza o .XLSM consolidado com o relatório SAP FBL5N das bandeiras (123321, 123324, 123326, 123323) para definir Baixa Automática vs. Creditar.</span></div>',
+        unsafe_allow_html=True,
+    )
     f_xlsm_etapa1 = st.file_uploader("1. Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2")
     f_fbl5n = st.file_uploader("2. Exportação SAP FBL5N das Bandeiras (.xlsx, .xls ou .csv)", type=["xlsx", "xls", "csv"], key="fbl5n_e2")
 
-    if st.button("Cruzar FBL5N e Atualizar STATUS no .XLSM", type="primary"):
+    if st.button("Validar Baixa Automática e Atualizar .XLSM", type="primary"):
         if not (f_xlsm_etapa1 and f_fbl5n):
             st.error("Carregue o arquivo .xlsm da Etapa 1 e a exportação FBL5N.")
         else:
@@ -650,7 +1031,7 @@ with aba2:
                 overwrite_status_map={k: True for k in auth_fbl5n_set},
             )
 
-            st.success(f"Cruzamento FBL5N concluído! {len(auth_fbl5n_set)} chaves de autorização indexadas.")
+            st.success(f"Validação concluída! {len(auth_fbl5n_set)} chaves de autorização indexadas a partir da FBL5N.")
             st.download_button(
                 label="⬇️ Baixar .XLSM Final (Baixa Automática / Creditar Atualizados)",
                 data=xlsm_final,
