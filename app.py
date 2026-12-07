@@ -361,6 +361,37 @@ div[data-baseweb="tab-highlight"] {
 }
 </style>
 """
+
+SIN_LOGIN_ONLY_CSS = """
+<style>
+section[data-testid="stSidebar"],
+[data-testid="collapsedControl"],
+[data-testid="stSidebarCollapsedControl"] {
+    display: none !important;
+}
+
+.block-container {
+    max-width: 480px !important;
+    padding-top: 5.5rem !important;
+    padding-bottom: 2.5rem !important;
+}
+
+.sin-header-card {
+    display: none !important;
+}
+
+div[data-testid="stForm"] {
+    padding: 30px 30px 28px 30px !important;
+    box-shadow: 0 8px 24px rgba(11, 30, 54, 0.08) !important;
+}
+
+div[data-testid="stForm"] [data-testid="stFormSubmitButton"] button {
+    width: 100% !important;
+    margin-top: 0.4rem !important;
+}
+</style>
+"""
+
 st.markdown(SIN_CSS, unsafe_allow_html=True)
 
 
@@ -2599,7 +2630,7 @@ def gerar_vbscript_fb75(
         "    Dim tbl, c, colName, visRow, cellObj",
         "    Set tbl = GetItemsTable()",
         "    If tbl Is Nothing Then Exit Sub",
-        "    If UCase(fieldSuffix) = \"VALUT\" Or UCase(fieldSuffix) = \"TXJCD\" Then Exit Sub",
+        '    If UCase(fieldSuffix) = "VALUT" Or UCase(fieldSuffix) = "TXJCD" Then Exit Sub',
         "    On Error Resume Next",
         "    If rowIdx >= tbl.VisibleRowCount Then",
         "        tbl.verticalScrollbar.position = rowIdx",
@@ -2861,8 +2892,42 @@ def pagina_lancamento_fb75():
 
 
 # ==============================================================================
-# ROTEAMENTO E AUTENTICAÇÃO UNIFICADA VIA SUPABASE
+# ROTEAMENTO E AUTENTICAÇÃO UNIFICADA VIA SUPABASE (PÁGINA EXCLUSIVA DE LOGIN)
 # ==============================================================================
+def _usuario_esta_autenticado(auth_retorno) -> bool:
+    if isinstance(auth_retorno, bool):
+        return auth_retorno
+    if auth_retorno is not None and auth_retorno != "":
+        return True
+    chaves_auth = (
+        "autenticado",
+        "authenticated",
+        "logged_in",
+        "usuario_logado",
+        "user_authenticated",
+        "usuario",
+        "user",
+        "email_usuario",
+        "user_email",
+    )
+    for k in chaves_auth:
+        val = st.session_state.get(k)
+        if isinstance(val, bool) and val:
+            return True
+        if isinstance(val, dict) and len(val) > 0:
+            return True
+        if isinstance(val, str) and val.strip() != "":
+            return True
+    return False
+
+
+# 1. Exibe exclusivamente a tela de login antes de registrar ou abrir qualquer página
+auth_resultado = verificar_autenticacao()
+if not _usuario_esta_autenticado(auth_resultado):
+    st.markdown(SIN_LOGIN_ONLY_CSS, unsafe_allow_html=True)
+    st.stop()
+
+# 2. Usuário autenticado: registra e libera as 3 páginas no menu lateral
 pag_principal = st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
 paginas = [pag_principal]
 
@@ -2876,9 +2941,6 @@ pag_fb75 = st.Page(pagina_lancamento_fb75, title="Lançamento FB75")
 paginas.append(pag_fb75)
 
 nav = st.navigation(paginas)
-
-# Valida o acesso via Supabase antes de abrir qualquer página
-verificar_autenticacao()
 
 # Renderiza os controles laterais do usuário na Página 1 e Página 3 (a Página 2 já chama o seu próprio)
 if nav in (pag_principal, pag_fb75):
