@@ -19,16 +19,20 @@ st.set_page_config(
 )
 
 # ==============================================================================
-# IDENTIDADE VISUAL CORPORATIVA — S.I.N. IMPLANT SYSTEM
+# IDENTIDADE VISUAL CORPORATIVA — S.I.N. IMPLANT SYSTEM (ALTO CONTRASTE)
 # ==============================================================================
 SIN_CSS = """
 <style>
-.stApp {
-    background-color: #F4F6F9;
+/* Fundo geral claro e texto escuro padrão em toda a área principal */
+.stApp,
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"] {
+    background-color: #F4F6F9 !important;
+    color: #0B1E36 !important;
 }
 
 header[data-testid="stHeader"] {
-    background: transparent;
+    background: transparent !important;
 }
 
 .block-container {
@@ -37,14 +41,61 @@ header[data-testid="stHeader"] {
     max-width: 1220px;
 }
 
-/* Barra lateral azul corporativo S.I.N. */
+/* Garante leitura nítida de todos os textos na área principal mesmo com tema Dark ativo */
+[data-testid="stMain"] p,
+[data-testid="stMain"] span,
+[data-testid="stMain"] label,
+[data-testid="stMain"] li,
+[data-testid="stMain"] h1,
+[data-testid="stMain"] h2,
+[data-testid="stMain"] h3,
+[data-testid="stMain"] h4,
+[data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p,
+[data-testid="stMarkdownContainer"] p {
+    color: #0B1E36;
+}
+
+[data-testid="stCaptionContainer"],
+[data-testid="stCaptionContainer"] p {
+    color: #475569 !important;
+}
+
+/* ============================================================================
+   BARRA LATERAL AZUL CORPORATIVO S.I.N.
+   ============================================================================ */
 section[data-testid="stSidebar"] {
     background-color: #00457C !important;
     border-right: 1px solid #00335E;
 }
 
-section[data-testid="stSidebar"] * {
+section[data-testid="stSidebar"] p,
+section[data-testid="stSidebar"] span,
+section[data-testid="stSidebar"] label,
+section[data-testid="stSidebar"] a,
+section[data-testid="stSidebar"] h1,
+section[data-testid="stSidebar"] h2,
+section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] strong {
     color: #FFFFFF !important;
+}
+
+/* Corrige tags <code> dentro da sidebar para não ficarem branco no branco */
+section[data-testid="stSidebar"] code {
+    background-color: rgba(255, 255, 255, 0.16) !important;
+    color: #FFFFFF !important;
+    border: 1px solid rgba(255, 255, 255, 0.35) !important;
+    border-radius: 6px !important;
+    padding: 3px 8px !important;
+    font-weight: 600 !important;
+}
+
+/* Inputs dentro da sidebar (caso existam em outras páginas) */
+section[data-testid="stSidebar"] input,
+section[data-testid="stSidebar"] textarea,
+section[data-testid="stSidebar"] [data-baseweb="select"] div {
+    background-color: #FFFFFF !important;
+    color: #0B1E36 !important;
 }
 
 [data-testid="stSidebarNav"] a,
@@ -57,16 +108,46 @@ section[data-testid="stSidebar"] * {
 
 [data-testid="stSidebarNav"] a:hover,
 [data-testid="stSidebarNavItems"] a:hover {
-    background-color: rgba(255, 255, 255, 0.12) !important;
+    background-color: rgba(255, 255, 255, 0.14) !important;
 }
 
 [data-testid="stSidebarNav"] a[aria-current="page"],
 [data-testid="stSidebarNavItems"] a[aria-current="page"] {
-    background-color: rgba(255, 255, 255, 0.18) !important;
+    background-color: rgba(255, 255, 255, 0.22) !important;
     font-weight: 600 !important;
 }
 
-/* Cartão de Cabeçalho Corporativo S.I.N. */
+/* Cartão do Analista Conectado na Sidebar */
+.sin-user-pill {
+    background-color: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.32);
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin: 6px 0 12px 0;
+    color: #FFFFFF !important;
+    font-size: 13.5px;
+    font-weight: 600;
+    word-break: break-word;
+}
+
+/* Botão secundário na sidebar */
+section[data-testid="stSidebar"] button {
+    background-color: rgba(255, 255, 255, 0.14) !important;
+    border: 1px solid rgba(255, 255, 255, 0.35) !important;
+    color: #FFFFFF !important;
+    border-radius: 8px !important;
+    font-weight: 600 !important;
+}
+
+section[data-testid="stSidebar"] button:hover {
+    background-color: #D01E28 !important;
+    border-color: #D01E28 !important;
+    color: #FFFFFF !important;
+}
+
+/* ============================================================================
+   CARTÃO DE CABEÇALHO CORPORATIVO S.I.N.
+   ============================================================================ */
 .sin-header-card {
     background-color: #FFFFFF;
     border-top: 4px solid #F37021;
@@ -80,7 +161,7 @@ section[data-testid="stSidebar"] * {
 .sin-badge {
     display: inline-block;
     border: 1px solid #F37021;
-    color: #F37021;
+    color: #F37021 !important;
     background-color: #FFFFFF;
     border-radius: 999px;
     padding: 4px 14px;
@@ -92,7 +173,7 @@ section[data-testid="stSidebar"] * {
 }
 
 .sin-title {
-    color: #0B1E36;
+    color: #0B1E36 !important;
     font-size: 28px;
     font-weight: 800;
     line-height: 1.2;
@@ -101,7 +182,7 @@ section[data-testid="stSidebar"] * {
 }
 
 .sin-subtitle {
-    color: #64748B;
+    color: #64748B !important;
     font-size: 13px;
     font-weight: 500;
     margin: 0 0 16px 0;
@@ -120,24 +201,28 @@ section[data-testid="stSidebar"] * {
     display: block;
 }
 
-/* Cartão de Login Corporativo */
+/* ============================================================================
+   CARTÃO DE LOGIN E INPUTS
+   ============================================================================ */
 .sin-login-header {
-    color: #0B1E36;
+    color: #0B1E36 !important;
     font-size: 22px;
     font-weight: 600;
     margin-bottom: 10px;
 }
 
 div[data-testid="stForm"] {
-    background-color: #F8FAFC;
-    border: 1px solid #CBD5E1;
+    background-color: #F8FAFC !important;
+    border: 1px solid #CBD5E1 !important;
     border-radius: 12px;
     padding: 24px 26px;
     box-shadow: 0 2px 10px rgba(11, 30, 54, 0.04);
 }
 
-/* Inputs */
-div[data-testid="stTextInput"] input {
+div[data-testid="stTextInput"] input,
+div[data-testid="stNumberInput"] input,
+div[data-testid="stDateInput"] input,
+div[data-baseweb="select"] > div {
     background-color: #FFFFFF !important;
     color: #0B1E36 !important;
     border: 1px solid #CBD5E1 !important;
@@ -149,10 +234,74 @@ div[data-testid="stTextInput"] input:focus {
     box-shadow: 0 0 0 2px rgba(0, 69, 124, 0.15) !important;
 }
 
-/* Botões principais S.I.N. */
+/* ============================================================================
+   FILE UPLOADER (CORRIGE TEXTO INVISÍVEL E CORTE DO BOTÃO)
+   ============================================================================ */
+[data-testid="stFileUploader"] {
+    background-color: transparent !important;
+}
+
+[data-testid="stFileUploaderDropzone"] {
+    background-color: #FFFFFF !important;
+    border: 1.5px dashed #94A3B8 !important;
+    border-radius: 10px !important;
+    padding: 16px 18px !important;
+    min-height: 76px !important;
+    display: flex !important;
+    align-items: center !important;
+}
+
+[data-testid="stFileUploaderDropzone"]:hover {
+    border-color: #00457C !important;
+    background-color: #F8FAFC !important;
+}
+
+[data-testid="stFileUploaderDropzoneInstructions"] div,
+[data-testid="stFileUploaderDropzoneInstructions"] span {
+    color: #0B1E36 !important;
+    font-weight: 600 !important;
+}
+
+[data-testid="stFileUploaderDropzoneInstructions"] small {
+    color: #64748B !important;
+    font-weight: 500 !important;
+}
+
+[data-testid="stFileUploaderDropzone"] button {
+    background-color: #EEF2F6 !important;
+    color: #0B1E36 !important;
+    border: 1px solid #CBD5E1 !important;
+    border-radius: 7px !important;
+    font-weight: 600 !important;
+    padding: 6px 14px !important;
+    white-space: nowrap !important;
+}
+
+[data-testid="stFileUploaderDropzone"] button:hover {
+    background-color: #00457C !important;
+    color: #FFFFFF !important;
+    border-color: #00457C !important;
+}
+
+[data-testid="stFileUploaderFile"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 8px !important;
+    padding: 6px 10px !important;
+}
+
+[data-testid="stFileUploaderFileName"],
+[data-testid="stFileUploaderFile"] small {
+    color: #0B1E36 !important;
+}
+
+/* ============================================================================
+   BOTÕES PRINCIPAIS, DOWNLOADS, ABAS, MÉTRICAS E ALERTAS
+   ============================================================================ */
 button[kind="primary"],
 [data-testid="baseButton-primary"],
-[data-testid="stFormSubmitButton"] button {
+[data-testid="stFormSubmitButton"] button,
+[data-testid="stDownloadButton"] button {
     background-color: #00457C !important;
     color: #FFFFFF !important;
     border: none !important;
@@ -163,30 +312,29 @@ button[kind="primary"],
     transition: all 0.2s ease !important;
 }
 
+button[kind="primary"] *,
+[data-testid="baseButton-primary"] *,
+[data-testid="stFormSubmitButton"] button *,
+[data-testid="stDownloadButton"] button * {
+    color: #FFFFFF !important;
+}
+
 button[kind="primary"]:hover,
 [data-testid="baseButton-primary"]:hover,
-[data-testid="stFormSubmitButton"] button:hover {
+[data-testid="stFormSubmitButton"] button:hover,
+[data-testid="stDownloadButton"] button:hover {
     background-color: #00335E !important;
     border-bottom-color: #F37021 !important;
-}
-
-/* Botão secundário na sidebar */
-section[data-testid="stSidebar"] button {
-    background-color: rgba(255, 255, 255, 0.12) !important;
-    border: 1px solid rgba(255, 255, 255, 0.3) !important;
-    color: #FFFFFF !important;
-    border-radius: 8px !important;
-}
-
-section[data-testid="stSidebar"] button:hover {
-    background-color: #D01E28 !important;
-    border-color: #D01E28 !important;
 }
 
 /* Abas (Tabs) */
 button[data-baseweb="tab"] {
     font-weight: 600 !important;
     color: #475569 !important;
+}
+
+button[data-baseweb="tab"] * {
+    color: inherit !important;
 }
 
 button[data-baseweb="tab"][aria-selected="true"] {
@@ -197,6 +345,30 @@ div[data-baseweb="tab-highlight"] {
     background-color: #F37021 !important;
 }
 
+/* Métricas (KPIs) */
+[data-testid="stMetric"] {
+    background-color: #FFFFFF !important;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 10px !important;
+    padding: 14px 18px !important;
+}
+
+[data-testid="stMetricLabel"] p {
+    color: #64748B !important;
+    font-weight: 600 !important;
+}
+
+[data-testid="stMetricValue"] div {
+    color: #0B1E36 !important;
+    font-weight: 800 !important;
+}
+
+/* Alertas (Warning / Error / Success / Info) */
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] span {
+    color: #0B1E36 !important;
+}
+
 /* Cards de Seção */
 .sin-section-card {
     background-color: #FFFFFF;
@@ -205,6 +377,10 @@ div[data-baseweb="tab-highlight"] {
     border-radius: 10px;
     padding: 14px 18px;
     margin-bottom: 16px;
+}
+
+.sin-section-card strong {
+    color: #0B1E36 !important;
 }
 </style>
 """
@@ -293,7 +469,11 @@ def verificar_autenticacao():
     if st.session_state["autenticado"]:
         with st.sidebar:
             st.markdown("---")
-            st.markdown(f"**Analista Conectado:**  \n`{st.session_state['usuario_logado']}`")
+            st.markdown("**Analista Conectado:**")
+            st.markdown(
+                f'<div class="sin-user-pill">👤 {st.session_state["usuario_logado"]}</div>',
+                unsafe_allow_html=True,
+            )
             if st.button("Sair / Encerrar Sessão", use_container_width=True):
                 for k in ["autenticado", "usuario_logado", "aguardando_nova_senha"]:
                     st.session_state[k] = False if k == "autenticado" else ""
@@ -1076,7 +1256,7 @@ paginas = [
 if os.path.isdir("pages"):
     for fname in sorted(os.listdir("pages")):
         if fname.endswith(".py") and not fname.startswith("__"):
-            titulo_pag = fname[:-3].replace("_", " ")
+            titulo_pag = re.sub(r"^\d+[_\s-]+", "", fname[:-3]).replace("_", " ")
             paginas.append(st.Page(os.path.join("pages", fname), title=titulo_pag))
 
 nav = st.navigation(paginas)
