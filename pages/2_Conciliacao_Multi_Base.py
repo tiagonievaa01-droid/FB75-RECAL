@@ -16,13 +16,6 @@ import streamlit as st
 # Arquivo: pages/2_Conciliacao_Multi_Base.py
 # ==============================================================================
 
-st.set_page_config(
-    page_title="Conciliação Multi-Base — S.I.N. Implant System",
-    page_icon="💳",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-
 import tema_sin
 
 importlib.reload(tema_sin)

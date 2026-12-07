@@ -66,20 +66,6 @@ section[data-testid="stSidebar"] * {
     font-weight: 600 !important;
 }
 
-/* Renomeia SOMENTE o primeiro item ('app') para 'Montar XLSM' sem ocultar os demais links */
-[data-testid="stSidebarNavItems"] > li:first-child a span,
-[data-testid="stSidebarNav"] ul > li:first-child a span {
-    font-size: 0 !important;
-}
-
-[data-testid="stSidebarNavItems"] > li:first-child a span::after,
-[data-testid="stSidebarNav"] ul > li:first-child a span::after {
-    content: "Montar XLSM";
-    font-size: 0.92rem !important;
-    color: #FFFFFF !important;
-    font-weight: 500 !important;
-}
-
 /* Cartão de Cabeçalho Corporativo S.I.N. */
 .sin-header-card {
     background-color: #FFFFFF;
@@ -400,9 +386,6 @@ def verificar_autenticacao():
     st.stop()
 
 
-# Bloqueia todo o conteúdo abaixo até autenticar
-verificar_autenticacao()
-
 # ==============================================================================
 # MOTOR DE CONCILIAÇÃO MULTI-BASE, VÍNCULO ID SAP E PÓS-PROCESSAMENTO FBL5N
 # ==============================================================================
@@ -492,7 +475,6 @@ def norm_method(m) -> str:
 
 
 def fast_read_excel_xml(file_bytes: bytes, sheet_name: str = None, sheet_idx: int = 1, header_row: int = 1) -> pd.DataFrame:
-    """Leitor streaming XML ultrarrápido (<0.5s para 20+ MB) imune a erros de styles.xml."""
     with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as z:
         shared = []
         if "xl/sharedStrings.xml" in z.namelist():
@@ -808,274 +790,294 @@ def build_registro(
 
 
 # ==============================================================================
-# CABEÇALHO PRINCIPAL AUTENTICADO
+# PÁGINA PRINCIPAL: MONTAR DADOS ADQUIRENTES
 # ==============================================================================
-render_sin_header(
-    titulo="Conciliação Adquirentes x SAP",
-    subtitulo="Acesso Restrito • Departamento Financeiro / Contas a Receber",
-)
-
-aba1, aba2 = st.tabs([
-    "Etapa 1 - Montagem Dados Adquirentes",
-    "Etapa 2 - Validação de Baixa Automática",
-])
-
-with aba1:
-    st.markdown(
-        '<div class="sin-section-card"><strong>Etapa 1 - Montagem Dados Adquirentes</strong><br>'
-        '<span style="color:#5A6A7E;font-size:13px;">Consolidação das bases Pagar.me, PayGo, Stone e GetNet com vínculo automático à Base ID SAP.</span></div>',
-        unsafe_allow_html=True,
+def pagina_montar_dados_adquirentes():
+    render_sin_header(
+        titulo="Conciliação Adquirentes x SAP",
+        subtitulo="Acesso Restrito • Departamento Financeiro / Contas a Receber",
     )
-    c1, c2 = st.columns(2)
-    with c1:
-        f_xlsm = st.file_uploader("Planilha Base (.xlsm)", type=["xlsm"])
-        f_sap = st.file_uploader("Base ID SAP (.xlsx)", type=["xlsx"])
-        f_cp = st.file_uploader("ControlPAY - Vendas Analítico (.xlsx)", type=["xlsx"])
-    with c2:
-        f_pagarme = st.file_uploader("Extratos Pagar.me Matriz/Filiais (.csv)", type=["csv"], accept_multiple_files=True)
-        f_paygo = st.file_uploader("Extrato PayGo (.csv)", type=["csv"])
-        f_stone = st.file_uploader("Extrato Stone (.xlsx)", type=["xlsx"])
-        f_getnet = st.file_uploader("Extrato GetNet (.xlsx)", type=["xlsx"])
 
-    if st.button("Processar Bases e Gerar .XLSM", type="primary"):
-        if not (f_xlsm and f_sap):
-            st.error("Envie ao menos a planilha base .xlsm e a Base ID SAP (.xlsx).")
-        else:
-            with st.spinner("Lendo bases, vinculando ID SAP e consolidando transações..."):
-                sap_idx = build_sap_index(f_sap.getvalue())
-                cp_auth, cp_nsu = index_controlpay(f_cp.getvalue()) if f_cp else ({}, {})
+    aba1, aba2 = st.tabs([
+        "Etapa 1 - Montagem Dados Adquirentes",
+        "Etapa 2 - Validação de Baixa Automática",
+    ])
 
-                registros = []
-                alertas_800921 = []
-                chaves_vistas = set()
-                data_lanc = datetime.date.today().strftime("%d/%m/%Y")
+    with aba1:
+        st.markdown(
+            '<div class="sin-section-card"><strong>Etapa 1 - Montagem Dados Adquirentes</strong><br>'
+            '<span style="color:#5A6A7E;font-size:13px;">Consolidação das bases Pagar.me, PayGo, Stone e GetNet com vínculo automático à Base ID SAP.</span></div>',
+            unsafe_allow_html=True,
+        )
+        c1, c2 = st.columns(2)
+        with c1:
+            f_xlsm = st.file_uploader("Planilha Base (.xlsm)", type=["xlsm"])
+            f_sap = st.file_uploader("Base ID SAP (.xlsx)", type=["xlsx"])
+            f_cp = st.file_uploader("ControlPAY - Vendas Analítico (.xlsx)", type=["xlsx"])
+        with c2:
+            f_pagarme = st.file_uploader("Extratos Pagar.me Matriz/Filiais (.csv)", type=["csv"], accept_multiple_files=True)
+            f_paygo = st.file_uploader("Extrato PayGo (.csv)", type=["csv"])
+            f_stone = st.file_uploader("Extrato Stone (.xlsx)", type=["xlsx"])
+            f_getnet = st.file_uploader("Extrato GetNet (.xlsx)", type=["xlsx"])
 
-                def add_if_unique(reg, alerta):
-                    chave = (clean_auth(reg["PEDIDOS"]), clean_digits(reg["REF. HOST"]), round(reg["VALOR"], 2))
-                    if chave in chaves_vistas and chave[0]:
-                        return
-                    chaves_vistas.add(chave)
-                    registros.append(reg)
-                    if alerta:
-                        alertas_800921.append(alerta)
+        if st.button("Processar Bases e Gerar .XLSM", type="primary"):
+            if not (f_xlsm and f_sap):
+                st.error("Envie ao menos a planilha base .xlsm e a Base ID SAP (.xlsx).")
+            else:
+                with st.spinner("Lendo bases, vinculando ID SAP e consolidando transações..."):
+                    sap_idx = build_sap_index(f_sap.getvalue())
+                    cp_auth, cp_nsu = index_controlpay(f_cp.getvalue()) if f_cp else ({}, {})
 
-                # 1. Pagar.me (Matriz e Filiais)
-                for fp in f_pagarme:
-                    df_p = read_csv_smart(fp.getvalue())
-                    for _, r in df_p.iterrows():
-                        if str(r.get("Status", "")).lower() != "paid":
-                            continue
-                        auth_code = clean_auth(r.get("Acquirer_Authorization_Code", ""))
-                        nsu_val = clean_digits(r.get("NSU", ""))
-                        doc_val = clean_digits(r.get("Customer_Document", ""))
-                        nom_val = str(r.get("Customer_Name") or "").strip()
-                        em_val = str(r.get("Customer_Email") or "").strip()
+                    registros = []
+                    alertas_800921 = []
+                    chaves_vistas = set()
+                    data_lanc = datetime.date.today().strftime("%d/%m/%Y")
 
-                        cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
-                        if cp_hit:
-                            doc_val = doc_val or cp_hit["doc"]
-                            nom_val = nom_val or cp_hit["nome"]
+                    def add_if_unique(reg, alerta):
+                        chave = (clean_auth(reg["PEDIDOS"]), clean_digits(reg["REF. HOST"]), round(reg["VALOR"], 2))
+                        if chave in chaves_vistas and chave[0]:
+                            return
+                        chaves_vistas.add(chave)
+                        registros.append(reg)
+                        if alerta:
+                            alertas_800921.append(alerta)
 
-                        valor = float(r.get("Paid_Amount_In_Cents") or r.get("Amount_In_Cents") or 0) / 100.0
-                        cartao = f"{clean_digits(r.get('Card_First_Six_Digits',''))}******{clean_digits(r.get('Card_Last_Four_Digits',''))}"
-                        reg, alerta = build_registro(
-                            plataforma="Pagar.Me",
-                            data_venda=r.get("Created_Date", data_lanc),
-                            auth_code=auth_code,
-                            adquirente=r.get("Acquirer") or "Pagarme",
-                            valor=valor,
-                            nsu=nsu_val,
-                            bandeira=r.get("Card_Brand"),
-                            cartao=cartao,
-                            parcelas=r.get("Installments"),
-                            metodo_pgto=r.get("Payment_Method"),
-                            sap_idx=sap_idx,
-                            doc_val=doc_val,
-                            nom_val=nom_val,
-                            em_val=em_val,
-                            data_lanc=data_lanc,
-                        )
-                        add_if_unique(reg, alerta)
+                    # 1. Pagar.me (Matriz e Filiais)
+                    for fp in f_pagarme:
+                        df_p = read_csv_smart(fp.getvalue())
+                        for _, r in df_p.iterrows():
+                            if str(r.get("Status", "")).lower() != "paid":
+                                continue
+                            auth_code = clean_auth(r.get("Acquirer_Authorization_Code", ""))
+                            nsu_val = clean_digits(r.get("NSU", ""))
+                            doc_val = clean_digits(r.get("Customer_Document", ""))
+                            nom_val = str(r.get("Customer_Name") or "").strip()
+                            em_val = str(r.get("Customer_Email") or "").strip()
 
-                # 2. PayGo
-                if f_paygo:
-                    df_pg = read_csv_smart(f_paygo.getvalue())
-                    for _, r in df_pg.iterrows():
-                        if "CONFIRM" not in norm_text(r.get("STATUS TRANSACAO", "")):
-                            continue
-                        auth_code = clean_auth(r.get("REF. HOST", ""))
-                        pedido_pg = clean_auth(r.get("PEDIDO", ""))
-                        nom_val = str(r.get("NOME CLIENTE") or "").strip()
-                        doc_val = ""
+                            cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
+                            if cp_hit:
+                                doc_val = doc_val or cp_hit["doc"]
+                                nom_val = nom_val or cp_hit["nome"]
 
-                        cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_auth.get(pedido_pg)
-                        if cp_hit:
-                            doc_val = cp_hit["doc"]
-                            if norm_text(nom_val) in ("", "SINIMPLANTE"):
+                            valor = float(r.get("Paid_Amount_In_Cents") or r.get("Amount_In_Cents") or 0) / 100.0
+                            cartao = f"{clean_digits(r.get('Card_First_Six_Digits',''))}******{clean_digits(r.get('Card_Last_Four_Digits',''))}"
+                            reg, alerta = build_registro(
+                                plataforma="Pagar.Me",
+                                data_venda=r.get("Created_Date", data_lanc),
+                                auth_code=auth_code,
+                                adquirente=r.get("Acquirer") or "Pagarme",
+                                valor=valor,
+                                nsu=nsu_val,
+                                bandeira=r.get("Card_Brand"),
+                                cartao=cartao,
+                                parcelas=r.get("Installments"),
+                                metodo_pgto=r.get("Payment_Method"),
+                                sap_idx=sap_idx,
+                                doc_val=doc_val,
+                                nom_val=nom_val,
+                                em_val=em_val,
+                                data_lanc=data_lanc,
+                            )
+                            add_if_unique(reg, alerta)
+
+                    # 2. PayGo
+                    if f_paygo:
+                        df_pg = read_csv_smart(f_paygo.getvalue())
+                        for _, r in df_pg.iterrows():
+                            if "CONFIRM" not in norm_text(r.get("STATUS TRANSACAO", "")):
+                                continue
+                            auth_code = clean_auth(r.get("REF. HOST", ""))
+                            pedido_pg = clean_auth(r.get("PEDIDO", ""))
+                            nom_val = str(r.get("NOME CLIENTE") or "").strip()
+                            doc_val = ""
+
+                            cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_auth.get(pedido_pg)
+                            if cp_hit:
+                                doc_val = cp_hit["doc"]
+                                if norm_text(nom_val) in ("", "SINIMPLANTE"):
+                                    nom_val = cp_hit["nome"]
+
+                            reg, alerta = build_registro(
+                                plataforma="PayGo",
+                                data_venda=r.get("TRANSACAO", data_lanc),
+                                auth_code=auth_code or pedido_pg,
+                                adquirente=r.get("ADQUIRENTE") or "PayGo",
+                                valor=parse_brl_float(r.get("VALOR", 0)),
+                                nsu=auth_code,
+                                bandeira=r.get("BANDEIRA"),
+                                cartao=r.get("CARTAO"),
+                                parcelas=r.get("PARCELAS"),
+                                metodo_pgto=r.get("METODO PGTO") or r.get("PRODUTO"),
+                                sap_idx=sap_idx,
+                                doc_val=doc_val,
+                                nom_val=nom_val,
+                                data_lanc=data_lanc,
+                            )
+                            add_if_unique(reg, alerta)
+
+                    # 3. Extrato Stone (.xlsx -> aba Report)
+                    if f_stone:
+                        df_st = fast_read_excel_xml(f_stone.getvalue(), sheet_name="Report", sheet_idx=1, header_row=1)
+                        for _, r in df_st.iterrows():
+                            st_status = norm_text(r.get("ULTIMO STATUS", ""))
+                            if st_status and "APROV" not in st_status and "CONFIRM" not in st_status:
+                                continue
+                            auth_code = clean_auth(r.get("CÓDIGO DE AUTORIZAÇÃO", ""))
+                            nsu_val = clean_digits(r.get("STONE ID", ""))
+                            doc_val = clean_digits(r.get("DOCUMENTO", ""))
+                            nom_val = ""
+
+                            cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
+                            if cp_hit:
+                                nom_val = cp_hit["nome"]
+                                if len(doc_val) != 11 and cp_hit["doc"]:
+                                    doc_val = cp_hit["doc"]
+
+                            reg, alerta = build_registro(
+                                plataforma="Stone",
+                                data_venda=r.get("DATA DA VENDA", data_lanc),
+                                auth_code=auth_code,
+                                adquirente="Stone",
+                                valor=parse_brl_float(r.get("VALOR BRUTO", 0)),
+                                nsu=nsu_val,
+                                bandeira=r.get("BANDEIRA"),
+                                cartao=r.get("N DO CARTAO"),
+                                parcelas=r.get("N DE PARCELAS"),
+                                metodo_pgto=r.get("PRODUTO"),
+                                sap_idx=sap_idx,
+                                doc_val=doc_val,
+                                nom_val=nom_val,
+                                data_lanc=data_lanc,
+                            )
+                            add_if_unique(reg, alerta)
+
+                    # 4. Extrato GetNet (.xlsx -> aba CARTÕES, header na linha 8)
+                    if f_getnet:
+                        df_get = fast_read_excel_xml(f_getnet.getvalue(), sheet_name="CARTÕES", sheet_idx=1, header_row=8)
+                        for _, r in df_get.iterrows():
+                            st_get = norm_text(r.get("STATUS DA TRANSAÇÃO", ""))
+                            if "APROV" not in st_get and "CONFIRM" not in st_get:
+                                continue
+                            auth_code = clean_auth(r.get("NÚMERO DE AUTORIZAÇÃO (AUT)", ""))
+                            nsu_val = clean_digits(r.get("NÚMERO DO COMPROVANTE DE VENDAS (CV)", ""))
+                            doc_val = ""
+                            nom_val = ""
+
+                            cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
+                            if cp_hit:
+                                doc_val = cp_hit["doc"]
                                 nom_val = cp_hit["nome"]
 
-                        reg, alerta = build_registro(
-                            plataforma="PayGo",
-                            data_venda=r.get("TRANSACAO", data_lanc),
-                            auth_code=auth_code or pedido_pg,
-                            adquirente=r.get("ADQUIRENTE") or "PayGo",
-                            valor=parse_brl_float(r.get("VALOR", 0)),
-                            nsu=auth_code,
-                            bandeira=r.get("BANDEIRA"),
-                            cartao=r.get("CARTAO"),
-                            parcelas=r.get("PARCELAS"),
-                            metodo_pgto=r.get("METODO PGTO") or r.get("PRODUTO"),
-                            sap_idx=sap_idx,
-                            doc_val=doc_val,
-                            nom_val=nom_val,
-                            data_lanc=data_lanc,
+                            reg, alerta = build_registro(
+                                plataforma="GetNet",
+                                data_venda=r.get("DATA/HORA DA VENDA", data_lanc),
+                                auth_code=auth_code,
+                                adquirente="GetNet",
+                                valor=parse_brl_float(r.get("VALOR BRUTO", 0)),
+                                nsu=nsu_val,
+                                bandeira=r.get("BANDEIRA"),
+                                cartao=r.get("NÚMERO DO CARTÃO"),
+                                parcelas=r.get("PARCELAS"),
+                                metodo_pgto=r.get("MODALIDADE"),
+                                sap_idx=sap_idx,
+                                doc_val=doc_val,
+                                nom_val=nom_val,
+                                data_lanc=data_lanc,
+                            )
+                            add_if_unique(reg, alerta)
+
+                    df_novos = pd.DataFrame(registros)
+                    xlsm_out = update_xlsm_dados_adquirentes(f_xlsm.getvalue(), df_novos=df_novos)
+
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Transações Consolidadas", f"{len(df_novos)}")
+                    m2.metric("Valor Bruto Total", f"R$ {df_novos['VALOR'].sum():,.2f}" if not df_novos.empty else "R$ 0,00")
+                    m3.metric("Alertas ID 800921", f"{len(alertas_800921)}")
+
+                    if alertas_800921:
+                        st.warning(
+                            f"⚠️ {len(alertas_800921)} transação(ões) sem vínculo na Base ID SAP receberam o ID **800921**. "
+                            "Confira os Códigos de Autorização abaixo:"
                         )
-                        add_if_unique(reg, alerta)
+                        st.dataframe(pd.DataFrame(alertas_800921), use_container_width=True)
 
-                # 3. Extrato Stone (.xlsx -> aba Report)
-                if f_stone:
-                    df_st = fast_read_excel_xml(f_stone.getvalue(), sheet_name="Report", sheet_idx=1, header_row=1)
-                    for _, r in df_st.iterrows():
-                        st_status = norm_text(r.get("ULTIMO STATUS", ""))
-                        if st_status and "APROV" not in st_status and "CONFIRM" not in st_status:
-                            continue
-                        auth_code = clean_auth(r.get("CÓDIGO DE AUTORIZAÇÃO", ""))
-                        nsu_val = clean_digits(r.get("STONE ID", ""))
-                        doc_val = clean_digits(r.get("DOCUMENTO", ""))
-                        nom_val = ""
-
-                        cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
-                        if cp_hit:
-                            nom_val = cp_hit["nome"]
-                            if len(doc_val) != 11 and cp_hit["doc"]:
-                                doc_val = cp_hit["doc"]
-
-                        reg, alerta = build_registro(
-                            plataforma="Stone",
-                            data_venda=r.get("DATA DA VENDA", data_lanc),
-                            auth_code=auth_code,
-                            adquirente="Stone",
-                            valor=parse_brl_float(r.get("VALOR BRUTO", 0)),
-                            nsu=nsu_val,
-                            bandeira=r.get("BANDEIRA"),
-                            cartao=r.get("N DO CARTAO"),
-                            parcelas=r.get("N DE PARCELAS"),
-                            metodo_pgto=r.get("PRODUTO"),
-                            sap_idx=sap_idx,
-                            doc_val=doc_val,
-                            nom_val=nom_val,
-                            data_lanc=data_lanc,
-                        )
-                        add_if_unique(reg, alerta)
-
-                # 4. Extrato GetNet (.xlsx -> aba CARTÕES, header na linha 8)
-                if f_getnet:
-                    df_get = fast_read_excel_xml(f_getnet.getvalue(), sheet_name="CARTÕES", sheet_idx=1, header_row=8)
-                    for _, r in df_get.iterrows():
-                        st_get = norm_text(r.get("STATUS DA TRANSAÇÃO", ""))
-                        if "APROV" not in st_get and "CONFIRM" not in st_get:
-                            continue
-                        auth_code = clean_auth(r.get("NÚMERO DE AUTORIZAÇÃO (AUT)", ""))
-                        nsu_val = clean_digits(r.get("NÚMERO DO COMPROVANTE DE VENDAS (CV)", ""))
-                        doc_val = ""
-                        nom_val = ""
-
-                        cp_hit = cp_auth.get(auth_code) or cp_auth.get(auth_code.lstrip("0")) or cp_nsu.get(nsu_val)
-                        if cp_hit:
-                            doc_val = cp_hit["doc"]
-                            nom_val = cp_hit["nome"]
-
-                        reg, alerta = build_registro(
-                            plataforma="GetNet",
-                            data_venda=r.get("DATA/HORA DA VENDA", data_lanc),
-                            auth_code=auth_code,
-                            adquirente="GetNet",
-                            valor=parse_brl_float(r.get("VALOR BRUTO", 0)),
-                            nsu=nsu_val,
-                            bandeira=r.get("BANDEIRA"),
-                            cartao=r.get("NÚMERO DO CARTÃO"),
-                            parcelas=r.get("PARCELAS"),
-                            metodo_pgto=r.get("MODALIDADE"),
-                            sap_idx=sap_idx,
-                            doc_val=doc_val,
-                            nom_val=nom_val,
-                            data_lanc=data_lanc,
-                        )
-                        add_if_unique(reg, alerta)
-
-                df_novos = pd.DataFrame(registros)
-                xlsm_out = update_xlsm_dados_adquirentes(f_xlsm.getvalue(), df_novos=df_novos)
-
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Transações Consolidadas", f"{len(df_novos)}")
-                m2.metric("Valor Bruto Total", f"R$ {df_novos['VALOR'].sum():,.2f}" if not df_novos.empty else "R$ 0,00")
-                m3.metric("Alertas ID 800921", f"{len(alertas_800921)}")
-
-                if alertas_800921:
-                    st.warning(
-                        f"⚠️ {len(alertas_800921)} transação(ões) sem vínculo na Base ID SAP receberam o ID **800921**. "
-                        "Confira os Códigos de Autorização abaixo:"
+                    st.download_button(
+                        label="⬇️ Baixar .XLSM Consolidado (Etapa 1)",
+                        data=xlsm_out,
+                        file_name="Indicadores_SAP_x_Adquirentes_Consolidado.xlsm",
+                        mime="application/vnd.ms-excel.sheet.macroEnabled.12",
                     )
-                    st.dataframe(pd.DataFrame(alertas_800921), use_container_width=True)
 
+    with aba2:
+        st.markdown(
+            '<div class="sin-section-card"><strong>Etapa 2 - Validação de Baixa Automática</strong><br>'
+            '<span style="color:#5A6A7E;font-size:13px;">Cruza o .XLSM consolidado com o relatório SAP FBL5N das bandeiras (123321, 123324, 123326, 123323) para definir Baixa Automática vs. Creditar.</span></div>',
+            unsafe_allow_html=True,
+        )
+        f_xlsm_etapa1 = st.file_uploader("1. Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2")
+        f_fbl5n = st.file_uploader("2. Exportação SAP FBL5N das Bandeiras (.xlsx, .xls ou .csv)", type=["xlsx", "xls", "csv"], key="fbl5n_e2")
+
+        if st.button("Validar Baixa Automática e Atualizar .XLSM", type="primary"):
+            if not (f_xlsm_etapa1 and f_fbl5n):
+                st.error("Carregue o arquivo .xlsm da Etapa 1 e a exportação FBL5N.")
+            else:
+                df_fbl5n = (
+                    read_csv_smart(f_fbl5n.getvalue())
+                    if f_fbl5n.name.lower().endswith(".csv")
+                    else fast_read_excel_xml(f_fbl5n.getvalue(), sheet_idx=1, header_row=1)
+                )
+
+                col_conta = next((c for c in df_fbl5n.columns if norm_text(c) in ("CONTA", "CLIENTE", "ACCOUNT")), None)
+                if col_conta:
+                    df_f = df_fbl5n[df_fbl5n[col_conta].apply(lambda x: clean_digits(x) in CONTAS_BANDEIRAS_FBL5N)]
+                    if not df_f.empty:
+                        df_fbl5n = df_f
+
+                cols_chave = [
+                    c for c in df_fbl5n.columns
+                    if norm_text(c) in ("ATRIBUICAO", "REFERENCIA", "TEXTO", "ZUONR", "XBLNR", "SGTXT")
+                ] or list(df_fbl5n.columns)
+
+                auth_fbl5n_set = set()
+                for col in cols_chave:
+                    for val in df_fbl5n[col].dropna():
+                        token = clean_auth(val)
+                        if token:
+                            auth_fbl5n_set.add(token)
+                            auth_fbl5n_set.add(token.lstrip("0"))
+                        for m in re.findall(r"[A-Z0-9]{5,12}", norm_text(val)):
+                            auth_fbl5n_set.add(m)
+                            auth_fbl5n_set.add(m.lstrip("0"))
+
+                xlsm_final = update_xlsm_dados_adquirentes(
+                    f_xlsm_etapa1.getvalue(),
+                    df_novos=None,
+                    overwrite_status_map={k: True for k in auth_fbl5n_set},
+                )
+
+                st.success(f"Validação concluída! {len(auth_fbl5n_set)} chaves de autorização indexadas a partir da FBL5N.")
                 st.download_button(
-                    label="⬇️ Baixar .XLSM Consolidado (Etapa 1)",
-                    data=xlsm_out,
-                    file_name="Indicadores_SAP_x_Adquirentes_Consolidado.xlsm",
+                    label="⬇️ Baixar .XLSM Final (Baixa Automática / Creditar Atualizados)",
+                    data=xlsm_final,
+                    file_name="Indicadores_SAP_x_Adquirentes_FINAL_FBL5N.xlsm",
                     mime="application/vnd.ms-excel.sheet.macroEnabled.12",
                 )
 
-with aba2:
-    st.markdown(
-        '<div class="sin-section-card"><strong>Etapa 2 - Validação de Baixa Automática</strong><br>'
-        '<span style="color:#5A6A7E;font-size:13px;">Cruza o .XLSM consolidado com o relatório SAP FBL5N das bandeiras (123321, 123324, 123326, 123323) para definir Baixa Automática vs. Creditar.</span></div>',
-        unsafe_allow_html=True,
-    )
-    f_xlsm_etapa1 = st.file_uploader("1. Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2")
-    f_fbl5n = st.file_uploader("2. Exportação SAP FBL5N das Bandeiras (.xlsx, .xls ou .csv)", type=["xlsx", "xls", "csv"], key="fbl5n_e2")
 
-    if st.button("Validar Baixa Automática e Atualizar .XLSM", type="primary"):
-        if not (f_xlsm_etapa1 and f_fbl5n):
-            st.error("Carregue o arquivo .xlsm da Etapa 1 e a exportação FBL5N.")
-        else:
-            df_fbl5n = (
-                read_csv_smart(f_fbl5n.getvalue())
-                if f_fbl5n.name.lower().endswith(".csv")
-                else fast_read_excel_xml(f_fbl5n.getvalue(), sheet_idx=1, header_row=1)
-            )
+# ==============================================================================
+# ROTEAMENTO E MENU LATERAL UNIFICADO
+# ==============================================================================
+verificar_autenticacao()
 
-            col_conta = next((c for c in df_fbl5n.columns if norm_text(c) in ("CONTA", "CLIENTE", "ACCOUNT")), None)
-            if col_conta:
-                df_f = df_fbl5n[df_fbl5n[col_conta].apply(lambda x: clean_digits(x) in CONTAS_BANDEIRAS_FBL5N)]
-                if not df_f.empty:
-                    df_fbl5n = df_f
+paginas = [
+    st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
+]
 
-            cols_chave = [
-                c for c in df_fbl5n.columns
-                if norm_text(c) in ("ATRIBUICAO", "REFERENCIA", "TEXTO", "ZUONR", "XBLNR", "SGTXT")
-            ] or list(df_fbl5n.columns)
+if os.path.isdir("pages"):
+    for fname in sorted(os.listdir("pages")):
+        if fname.endswith(".py") and not fname.startswith("__"):
+            titulo_pag = fname[:-3].replace("_", " ")
+            paginas.append(st.Page(os.path.join("pages", fname), title=titulo_pag))
 
-            auth_fbl5n_set = set()
-            for col in cols_chave:
-                for val in df_fbl5n[col].dropna():
-                    token = clean_auth(val)
-                    if token:
-                        auth_fbl5n_set.add(token)
-                        auth_fbl5n_set.add(token.lstrip("0"))
-                    for m in re.findall(r"[A-Z0-9]{5,12}", norm_text(val)):
-                        auth_fbl5n_set.add(m)
-                        auth_fbl5n_set.add(m.lstrip("0"))
-
-            xlsm_final = update_xlsm_dados_adquirentes(
-                f_xlsm_etapa1.getvalue(),
-                df_novos=None,
-                overwrite_status_map={k: True for k in auth_fbl5n_set},
-            )
-
-            st.success(f"Validação concluída! {len(auth_fbl5n_set)} chaves de autorização indexadas a partir da FBL5N.")
-            st.download_button(
-                label="⬇️ Baixar .XLSM Final (Baixa Automática / Creditar Atualizados)",
-                data=xlsm_final,
-                file_name="Indicadores_SAP_x_Adquirentes_FINAL_FBL5N.xlsm",
-                mime="application/vnd.ms-excel.sheet.macroEnabled.12",
-            )
+nav = st.navigation(paginas)
+nav.run()
