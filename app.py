@@ -30,49 +30,58 @@ SIN_CSS = """
         background: transparent;
     }
 
-    /* Evita corte no topo da página */
+    /* Espaçamento superior para evitar corte no cabeçalho */
     .block-container {
-        padding-top: 2.4rem !important;
+        padding-top: 2.2rem !important;
         padding-bottom: 2.5rem !important;
-        max-width: 1260px;
+        max-width: 1220px;
     }
 
     /* Barra lateral azul corporativo S.I.N. */
     section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #00457C 0%, #00335E 100%) !important;
-        border-right: 1px solid #002B4E;
+        background-color: #00457C !important;
+        border-right: 1px solid #00335E;
     }
 
     section[data-testid="stSidebar"] * {
         color: #FFFFFF !important;
     }
 
-    [data-testid="stSidebarNav"] a {
+    [data-testid="stSidebarNav"] a,
+    [data-testid="stSidebarNavItems"] a {
         border-radius: 8px;
-        margin: 2px 8px;
+        margin: 3px 10px;
         padding: 8px 12px;
         transition: background 0.2s ease;
     }
 
-    [data-testid="stSidebarNav"] a:hover {
+    [data-testid="stSidebarNav"] a:hover,
+    [data-testid="stSidebarNavItems"] a:hover {
         background-color: rgba(255, 255, 255, 0.12) !important;
     }
 
-    [data-testid="stSidebarNav"] a[aria-current="page"] {
-        background-color: rgba(255, 255, 255, 0.18) !important;
+    [data-testid="stSidebarNav"] a[aria-current="page"],
+    [data-testid="stSidebarNavItems"] a[aria-current="page"] {
+        background-color: rgba(255, 255, 255, 0.16) !important;
         font-weight: 600 !important;
-        border-left: 3px solid #F37021;
     }
 
-    /* Renomeia 'app' no menu lateral esquerdo para 'Montar XLSM' */
-    [data-testid="stSidebarNav"] ul li:first-child a span {
+    /* Substitui 'app' no link do canto esquerdo por 'Montar XLSM' */
+    [data-testid="stSidebarNav"] ul li:first-child a span,
+    [data-testid="stSidebarNavItems"] li:first-child a span,
+    a[data-testid="stSidebarNavLink"]:first-of-type span {
         font-size: 0 !important;
+        visibility: hidden;
     }
 
-    [data-testid="stSidebarNav"] ul li:first-child a span::after {
+    [data-testid="stSidebarNav"] ul li:first-child a span::after,
+    [data-testid="stSidebarNavItems"] li:first-child a span::after,
+    a[data-testid="stSidebarNavLink"]:first-of-type span::after {
         content: "Montar XLSM";
         font-size: 0.92rem !important;
+        visibility: visible !important;
         color: #FFFFFF !important;
+        font-weight: 600 !important;
     }
 
     /* Cartão de Cabeçalho Corporativo S.I.N. */
@@ -81,23 +90,23 @@ SIN_CSS = """
         border-top: 4px solid #F37021;
         border-bottom: 4px solid #D01E28;
         border-radius: 14px;
-        padding: 26px 34px;
+        padding: 26px 34px 22px 34px;
         margin-bottom: 24px;
-        box-shadow: 0 4px 18px rgba(11, 30, 54, 0.06);
+        box-shadow: 0 3px 14px rgba(11, 30, 54, 0.06);
     }
 
     .sin-badge {
         display: inline-block;
         border: 1px solid #F37021;
         color: #F37021;
-        background-color: #FFF9F5;
+        background-color: #FFFFFF;
         border-radius: 999px;
         padding: 4px 14px;
         font-size: 11px;
         font-weight: 700;
-        letter-spacing: 0.06em;
+        letter-spacing: 0.05em;
         text-transform: uppercase;
-        margin-bottom: 14px;
+        margin-bottom: 16px;
     }
 
     .sin-title {
@@ -105,31 +114,31 @@ SIN_CSS = """
         font-size: 28px;
         font-weight: 800;
         line-height: 1.2;
-        margin: 0 0 8px 0;
+        margin: 0 0 10px 0;
         letter-spacing: -0.01em;
     }
 
     .sin-subtitle {
-        color: #5A6A7E;
-        font-size: 13.5px;
+        color: #64748B;
+        font-size: 13px;
         font-weight: 500;
-        margin: 0 0 16px 0;
+        margin: 0 0 18px 0;
     }
 
     /* Cartão de Login Corporativo */
     .sin-login-header {
         color: #0B1E36;
         font-size: 22px;
-        font-weight: 700;
-        margin-bottom: 6px;
+        font-weight: 600;
+        margin-bottom: 10px;
     }
 
     div[data-testid="stForm"] {
-        background-color: #FFFFFF;
-        border: 1px solid #DCE3EC;
-        border-radius: 14px;
-        padding: 26px 28px;
-        box-shadow: 0 4px 16px rgba(11, 30, 54, 0.05);
+        background-color: #F8FAFC;
+        border: 1px solid #CBD5E1;
+        border-radius: 12px;
+        padding: 24px 26px;
+        box-shadow: 0 2px 10px rgba(11, 30, 54, 0.04);
     }
 
     /* Inputs */
@@ -206,13 +215,14 @@ SIN_CSS = """
 """
 st.markdown(SIN_CSS, unsafe_allow_html=True)
 
+# Logotipo oficial S.I.N. (emblema losango entrelaçado laranja/vermelho + S. I. N.)
 SIN_LOGO_SVG = """
-<div style="display:flex; align-items:center; gap:10px; margin-top:4px;">
+<div style="display:flex; align-items:center; gap:9px; margin-top:2px;">
   <svg width="26" height="26" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M18 3L5 16L13 24L18 19L12 13L18 7L24 13L27 10L18 3Z" fill="#F37021"/>
-    <path d="M18 33L31 20L23 12L18 17L24 23L18 29L12 23L9 26L18 33Z" fill="#D01E28"/>
+    <path d="M23.5 7.5L19.6 3.6C18.7 2.7 17.3 2.7 16.4 3.6L4.6 15.4C3.7 16.3 3.7 17.7 4.6 18.6L13.2 27.2C15.5 24.4 13.4 20.6 17.8 17.9C21.5 15.6 24.6 11.4 23.5 7.5Z" fill="#F37021"/>
+    <path d="M12.5 28.5L16.4 32.4C17.3 33.3 18.7 33.3 19.6 32.4L31.4 20.6C32.3 19.7 32.3 18.3 31.4 17.4L22.8 8.8C20.5 11.6 22.6 15.4 18.2 18.1C14.5 20.4 11.4 24.6 12.5 28.5Z" fill="#D01E28"/>
   </svg>
-  <span style="font-family: 'Segoe UI', Arial, sans-serif; font-weight: 800; font-size: 16px; color: #00457C; letter-spacing: 0.08em;">
+  <span style="font-family: 'Segoe UI', Arial, sans-serif; font-weight: 800; font-size: 16px; color: #00457C; letter-spacing: 0.06em;">
     S. I. N.
   </span>
 </div>
@@ -308,7 +318,7 @@ def verificar_autenticacao():
         else:
             with st.form("form_login_corporativo"):
                 st.markdown('<div class="sin-login-header">Autenticação Corporativa</div>', unsafe_allow_html=True)
-                usuario_in = st.text_input("Usuário", placeholder="Ex.: tiago.nieva")
+                usuario_in = st.text_input("Usuário")
                 senha_in = st.text_input("Senha (deixe em branco no 1º acesso)", type="password")
                 submit_login = st.form_submit_button(
                     "Acessar Painel de Conciliação",
