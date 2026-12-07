@@ -723,11 +723,12 @@ DEPARA_CONTAS_PADRAO = {
     "ELO": "112028",
 }
 
-# Estabelecimentos Comerciais (EC) conhecidos da GetNet
+# Estabelecimentos Comerciais (EC) e Terminais conhecidos da GetNet
 EC_GETNET_PAYGO = "1426773"
 EC_GETNET_BAURU_FILIAIS = "4374425"
 EC_GETNET_GATEWAY_9529899 = "9529899"
 KNOWN_GETNET_ECS = (EC_GETNET_PAYGO, EC_GETNET_BAURU_FILIAIS, EC_GETNET_GATEWAY_9529899)
+TERMINAL_GETNET_TESTE_16292261 = "16292261"
 
 
 def safe_str(v) -> str:
@@ -1431,10 +1432,11 @@ def match_controlpay_ec1426773(cp_entries: list, val: float, brand: str, parcela
 class AcquirerReconciler:
     """
     Indexa estritamente os registros reais (Confirmados e Cancelados) de Stone (Report)
-    e GetNet (CARTÕES). Respeita os ECs da GetNet:
+    e GetNet (CARTÕES). Respeita os ECs e Terminais da GetNet:
       - 1426773 -> PayGo (cruza com PayGo por Valor + Bandeira + Número do Cartão)
       - 4374425 -> Filiais Bauru (SAP 800921)
       - 9529899 -> PayGo (quando na base PayGo) ou Pagar.Me Matriz (quando na base Pagar.Me)
+      - Terminal 16292261 -> Transação de teste (considerar como cliente SAP 800921)
     """
 
     def __init__(self, df_stone: pd.DataFrame, df_getnet: pd.DataFrame, default_date: str = ""):
@@ -1463,7 +1465,9 @@ class AcquirerReconciler:
                     "idx": len(self.items),
                     "acq": "Stone",
                     "ec": "",
+                    "terminal": "",
                     "is_bauru_4374425": False,
+                    "is_terminal_teste_16292261": False,
                     "auth": auth,
                     "nsu": nsu,
                     "cv": nsu,
@@ -1515,6 +1519,21 @@ class AcquirerReconciler:
                             if cand_ec:
                                 ec_val = cand_ec
                                 break
+
+                terminal_raw = get_row_val(
+                    r,
+                    "NÚMERO DO TERMINAL",
+                    "NUMERO DO TERMINAL",
+                    "Nº DO TERMINAL",
+                    "N° DO TERMINAL",
+                    "N DO TERMINAL",
+                    "TERMINAL",
+                    "CÓDIGO DO TERMINAL",
+                    "CODIGO DO TERMINAL",
+                    contains_keywords=["TERMINAL"],
+                )
+                terminal_val = clean_digits(terminal_raw)
+                is_terminal_teste_16292261 = (terminal_val.lstrip("0") == TERMINAL_GETNET_TESTE_16292261)
 
                 is_bauru_4374425 = (EC_GETNET_BAURU_FILIAIS in ec_val)
 
@@ -1587,7 +1606,9 @@ class AcquirerReconciler:
                     "idx": len(self.items),
                     "acq": "GetNet",
                     "ec": ec_val,
+                    "terminal": terminal_val,
                     "is_bauru_4374425": is_bauru_4374425,
+                    "is_terminal_teste_16292261": is_terminal_teste_16292261,
                     "auth": auth,
                     "nsu": cv,
                     "cv": cv,
@@ -1862,6 +1883,14 @@ class AcquirerReconciler:
         res = []
         for it in self.items:
             if not it["matched"] and it["acq"] == "GetNet" and it["is_bauru_4374425"]:
+                it["matched"] = True
+                res.append(it)
+        return res
+
+    def get_unmatched_getnet_teste_16292261(self):
+        res = []
+        for it in self.items:
+            if not it["matched"] and it["acq"] == "GetNet" and it["is_terminal_teste_16292261"]:
                 it["matched"] = True
                 res.append(it)
         return res
@@ -2890,7 +2919,7 @@ def pagina_montar_dados_adquirentes():
                     # ETAPA B: CONSOLIDAÇÃO PAYGO (PLATAFORMA = 'PayGo' SEMPRE)
                     # - Cruzamento REF.HOST (PayGo: 4,38...+13 / 6,12...+17) com
                     #   NSU/TID (ControlPay) -> traz Nome Cliente, CPF/CNPJ e ID SAP
-                    # - Demais regras intactas
+                    # - Terminal GetNet 16292261 -> considerar como cliente 800921
                     # ==========================================================
                     for item_pg in paygo_rows:
                         r = item_pg["raw"]
@@ -2971,6 +3000,7 @@ def pagina_montar_dados_adquirentes():
                                     if sap_chk == 800921:
                                         nom_val = cp_hit["nome"]
 
+                        is_teste_term = bool(acq_hit.get("is_terminal_teste_16292261"))
                         reg, alerta = build_registro(
                             plataforma="PayGo",
                             data_venda=dt_final,
@@ -2988,11 +3018,17 @@ def pagina_montar_dados_adquirentes():
                             data_lanc=data_lanc,
                             ref_host2_override=ref2_final,
                             status_transacao=st_final,
+                            force_sap_800921=is_teste_term,
+                            override_nome=(safe_str(nom_val) or "TESTE GETNET - TERMINAL 16292261") if is_teste_term else "",
+                            override_cidade="-" if is_teste_term else "",
+                            override_estado="-" if is_teste_term else "",
+                            desc_prefix="TESTE TERMINAL 16292261" if is_teste_term else "",
                         )
                         add_if_unique(reg, alerta, unique_token=f"ACQ_{acq_hit['idx']}")
 
                     # ==========================================================
                     # ETAPA C: CONSOLIDAÇÃO PAGAR.ME MATRIZ (PLATAFORMA = 'Pagar.Me')
+                    # - Terminal GetNet 16292261 -> considerar como cliente 800921
                     # ==========================================================
                     for item_pm in pagarme_matriz_rows:
                         r = item_pm["raw"]
@@ -3024,6 +3060,7 @@ def pagina_montar_dados_adquirentes():
                             else "Confirmada"
                         )
 
+                        is_teste_term = bool(acq_hit.get("is_terminal_teste_16292261"))
                         reg, alerta = build_registro(
                             plataforma="Pagar.Me",
                             data_venda=acq_hit["dt_br"] or item_pm["dt_venda_br"],
@@ -3042,11 +3079,16 @@ def pagina_montar_dados_adquirentes():
                             data_lanc=data_lanc,
                             ref_host2_override=ref2_final,
                             status_transacao=st_final,
+                            force_sap_800921=is_teste_term,
+                            override_nome=(safe_str(item_pm["nom_val"]) or "TESTE GETNET - TERMINAL 16292261") if is_teste_term else "",
+                            override_cidade="-" if is_teste_term else "",
+                            override_estado="-" if is_teste_term else "",
+                            desc_prefix="TESTE TERMINAL 16292261" if is_teste_term else "",
                         )
                         add_if_unique(reg, alerta, unique_token=f"ACQ_{acq_hit['idx']}")
 
                     # ==========================================================
-                    # ETAPA D: GETNET — ESTABELECIMENTO COMERCIAL 4374425 (FILIAIS BAURU)
+                    # ETAPA D: GETNET — EC 4374425 (FILIAIS BAURU) E TERMINAL 16292261 (TESTE)
                     # ==========================================================
                     for bauru_item in reconciler.get_unmatched_getnet_bauru():
                         auth_b = bauru_item["auth"]
@@ -3072,6 +3114,37 @@ def pagina_montar_dados_adquirentes():
                             override_estado="São Paulo",
                         )
                         add_if_unique(reg, alerta, unique_token=f"ACQ_{bauru_item['idx']}")
+
+                    for teste_item in reconciler.get_unmatched_getnet_teste_16292261():
+                        auth_t = teste_item["auth"]
+                        cv_t = teste_item["cv"]
+                        plat_t = (
+                            "PayGo"
+                            if teste_item.get("ec") == EC_GETNET_PAYGO
+                            else ("Pagar.Me" if teste_item.get("ec") == EC_GETNET_GATEWAY_9529899 else "Filiais")
+                        )
+                        reg, alerta = build_registro(
+                            plataforma=plat_t,
+                            data_venda=teste_item["dt_br"] or data_lanc,
+                            auth_code=auth_t,
+                            adquirente="GetNet",
+                            valor=teste_item["val"],
+                            nsu=cv_t,
+                            bandeira=teste_item["bandeira"],
+                            cartao=teste_item["card"],
+                            parcelas=teste_item["parcelas"],
+                            metodo_pgto=teste_item["modalidade"],
+                            sap_idx=sap_idx,
+                            data_lanc=data_lanc,
+                            ref_host2_override=cv_t,
+                            status_transacao=teste_item["status"],
+                            force_sap_800921=True,
+                            override_nome="TESTE GETNET - TERMINAL 16292261",
+                            override_cidade="-",
+                            override_estado="-",
+                            desc_prefix="TESTE TERMINAL 16292261",
+                        )
+                        add_if_unique(reg, alerta, unique_token=f"ACQ_{teste_item['idx']}")
 
                     for sobra in reconciler.get_unmatched_acquirer_items():
                         divergencias_batimento.append({
@@ -3115,7 +3188,7 @@ def pagina_montar_dados_adquirentes():
                     if alertas_800921:
                         st.warning(
                             f"⚠️ {len(alertas_800921)} transação(ões) sem vínculo na Base ID SAP receberam o ID **800921** "
-                            "(além das vendas da GetNet EC 4374425 - Filiais Bauru):"
+                            "(além das vendas da GetNet EC 4374425 - Filiais Bauru e Terminal 16292261 - Teste):"
                         )
                         st.dataframe(pd.DataFrame(alertas_800921), use_container_width=True)
 
