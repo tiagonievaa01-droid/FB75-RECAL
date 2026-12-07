@@ -1,7 +1,7 @@
 import os
 import io
 import re
-import hmac
+import math
 import base64
 import zipfile
 import unicodedata
@@ -10,7 +10,6 @@ from decimal import Decimal
 import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
-
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 
 st.set_page_config(
@@ -21,7 +20,7 @@ st.set_page_config(
 )
 
 # ==============================================================================
-# IDENTIDADE VISUAL CORPORATIVA — PADRÃO IDÊNTICO À PÁGINA 2 (S.I.N.)
+# IDENTIDADE VISUAL CORPORATIVA — PADRÃO UNIFICADO S.I.N. IMPLANT SYSTEM
 # ==============================================================================
 SIN_CSS = """
 <style>
@@ -98,45 +97,6 @@ section[data-testid="stSidebar"] strong {
 [data-testid="stSidebarNavItems"] a[aria-current="page"] {
     background-color: rgba(255, 255, 255, 0.20) !important;
     font-weight: 600 !important;
-}
-
-/* Cartão branco da Logo S.I.N. na Sidebar (igual à Página 2) */
-.sin-sidebar-logo-box {
-    background-color: #FFFFFF;
-    border-radius: 10px;
-    padding: 14px 16px;
-    margin: 6px 0 14px 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
-}
-
-.sin-sidebar-logo-box img {
-    height: 30px;
-    width: auto;
-    object-fit: contain;
-    display: block;
-}
-
-.sin-sidebar-user-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 14px;
-    font-size: 14px;
-    font-weight: 600;
-    color: #FFFFFF !important;
-}
-
-.sin-sidebar-user-badge {
-    background-color: rgba(255, 255, 255, 0.18);
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    border-radius: 6px;
-    padding: 2px 10px;
-    font-size: 13px;
-    font-weight: 600;
-    color: #FFFFFF !important;
 }
 
 /* Botões da Sidebar (Alterar minha senha = branco com bordas laranja/vermelha; Sair = vermelho) */
@@ -306,13 +266,6 @@ section[data-testid="stSidebar"] [data-testid="baseButton-primary"] * {
 /* ============================================================================
    LOGIN, INPUTS, BOTÕES PRINCIPAIS, ABAS E MÉTRICAS
    ============================================================================ */
-.sin-login-header {
-    color: #0B1E36 !important;
-    font-size: 22px;
-    font-weight: 700;
-    margin-bottom: 10px;
-}
-
 div[data-testid="stForm"] {
     background-color: #FFFFFF !important;
     border: 1px solid #E2E8F0 !important;
@@ -446,19 +399,15 @@ def get_repo_logo_data_uri() -> str:
     return ""
 
 
-def get_repo_logo_html(in_sidebar: bool = False) -> str:
+def get_repo_logo_html() -> str:
     uri = get_repo_logo_data_uri()
     if uri:
-        if in_sidebar:
-            return f'<div class="sin-sidebar-logo-box"><img src="{uri}" alt="S.I.N."></div>'
         return f'<div class="sin-logo-wrap"><img src="{uri}" alt="S.I.N."></div>'
-    if in_sidebar:
-        return '<div class="sin-sidebar-logo-box"><span style="font-weight:800;font-size:17px;color:#00457C;letter-spacing:0.06em;">S. I. N.</span></div>'
     return '<div class="sin-logo-wrap"><span style="font-weight:800;font-size:16px;color:#00457C;letter-spacing:0.06em;">S. I. N.</span></div>'
 
 
 def render_sin_header(titulo: str, subtitulo: str):
-    logo_html = get_repo_logo_html(in_sidebar=False)
+    logo_html = get_repo_logo_html()
     html_card = (
         f'<div class="sin-header-card">'
         f'<div class="sin-badge">S.I.N. IMPLANT SYSTEM &bull; CONTAS A RECEBER</div>'
@@ -468,167 +417,6 @@ def render_sin_header(titulo: str, subtitulo: str):
         f'</div>'
     )
     st.markdown(html_card, unsafe_allow_html=True)
-
-
-# ==============================================================================
-# AUTENTICAÇÃO E BARRA LATERAL IDÊNTICA À PÁGINA 2
-# ==============================================================================
-def get_configured_users() -> dict:
-    users = {}
-    try:
-        if "auth" in st.secrets:
-            auth_sec = st.secrets["auth"]
-            if "users" in auth_sec and isinstance(auth_sec["users"], dict):
-                for k, v in auth_sec["users"].items():
-                    users[str(k).strip().lower()] = str(v)
-            else:
-                for k, v in auth_sec.items():
-                    if isinstance(v, (str, int, float)):
-                        users[str(k).strip().lower()] = str(v)
-    except Exception:
-        pass
-    return users
-
-
-def render_sidebar_usuario_sin(usr: str):
-    with st.sidebar:
-        st.markdown("---")
-        st.markdown(get_repo_logo_html(in_sidebar=True), unsafe_allow_html=True)
-        st.markdown(
-            f'<div class="sin-sidebar-user-row"><span>Usuário:</span>'
-            f'<span class="sin-sidebar-user-badge">{usr}</span></div>',
-            unsafe_allow_html=True,
-        )
-        if st.button("Alterar minha senha", key="btn_alterar_senha_p1", use_container_width=True):
-            st.session_state["alterando_senha_p1"] = not st.session_state.get("alterando_senha_p1", False)
-
-        if st.session_state.get("alterando_senha_p1", False):
-            with st.form("form_troca_senha_sidebar"):
-                s1 = st.text_input("Nova senha", type="password")
-                s2 = st.text_input("Confirmar senha", type="password")
-                if st.form_submit_button("Salvar", use_container_width=True):
-                    if len(s1.strip()) < 4:
-                        st.error("Mínimo de 4 caracteres.")
-                    elif not hmac.compare_digest(s1, s2):
-                        st.error("Senhas não coincidem.")
-                    else:
-                        st.session_state["senhas_primeiro_acesso"][usr.lower()] = s1
-                        st.session_state["alterando_senha_p1"] = False
-                        st.success("Senha atualizada!")
-
-        if st.button("Sair / Limpar Sessão", key="btn_sair_p1", type="primary", use_container_width=True):
-            for k in ["autenticado", "usuario_logado", "aguardando_nova_senha", "alterando_senha_p1"]:
-                st.session_state[k] = False if k in ("autenticado", "alterando_senha_p1") else ""
-            st.rerun()
-
-
-def verificar_autenticacao(render_sidebar: bool = True):
-    # Sincroniza caso o usuário já tenha autenticado pelo auth_supabase na Página 2
-    for key_usr in ("usuario_logado", "username", "user", "usuario"):
-        val = st.session_state.get(key_usr)
-        if isinstance(val, str) and val.strip():
-            st.session_state["autenticado"] = True
-            st.session_state["usuario_logado"] = val.strip()
-            break
-
-    if "autenticado" not in st.session_state:
-        st.session_state["autenticado"] = False
-    if "usuario_logado" not in st.session_state:
-        st.session_state["usuario_logado"] = ""
-    if "senhas_primeiro_acesso" not in st.session_state:
-        st.session_state["senhas_primeiro_acesso"] = {}
-    if "aguardando_nova_senha" not in st.session_state:
-        st.session_state["aguardando_nova_senha"] = ""
-
-    if st.session_state["autenticado"]:
-        if render_sidebar:
-            render_sidebar_usuario_sin(st.session_state["usuario_logado"])
-        return
-
-    render_sin_header(
-        titulo="Portal de Montagem Dados Adquirentes — XLSM",
-        subtitulo="Acesso Restrito • Departamento Financeiro / Contas a Receber",
-    )
-
-    _, col_center, _ = st.columns([1, 1.35, 1])
-    with col_center:
-        if st.session_state["aguardando_nova_senha"]:
-            usr_novo = st.session_state["aguardando_nova_senha"]
-            with st.form("form_primeiro_acesso"):
-                st.markdown('<div class="sin-login-header">Primeiro Acesso — Definir Senha</div>', unsafe_allow_html=True)
-                st.caption(f"Usuário: **{usr_novo}**")
-                nova_senha = st.text_input("Cadastre sua senha de acesso", type="password")
-                conf_senha = st.text_input("Confirme sua senha", type="password")
-                c_ok, c_voltar = st.columns(2)
-                btn_salvar = c_ok.form_submit_button("Salvar e Entrar", type="primary", use_container_width=True)
-                btn_cancelar = c_voltar.form_submit_button("Voltar", use_container_width=True)
-
-                if btn_cancelar:
-                    st.session_state["aguardando_nova_senha"] = ""
-                    st.rerun()
-                if btn_salvar:
-                    if len(nova_senha.strip()) < 4:
-                        st.error("Defina uma senha com pelo menos 4 caracteres.")
-                    elif not hmac.compare_digest(nova_senha, conf_senha):
-                        st.error("As senhas digitadas não coincidem.")
-                    else:
-                        st.session_state["senhas_primeiro_acesso"][usr_novo.lower()] = nova_senha
-                        st.session_state["autenticado"] = True
-                        st.session_state["usuario_logado"] = usr_novo
-                        st.session_state["aguardando_nova_senha"] = ""
-                        st.rerun()
-        else:
-            with st.form("form_login_corporativo"):
-                st.markdown('<div class="sin-login-header">Autenticação Corporativa</div>', unsafe_allow_html=True)
-                usuario_in = st.text_input("Usuário")
-                senha_in = st.text_input("Senha (deixe em branco no 1º acesso)", type="password")
-                submit_login = st.form_submit_button(
-                    "Acessar Painel de Conciliação",
-                    type="primary",
-                    use_container_width=True,
-                )
-
-                if submit_login:
-                    usr_clean = usuario_in.strip()
-                    usr_key = usr_clean.lower()
-                    if not usr_clean:
-                        st.error("Informe o seu usuário corporativo.")
-                    else:
-                        secrets_users = get_configured_users()
-                        local_users = st.session_state["senhas_primeiro_acesso"]
-
-                        if secrets_users:
-                            if usr_key not in secrets_users:
-                                st.error("Usuário não autorizado no cofre corporativo.")
-                            else:
-                                expected = secrets_users[usr_key]
-                                if expected == "" and senha_in == "":
-                                    st.session_state["aguardando_nova_senha"] = usr_clean
-                                    st.rerun()
-                                elif hmac.compare_digest(senha_in, expected):
-                                    st.session_state["autenticado"] = True
-                                    st.session_state["usuario_logado"] = usr_clean
-                                    st.rerun()
-                                else:
-                                    st.error("Senha inválida para este usuário.")
-                        else:
-                            if usr_key in local_users:
-                                if hmac.compare_digest(senha_in, local_users[usr_key]):
-                                    st.session_state["autenticado"] = True
-                                    st.session_state["usuario_logado"] = usr_clean
-                                    st.rerun()
-                                else:
-                                    st.error("Senha incorreta.")
-                            elif senha_in == "":
-                                st.session_state["aguardando_nova_senha"] = usr_clean
-                                st.rerun()
-                            else:
-                                st.session_state["senhas_primeiro_acesso"][usr_key] = senha_in
-                                st.session_state["autenticado"] = True
-                                st.session_state["usuario_logado"] = usr_clean
-                                st.rerun()
-
-    st.stop()
 
 
 # ==============================================================================
@@ -648,14 +436,14 @@ CONTAS_BANDEIRAS_FBL5N = {"123321", "123324", "123326", "123323"}  # Master, Vis
 
 
 def norm_text(s) -> str:
-    if pd.isna(s) or s is None:
+    if s is None or pd.isna(s):
         return ""
     txt = unicodedata.normalize("NFKD", str(s)).encode("ASCII", "ignore").decode("ASCII")
     return re.sub(r"\s+", " ", txt).strip().upper()
 
 
 def clean_digits(v) -> str:
-    if pd.isna(v) or v is None:
+    if v is None or pd.isna(v):
         return ""
     s = str(v).strip()
     if "e+" in s.lower():
@@ -669,7 +457,7 @@ def clean_digits(v) -> str:
 
 
 def clean_auth(v) -> str:
-    if pd.isna(v) or v is None:
+    if v is None or pd.isna(v):
         return ""
     s = str(v).strip()
     if s.endswith(".0"):
@@ -678,21 +466,45 @@ def clean_auth(v) -> str:
 
 
 def parse_brl_float(v) -> float:
-    if pd.isna(v) or v is None:
+    if v is None or pd.isna(v):
         return 0.0
     if isinstance(v, (int, float)):
-        return float(v)
+        val = float(v)
+        return 0.0 if (math.isnan(val) or math.isinf(val)) else val
     s = str(v).replace("R$", "").replace(" ", "").strip()
-    if not s or s == "-":
+    if not s or s.lower() in ("-", "nan", "none", "null"):
         return 0.0
     if "," in s and "." in s:
         s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
     elif "," in s:
         s = s.replace(",", ".")
     try:
-        return float(s)
+        val = float(s)
+        return 0.0 if (math.isnan(val) or math.isinf(val)) else val
     except Exception:
         return 0.0
+
+
+def parse_int_safe(v, default: int = 1) -> int:
+    """Converte parcelas ou inteiros de forma segura, imune a NaN, strings vazias ou sufixos como '1x'."""
+    if v is None or pd.isna(v):
+        return default
+    if isinstance(v, (int, float)):
+        val = float(v)
+        if math.isnan(val) or math.isinf(val):
+            return default
+        return int(val)
+    s = str(v).strip()
+    if not s or s.lower() in ("nan", "none", "null", "-"):
+        return default
+    try:
+        val = float(s.replace(",", "."))
+        if math.isnan(val) or math.isinf(val):
+            return default
+        return int(val)
+    except Exception:
+        digits = re.sub(r"\D", "", s)
+        return int(digits) if digits else default
 
 
 def norm_brand(b) -> str:
@@ -777,7 +589,7 @@ def fast_read_excel_xml(file_bytes: bytes, sheet_name: str = None, sheet_idx: in
                         val = "".join(x.text or "" for x in is_el.iter() if x.tag.endswith("}t"))
                     cur_row[col_idx] = val
                 elif ev == "end" and el.tag.endswith("}row"):
-                    r_num = int(el.attrib.get("r", 0))
+                    r_num = parse_int_safe(el.attrib.get("r"), 0)
                     if (r_num == 0 or r_num >= header_row) and cur_row:
                         rows.append(dict(cur_row))
                     cur_row = {}
@@ -806,11 +618,10 @@ def build_sap_index(sap_bytes: bytes):
     s_doc, s_nom, s_n35, s_em = {}, {}, {}, {}
     for _, r in df_sap.iterrows():
         cli = r.get("Cliente")
-        if not cli:
+        if cli is None or pd.isna(cli):
             continue
-        try:
-            cli_int = int(float(cli))
-        except Exception:
+        cli_int = parse_int_safe(cli, 0)
+        if cli_int <= 0:
             continue
         dc = clean_digits(r.get("CPF/CNPJ")) or clean_digits(r.get("CNPJ"))
         dp = dc.zfill(11) if 0 < len(dc) <= 11 else (dc.zfill(14) if 11 < len(dc) <= 14 else dc)
@@ -906,7 +717,7 @@ def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = No
 
         def make_inline_cell(ref: str, val):
             c = ET.Element(f"{{{ns_main}}}c", {"r": ref})
-            if val is None or (isinstance(val, float) and pd.isna(val)) or str(val).strip() == "":
+            if val is None or (isinstance(val, float) and (pd.isna(val) or math.isnan(val) or math.isinf(val))) or str(val).strip() == "":
                 return c
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 v = ET.SubElement(c, f"{{{ns_main}}}v")
@@ -920,7 +731,7 @@ def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = No
 
         if overwrite_status_map is not None:
             for row_el in list(sheet_data):
-                r_num = int(row_el.attrib.get("r", 0))
+                r_num = parse_int_safe(row_el.attrib.get("r"), 0)
                 if r_num <= 4:
                     continue
                 pedido_val = ""
@@ -954,7 +765,7 @@ def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = No
                     row_el.append(new_c)
 
         if df_novos is not None and not df_novos.empty:
-            existing_rows = [int(r.attrib.get("r", 0)) for r in sheet_data]
+            existing_rows = [parse_int_safe(r.attrib.get("r"), 0) for r in sheet_data]
             next_r = max(existing_rows) + 1 if existing_rows else 5
             cols_order = [
                 "PLATAFORMA", "TRANSACAO", "PEDIDOS", "ADQUIRENTE", "VALOR", "REF. HOST",
@@ -1015,7 +826,7 @@ def build_registro(
         "BANDEIRA": br_norm,
         "CARTAO": str(cartao or "").strip(),
         "STATUS TRANSACAO": "Confirmada",
-        "PARCELAS": max(1, int(float(parcelas or 1))),
+        "PARCELAS": max(1, parse_int_safe(parcelas, default=1)),
         "NOME CLIENTE": sap_nome,
         "CPF/CNPJ": sap_doc or doc_val,
         "SAP": sap_id,
@@ -1035,7 +846,7 @@ def build_registro(
 
 
 # ==============================================================================
-# PÁGINA 1: MONTAR DADOS ADQUIRENTES (MESMA FORMATAÇÃO DA PÁGINA 2)
+# PÁGINA 1: MONTAR DADOS ADQUIRENTES
 # ==============================================================================
 def pagina_montar_dados_adquirentes():
     render_sin_header(
@@ -1090,7 +901,7 @@ def pagina_montar_dados_adquirentes():
                     for fp in f_pagarme:
                         df_p = read_csv_smart(fp.getvalue())
                         for _, r in df_p.iterrows():
-                            if str(r.get("Status", "")).lower() != "paid":
+                            if norm_text(r.get("Status", "")) != "PAID":
                                 continue
                             auth_code = clean_auth(r.get("Acquirer_Authorization_Code", ""))
                             nsu_val = clean_digits(r.get("NSU", ""))
@@ -1103,7 +914,11 @@ def pagina_montar_dados_adquirentes():
                                 doc_val = doc_val or cp_hit["doc"]
                                 nom_val = nom_val or cp_hit["nome"]
 
-                            valor = float(r.get("Paid_Amount_In_Cents") or r.get("Amount_In_Cents") or 0) / 100.0
+                            raw_paid = r.get("Paid_Amount_In_Cents")
+                            if raw_paid is None or pd.isna(raw_paid) or str(raw_paid).strip() == "":
+                                raw_paid = r.get("Amount_In_Cents")
+                            valor = parse_brl_float(raw_paid) / 100.0
+
                             cartao = f"{clean_digits(r.get('Card_First_Six_Digits',''))}******{clean_digits(r.get('Card_Last_Four_Digits',''))}"
                             reg, alerta = build_registro(
                                 plataforma="Pagar.Me",
@@ -1309,7 +1124,7 @@ def pagina_montar_dados_adquirentes():
 
 
 # ==============================================================================
-# ROTEAMENTO E MENU LATERAL UNIFICADO
+# ROTEAMENTO E AUTENTICAÇÃO UNIFICADA VIA SUPABASE
 # ==============================================================================
 pag_principal = st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
 paginas = [pag_principal]
@@ -1322,7 +1137,11 @@ if os.path.isdir("pages"):
 
 nav = st.navigation(paginas)
 
-# Renderiza o bloco lateral de usuário apenas na Página 1 (a Página 2 já possui o seu próprio)
-verificar_autenticacao(render_sidebar=(nav == pag_principal))
+# Valida o acesso via Supabase antes de abrir qualquer página
+verificar_autenticacao()
+
+# Renderiza os controles laterais do usuário na Página 1 (a Página 2 já chama o seu próprio)
+if nav == pag_principal:
+    renderizar_controle_usuario_sidebar()
 
 nav.run()
