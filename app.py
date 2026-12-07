@@ -464,6 +464,23 @@ def norm_text(s) -> str:
     return re.sub(r"\s+", " ", txt).strip().upper()
 
 
+def classify_transaction_status(raw_status) -> str:
+    """
+    Classifica o status da transação nas adquirentes:
+    - Retorna 'Confirmada' para Confirmada, Aprovada, Paid e Transação executada com sucesso.
+    - Retorna 'Cancelada' para Cancelada, Canceled, Refunded e Estornada.
+    - Retorna '' para transações negadas, recusadas ou pendentes (ignoradas).
+    """
+    st_norm = norm_text(raw_status)
+    if not st_norm:
+        return ""
+    if any(k in st_norm for k in ("CANCEL", "REFUND", "ESTORN")):
+        return "Cancelada"
+    if any(k in st_norm for k in ("CONFIRM", "APROV", "TRANSACAO EXECUTADA COM SUCESSO", "PAID")):
+        return "Confirmada"
+    return ""
+
+
 def get_row_val(row, *candidates):
     """Busca coluna de forma tolerante a acentos, espaços e maiúsculas/minúsculas."""
     for c in candidates:
@@ -919,36 +936,53 @@ def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = No
                 t_el.text = safe_str(val)
             return c
 
+        def read_cell_text(c_el) -> str:
+            t = c_el.attrib.get("t", "")
+            v_el = next((x for x in c_el if x.tag.endswith("}v")), None)
+            is_el = next((x for x in c_el if x.tag.endswith("}is")), None)
+            if t == "s" and v_el is not None:
+                return shared[int(v_el.text)]
+            if t == "inlineStr" and is_el is not None:
+                return "".join(x.text or "" for x in is_el.iter() if x.tag.endswith("}t"))
+            if v_el is not None:
+                return v_el.text or ""
+            return ""
+
         if overwrite_status_map is not None:
             for row_el in list(sheet_data):
                 r_num = parse_int_safe(row_el.attrib.get("r"), 0)
                 if r_num <= 4:
                     continue
                 pedido_val = ""
+                status_trans_val = ""
+                status_atual_val = ""
                 status_cell = None
                 for c_el in list(row_el):
                     ref = c_el.attrib.get("r", "")
                     c_letters = "".join(ch for ch in ref if ch.isalpha())
                     if c_letters == "C":
-                        t = c_el.attrib.get("t", "")
-                        v_el = next((x for x in c_el if x.tag.endswith("}v")), None)
-                        is_el = next((x for x in c_el if x.tag.endswith("}is")), None)
-                        if t == "s" and v_el is not None:
-                            pedido_val = shared[int(v_el.text)]
-                        elif t == "inlineStr" and is_el is not None:
-                            pedido_val = "".join(x.text or "" for x in is_el.iter() if x.tag.endswith("}t"))
-                        elif v_el is not None:
-                            pedido_val = v_el.text or ""
+                        pedido_val = read_cell_text(c_el)
+                    elif c_letters == "J":
+                        status_trans_val = read_cell_text(c_el)
                     elif c_letters == "O":
+                        status_atual_val = read_cell_text(c_el)
                         status_cell = c_el
 
                 auth_key = clean_auth(pedido_val)
                 if auth_key:
-                    novo_status = (
-                        "Baixa Automatica"
-                        if (auth_key in overwrite_status_map or auth_key.lstrip("0") in overwrite_status_map)
-                        else "Creditar"
+                    is_cancelada = (
+                        norm_text(status_trans_val) == "CANCELADA"
+                        or norm_text(status_atual_val) == "CANCELADA"
                     )
+                    matched_fbl5n = (
+                        auth_key in overwrite_status_map
+                        or auth_key.lstrip("0") in overwrite_status_map
+                    )
+                    if matched_fbl5n:
+                        novo_status = "Baixa Automatica"
+                    else:
+                        novo_status = "Cancelada" if is_cancelada else "Creditar"
+
                     new_c = make_inline_cell(f"O{r_num}", novo_status)
                     if status_cell is not None:
                         row_el.remove(status_cell)
@@ -984,23 +1018,23 @@ def update_xlsm_dados_adquirentes(xlsm_bytes: bytes, df_novos: pd.DataFrame = No
 def build_registro(
     plataforma, data_venda, auth_code, adquirente, valor, nsu, bandeira, cartao,
     parcelas, metodo_pgto, sap_idx, doc_val="", nom_val="", em_val="", data_lanc="",
-    ref_host2_override=""
+    ref_host2_override="", status_transacao="Confirmada"
 ):
     (sap_id, sap_nome, sap_doc, cidade, estado), _ = resolve_sap_id(sap_idx, doc_val, nom_val, em_val)
     br_norm = norm_brand(bandeira)
     acq_norm = norm_adquirente(adquirente)
 
-    # Regra 2: Sempre que Adquirente for Pagarme, Plataforma é Filiais
+    # Sempre que Adquirente for Pagarme, Plataforma é Filiais
     plat_norm = "Filiais" if norm_text(acq_norm) == "PAGARME" else safe_str(plataforma)
 
-    # Regra 3: Garante preenchimento consistente de PEDIDOS, REF. HOST e REF. HOST2
+    # Garante preenchimento consistente de PEDIDOS, REF. HOST e REF. HOST2
     ped_final = clean_auth(auth_code)
     ref1_final = clean_auth(nsu) or ped_final
     ref2_final = clean_auth(ref_host2_override) or ref1_final or ped_final
     if not ped_final:
         ped_final = ref1_final or ref2_final
 
-    # Regra 4: Datas sempre no padrão dd/mm/aaaa
+    # Datas sempre no padrão dd/mm/aaaa
     data_lanc_br = format_date_br(data_lanc, datetime.date.today().strftime("%d/%m/%Y"))
     data_venda_br = format_date_br(data_venda, data_lanc_br)
 
@@ -1014,11 +1048,24 @@ def build_registro(
     id_acq = 3 if "STONE" in norm_text(acq_norm) else (2 if "GET" in norm_text(acq_norm) else 1)
     id_br = 3 if br_norm == "Master" else (2 if br_norm == "Visa" else (4 if br_norm == "Elo" else 1))
 
+    is_cancelada = (norm_text(status_transacao) == "CANCELADA")
+    st_trans_final = "Cancelada" if is_cancelada else "Confirmada"
+    st_contabil_final = "Cancelada" if is_cancelada else "Creditar"
+
+    desc_final = "-"
+    if sap_id == 800921 and is_cancelada:
+        desc_final = "ESTORNO/CANCELADA — NÃO LOCALIZADO BASE SAP (800921)"
+    elif sap_id == 800921:
+        desc_final = "NÃO LOCALIZADO BASE SAP (800921)"
+    elif is_cancelada:
+        desc_final = "ESTORNO / TRANSAÇÃO CANCELADA"
+
     alerta = None
     if sap_id == 800921:
         alerta = {
             "Plataforma": plat_norm,
             "Adquirente": acq_norm,
+            "Status_Transacao": st_trans_final,
             "Cod_Autorizacao": ped_final,
             "NSU": ref1_final,
             "Cliente_Extrato": safe_str(nom_val) or "NÃO IDENTIFICADO",
@@ -1038,17 +1085,17 @@ def build_registro(
         "REF. HOST2": ref2_final,
         "BANDEIRA": br_norm,
         "CARTAO": safe_str(cartao),
-        "STATUS TRANSACAO": "Confirmada",
+        "STATUS TRANSACAO": st_trans_final,
         "PARCELAS": max(1, parse_int_safe(parcelas, default=1)),
         "NOME CLIENTE": sap_nome,
         "CPF/CNPJ": sap_doc or safe_str(doc_val),
         "SAP": sap_id,
-        "STATUS": "Creditar",
+        "STATUS": st_contabil_final,
         "LANÇAMENTO": data_lanc_br,
         "OBS": ped_final,
         "METODO PGTO": norm_method(metodo_pgto),
         "OBSERVAÇÃO LOCAL": cidade,
-        "DESCRIÇÃO": "-" if sap_id != 800921 else "NÃO LOCALIZADO BASE SAP (800921)",
+        "DESCRIÇÃO": desc_final,
         "MÊS": mes_nome,
         "SEMANAS": "Semana 1",
         "ID_ADQUIRENTE": id_acq,
@@ -1119,7 +1166,8 @@ def pagina_montar_dados_adquirentes():
                         nsu_k = clean_digits(reg["REF. HOST"])
                         val_k = round(reg["VALOR"], 2)
                         dt_k = reg["TRANSACAO"]
-                        chave = (auth_k, dt_k, val_k) if auth_k else (nsu_k, dt_k, val_k)
+                        st_k = reg["STATUS TRANSACAO"]
+                        chave = (auth_k, dt_k, val_k, st_k) if auth_k else (nsu_k, dt_k, val_k, st_k)
                         if chave in chaves_vistas and chave[0]:
                             return
                         chaves_vistas.add(chave)
@@ -1131,7 +1179,8 @@ def pagina_montar_dados_adquirentes():
                     for fp in f_pagarme:
                         df_p = read_csv_smart(fp.getvalue())
                         for _, r in df_p.iterrows():
-                            if norm_text(get_row_val(r, "Status")) != "PAID":
+                            st_class = classify_transaction_status(get_row_val(r, "Status"))
+                            if not st_class:
                                 continue
                             auth_code = clean_auth(get_row_val(r, "Acquirer_Authorization_Code", "Authorization_Code"))
                             nsu_val = clean_digits(get_row_val(r, "NSU"))
@@ -1172,6 +1221,7 @@ def pagina_montar_dados_adquirentes():
                                 nom_val=nom_val,
                                 em_val=em_val,
                                 data_lanc=data_lanc,
+                                status_transacao=st_class,
                             )
                             add_if_unique(reg, alerta)
 
@@ -1179,7 +1229,8 @@ def pagina_montar_dados_adquirentes():
                     if f_paygo:
                         df_pg = read_csv_smart(f_paygo.getvalue())
                         for _, r in df_pg.iterrows():
-                            if "CONFIRM" not in norm_text(get_row_val(r, "STATUS TRANSACAO")):
+                            st_class = classify_transaction_status(get_row_val(r, "STATUS TRANSACAO", "STATUS"))
+                            if not st_class:
                                 continue
                             ref_h1 = clean_auth(get_row_val(r, "REF. HOST", "REF HOST"))
                             ref_h2 = clean_auth(get_row_val(r, "REF. HOST2", "REF HOST2"))
@@ -1238,14 +1289,15 @@ def pagina_montar_dados_adquirentes():
                                 nom_val=nom_val,
                                 data_lanc=data_lanc,
                                 ref_host2_override=ref2_final,
+                                status_transacao=st_class,
                             )
                             add_if_unique(reg, alerta)
 
                     # 3. Extrato Stone (.xlsx -> aba Report)
                     if not df_st.empty:
                         for _, r in df_st.iterrows():
-                            st_status = norm_text(get_row_val(r, "ULTIMO STATUS"))
-                            if st_status and "APROV" not in st_status and "CONFIRM" not in st_status:
+                            st_class = classify_transaction_status(get_row_val(r, "ULTIMO STATUS", "STATUS"))
+                            if not st_class:
                                 continue
                             auth_code = clean_auth(get_row_val(r, "CÓDIGO DE AUTORIZAÇÃO", "CODIGO DE AUTORIZACAO", "AUTORIZACAO"))
                             nsu_val = clean_digits(get_row_val(r, "STONE ID", "NSU"))
@@ -1276,14 +1328,15 @@ def pagina_montar_dados_adquirentes():
                                 doc_val=doc_val,
                                 nom_val=nom_val,
                                 data_lanc=data_lanc,
+                                status_transacao=st_class,
                             )
                             add_if_unique(reg, alerta)
 
                     # 4. Extrato GetNet (.xlsx -> aba CARTÕES, header na linha 8)
                     if not df_get.empty:
                         for _, r in df_get.iterrows():
-                            st_get = norm_text(get_row_val(r, "STATUS DA TRANSAÇÃO", "STATUS DA TRANSACAO"))
-                            if "APROV" not in st_get and "CONFIRM" not in st_get:
+                            st_class = classify_transaction_status(get_row_val(r, "STATUS DA TRANSAÇÃO", "STATUS DA TRANSACAO", "STATUS"))
+                            if not st_class:
                                 continue
                             auth_code = clean_auth(get_row_val(r, "NÚMERO DE AUTORIZAÇÃO (AUT)", "NUMERO DE AUTORIZACAO (AUT)", "AUTORIZAÇÃO", "AUTORIZACAO"))
                             nsu_val = clean_digits(get_row_val(r, "NÚMERO DO COMPROVANTE DE VENDAS (CV)", "NUMERO DO COMPROVANTE DE VENDAS (CV)", "CV", "NSU"))
@@ -1313,16 +1366,22 @@ def pagina_montar_dados_adquirentes():
                                 doc_val=doc_val,
                                 nom_val=nom_val,
                                 data_lanc=data_lanc,
+                                status_transacao=st_class,
                             )
                             add_if_unique(reg, alerta)
 
                     df_novos = pd.DataFrame(registros)
                     xlsm_out = update_xlsm_dados_adquirentes(f_xlsm.getvalue(), df_novos=df_novos)
 
-                    m1, m2, m3 = st.columns(3)
-                    m1.metric("Transações Consolidadas", f"{len(df_novos)}")
-                    m2.metric("Valor Bruto Total", f"R$ {df_novos['VALOR'].sum():,.2f}" if not df_novos.empty else "R$ 0,00")
-                    m3.metric("Alertas ID 800921", f"{len(alertas_800921)}")
+                    qtd_conf = int((df_novos["STATUS TRANSACAO"] == "Confirmada").sum()) if not df_novos.empty else 0
+                    qtd_canc = int((df_novos["STATUS TRANSACAO"] == "Cancelada").sum()) if not df_novos.empty else 0
+                    val_conf = float(df_novos.loc[df_novos["STATUS TRANSACAO"] == "Confirmada", "VALOR"].sum()) if not df_novos.empty else 0.0
+
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("Confirmadas / Aprovadas", f"{qtd_conf}")
+                    m2.metric("Canceladas (Estornos)", f"{qtd_canc}")
+                    m3.metric("Valor Bruto (Aprovadas)", f"R$ {val_conf:,.2f}")
+                    m4.metric("Alertas ID 800921", f"{len(alertas_800921)}")
 
                     if alertas_800921:
                         st.warning(
