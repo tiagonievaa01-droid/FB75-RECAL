@@ -20,28 +20,47 @@ st.set_page_config(
 )
 
 # ==============================================================================
-# IDENTIDADE VISUAL CORPORATIVA — PADRÃO UNIFICADO S.I.N. IMPLANT SYSTEM
+# IDENTIDADE VISUAL OFICIAL — BRANDBOOK S.I.N. IMPLANT SYSTEM (PT-BR)
+# Cores Oficiais (Pág. 42):
+#   - Azul S.I.N.:         #00629D (PANTONE 7692 C)
+#   - Laranja S.I.N.:      #ED8C00 (PANTONE 144 C)
+#   - Vermelho S.I.N.:     #C20019 (PANTONE 3517 C)
+#   - Cinza Claro S.I.N.:  #D8D4D7 (PANTONE Warm Gray C)
+#   - Cinza Chumbo S.I.N.: #545860 (PANTONE Cool Gray 11 C)
+# Tipografia (Págs. 46-48): Aller / Brandon Grotesque / Trebuchet MS
 # ==============================================================================
-SIN_CSS = """
+SIN_COLORS = {
+    "azul": "#00629D",
+    "azul_hover": "#004D7A",
+    "laranja": "#ED8C00",
+    "vermelho": "#C20019",
+    "cinza_claro": "#D8D4D7",
+    "cinza_chumbo": "#545860",
+    "fundo_app": "#F5F5F6",
+    "branco": "#FFFFFF",
+}
+
+SIN_CSS = f"""
 <style>
-.stApp,
+html, body, [class*="css"], .stApp,
 [data-testid="stAppViewContainer"],
-[data-testid="stMain"] {
-    background-color: #F4F6F9 !important;
-    color: #0B1E36 !important;
-}
+[data-testid="stMain"] {{
+    font-family: 'Aller', 'Brandon Grotesque', 'Trebuchet MS', sans-serif !important;
+    background-color: {SIN_COLORS["fundo_app"]} !important;
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+}}
 
-header[data-testid="stHeader"] {
+header[data-testid="stHeader"] {{
     background: transparent !important;
-}
+}}
 
-.block-container {
-    padding-top: 2.2rem !important;
+.block-container {{
+    padding-top: 2.0rem !important;
     padding-bottom: 2.5rem !important;
     max-width: 1220px;
-}
+}}
 
-/* Textos escuros nítidos na área principal */
+/* Textos nítidos em Cinza Chumbo S.I.N. (#545860) na área principal */
 [data-testid="stMain"] p,
 [data-testid="stMain"] span,
 [data-testid="stMain"] label,
@@ -52,22 +71,23 @@ header[data-testid="stHeader"] {
 [data-testid="stMain"] h4,
 [data-testid="stWidgetLabel"],
 [data-testid="stWidgetLabel"] p,
-[data-testid="stMarkdownContainer"] p {
-    color: #0B1E36;
-}
+[data-testid="stMarkdownContainer"] p {{
+    color: {SIN_COLORS["cinza_chumbo"]};
+}}
 
 [data-testid="stCaptionContainer"],
-[data-testid="stCaptionContainer"] p {
-    color: #475569 !important;
-}
+[data-testid="stCaptionContainer"] p {{
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    opacity: 0.85;
+}}
 
 /* ============================================================================
-   BARRA LATERAL AZUL CORPORATIVO S.I.N.
+   BARRA LATERAL — AZUL S.I.N. (#00629D) + LOGO AUXILIAR 1 BRANCO (PÁGS. 27 & 44)
    ============================================================================ */
-section[data-testid="stSidebar"] {
-    background-color: #00457C !important;
-    border-right: 1px solid #00335E;
-}
+section[data-testid="stSidebar"] {{
+    background-color: {SIN_COLORS["azul"]} !important;
+    border-right: 1px solid {SIN_COLORS["azul_hover"]};
+}}
 
 section[data-testid="stSidebar"] p,
 section[data-testid="stSidebar"] span,
@@ -76,132 +96,207 @@ section[data-testid="stSidebar"] a,
 section[data-testid="stSidebar"] h1,
 section[data-testid="stSidebar"] h2,
 section[data-testid="stSidebar"] h3,
-section[data-testid="stSidebar"] strong {
-    color: #FFFFFF !important;
-}
+section[data-testid="stSidebar"] strong {{
+    color: {SIN_COLORS["branco"]} !important;
+}}
+
+/* Posição 1 (Topo Esquerdo) com margem de segurança (100% Shield) e largura >= 85px */
+.sin-sidebar-logo {{
+    padding: 14px 16px 18px 16px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+}}
+
+.sin-sidebar-logo img {{
+    min-width: 110px;
+    height: 36px;
+    width: auto;
+    object-fit: contain;
+    display: block;
+}}
 
 [data-testid="stSidebarNav"] a,
-[data-testid="stSidebarNavItems"] a {
+[data-testid="stSidebarNavItems"] a {{
     border-radius: 8px;
     margin: 3px 10px;
     padding: 8px 12px;
     transition: background 0.2s ease;
-}
+}}
 
 [data-testid="stSidebarNav"] a:hover,
-[data-testid="stSidebarNavItems"] a:hover {
-    background-color: rgba(255, 255, 255, 0.14) !important;
-}
+[data-testid="stSidebarNavItems"] a:hover {{
+    background-color: rgba(255, 255, 255, 0.16) !important;
+}}
 
 [data-testid="stSidebarNav"] a[aria-current="page"],
-[data-testid="stSidebarNavItems"] a[aria-current="page"] {
-    background-color: rgba(255, 255, 255, 0.20) !important;
-    font-weight: 600 !important;
-}
+[data-testid="stSidebarNavItems"] a[aria-current="page"] {{
+    background-color: rgba(255, 255, 255, 0.24) !important;
+    border-left: 3px solid {SIN_COLORS["laranja"]} !important;
+    font-weight: 700 !important;
+}}
 
-/* Botões da Sidebar (Alterar minha senha = branco com bordas laranja/vermelha; Sair = vermelho) */
+/* Inputs dentro da Sidebar (fundo branco e texto Cinza Chumbo S.I.N.) */
+section[data-testid="stSidebar"] input,
+section[data-testid="stSidebar"] [data-baseweb="select"] > div {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+}}
+
+section[data-testid="stSidebar"] [data-baseweb="select"] span {{
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+}}
+
+/* Botões da Sidebar (Alterar senha = branco + Laranja/Vermelho S.I.N.; Sair = Vermelho S.I.N.) */
 section[data-testid="stSidebar"] button[kind="secondary"],
-section[data-testid="stSidebar"] [data-testid="baseButton-secondary"] {
-    background-color: #FFFFFF !important;
-    color: #00457C !important;
+section[data-testid="stSidebar"] [data-testid="baseButton-secondary"] {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    color: {SIN_COLORS["azul"]} !important;
     border: none !important;
-    border-top: 3px solid #F37021 !important;
-    border-bottom: 3px solid #D01E28 !important;
+    border-top: 3px solid {SIN_COLORS["laranja"]} !important;
+    border-bottom: 3px solid {SIN_COLORS["vermelho"]} !important;
     border-radius: 8px !important;
     font-weight: 700 !important;
-}
+}}
 
 section[data-testid="stSidebar"] button[kind="secondary"] *,
-section[data-testid="stSidebar"] [data-testid="baseButton-secondary"] * {
-    color: #00457C !important;
-}
+section[data-testid="stSidebar"] [data-testid="baseButton-secondary"] * {{
+    color: {SIN_COLORS["azul"]} !important;
+}}
 
 section[data-testid="stSidebar"] button[kind="primary"],
-section[data-testid="stSidebar"] [data-testid="baseButton-primary"] {
-    background-color: #C81E2B !important;
-    color: #FFFFFF !important;
+section[data-testid="stSidebar"] [data-testid="baseButton-primary"] {{
+    background-color: {SIN_COLORS["vermelho"]} !important;
+    color: {SIN_COLORS["branco"]} !important;
     border: none !important;
     border-radius: 8px !important;
     font-weight: 700 !important;
-}
+}}
 
 section[data-testid="stSidebar"] button[kind="primary"] *,
-section[data-testid="stSidebar"] [data-testid="baseButton-primary"] * {
-    color: #FFFFFF !important;
-}
+section[data-testid="stSidebar"] [data-testid="baseButton-primary"] * {{
+    color: {SIN_COLORS["branco"]} !important;
+}}
 
 /* ============================================================================
-   CARTÃO DE CABEÇALHO CORPORATIVO S.I.N.
+   CABEÇALHO INSTITUCIONAL S.I.N. — LOGO PRIORITÁRIO POSIÇÃO 3 (PÁGS. 24-34)
    ============================================================================ */
-.sin-header-card {
-    background-color: #FFFFFF;
-    border-top: 4px solid #F37021;
-    border-bottom: 4px solid #D01E28;
+.sin-header-card {{
+    background-color: {SIN_COLORS["branco"]};
+    border: 1px solid {SIN_COLORS["cinza_claro"]};
+    border-top: 4px solid {SIN_COLORS["laranja"]};
+    border-bottom: 4px solid {SIN_COLORS["vermelho"]};
     border-radius: 14px;
-    padding: 26px 34px 22px 34px;
-    margin-bottom: 26px;
-    box-shadow: 0 3px 14px rgba(11, 30, 54, 0.06);
-}
+    padding: 24px 32px 20px 32px;
+    margin-bottom: 24px;
+    box-shadow: 0 3px 14px rgba(84, 88, 96, 0.07);
+}}
 
-.sin-badge {
+.sin-header-top {{
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    flex-wrap: wrap;
+}}
+
+.sin-header-info {{
+    flex: 1 1 560px;
+}}
+
+.sin-badge {{
     display: inline-block;
-    border: 1px solid #F37021;
-    color: #F37021 !important;
-    background-color: #FFFFFF;
+    border: 1.5px solid {SIN_COLORS["laranja"]};
+    color: {SIN_COLORS["laranja"]} !important;
+    background-color: {SIN_COLORS["branco"]};
     border-radius: 999px;
     padding: 4px 14px;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    margin-bottom: 16px;
-}
+    margin-bottom: 14px;
+}}
 
-.sin-title {
-    color: #0B1E36 !important;
-    font-size: 28px;
-    font-weight: 800;
-    line-height: 1.2;
-    margin: 0 0 10px 0;
-    letter-spacing: -0.01em;
-}
+/* Hierarquia Tipográfica Brandbook (Pág. 49): Headline 27px Bold */
+.sin-title {{
+    color: {SIN_COLORS["azul"]} !important;
+    font-size: 27px;
+    font-weight: 700;
+    line-height: 1.22;
+    margin: 0 0 8px 0;
+    letter-spacing: 0;
+}}
 
-.sin-subtitle {
-    color: #64748B !important;
-    font-size: 13px;
-    font-weight: 500;
-    margin: 0 0 16px 0;
-}
+.sin-subtitle {{
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    font-size: 14px;
+    font-weight: 400;
+    margin: 0;
+}}
 
-.sin-logo-wrap {
-    margin-top: 4px;
+/* Posição 3 (Topo Direito) com Margem de Segurança (100% Shield) e Redução >= 85px */
+.sin-logo-wrap {{
+    padding: 12px 16px;
     display: flex;
     align-items: center;
-}
+    justify-content: flex-end;
+    flex-shrink: 0;
+}}
 
-.sin-logo-wrap img {
-    height: 34px;
+.sin-logo-wrap img {{
+    min-width: 125px;
+    height: 44px;
     width: auto;
     object-fit: contain;
     display: block;
-}
+}}
+
+.sin-acronym-bar {{
+    margin-top: 14px;
+    padding-top: 10px;
+    border-top: 1px solid {SIN_COLORS["cinza_claro"]};
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+}}
+
+.sin-acronym-text {{
+    font-weight: 700;
+    color: {SIN_COLORS["azul"]} !important;
+    letter-spacing: 0.02em;
+}}
+
+.sin-acronym-text span.plus {{
+    color: {SIN_COLORS["laranja"]} !important;
+}}
+
+.sin-acronym-text span.eq {{
+    color: {SIN_COLORS["vermelho"]} !important;
+}}
 
 /* ============================================================================
-   TÍTULOS DE SEÇÃO E CAIXAS DE UPLOAD
+   TÍTULOS DE SEÇÃO (SUBTÍTULOS 18px) E CAIXAS DE UPLOAD
    ============================================================================ */
-.sin-col-heading {
-    color: #0B1E36 !important;
-    font-size: 21px;
-    font-weight: 800;
-    margin: 4px 0 14px 0;
+.sin-col-heading {{
+    color: {SIN_COLORS["azul"]} !important;
+    font-size: 18px;
+    font-weight: 700;
+    margin: 4px 0 12px 0;
     line-height: 1.25;
-}
+}}
 
-[data-testid="stFileUploaderDropzone"] {
-    background-color: #FFFFFF !important;
-    border: 1px solid #E2E8F0 !important;
-    border-top: 3px solid #F37021 !important;
-    border-bottom: 3px solid #D01E28 !important;
+[data-testid="stFileUploaderDropzone"] {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
+    border-top: 3px solid {SIN_COLORS["laranja"]} !important;
+    border-bottom: 3px solid {SIN_COLORS["vermelho"]} !important;
     border-radius: 10px !important;
     padding: 18px 16px !important;
     display: flex !important;
@@ -209,272 +304,270 @@ section[data-testid="stSidebar"] [data-testid="baseButton-primary"] * {
     align-items: center !important;
     justify-content: center !important;
     text-align: center !important;
-    box-shadow: 0 2px 8px rgba(11, 30, 54, 0.04) !important;
-}
+    box-shadow: 0 2px 8px rgba(84, 88, 96, 0.05) !important;
+}}
 
-[data-testid="stFileUploaderDropzone"]:hover {
-    background-color: #F8FAFC !important;
-}
+[data-testid="stFileUploaderDropzone"]:hover {{
+    background-color: #FAFAFB !important;
+}}
 
-[data-testid="stFileUploaderDropzoneInstructions"] {
+[data-testid="stFileUploaderDropzoneInstructions"] {{
     display: flex !important;
     flex-direction: column !important;
     align-items: center !important;
     text-align: center !important;
-}
+}}
 
 [data-testid="stFileUploaderDropzoneInstructions"] div,
-[data-testid="stFileUploaderDropzoneInstructions"] span {
-    color: #0B1E36 !important;
+[data-testid="stFileUploaderDropzoneInstructions"] span {{
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
     font-weight: 600 !important;
-}
+}}
 
-[data-testid="stFileUploaderDropzoneInstructions"] small {
-    color: #0B1E36 !important;
+[data-testid="stFileUploaderDropzoneInstructions"] small {{
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
     font-weight: 600 !important;
-    font-size: 12.5px !important;
-}
+    font-size: 12px !important;
+}}
 
-[data-testid="stFileUploaderDropzone"] button {
-    background-color: #F1F5F9 !important;
-    color: #0B1E36 !important;
-    border: 1px solid #CBD5E1 !important;
+[data-testid="stFileUploaderDropzone"] button {{
+    background-color: #F4F4F5 !important;
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
     border-radius: 6px !important;
     font-weight: 600 !important;
     padding: 5px 16px !important;
     margin-bottom: 6px !important;
-}
+}}
 
-[data-testid="stFileUploaderDropzone"] button:hover {
-    background-color: #00457C !important;
-    color: #FFFFFF !important;
-    border-color: #00457C !important;
-}
+[data-testid="stFileUploaderDropzone"] button:hover {{
+    background-color: {SIN_COLORS["azul"]} !important;
+    color: {SIN_COLORS["branco"]} !important;
+    border-color: {SIN_COLORS["azul"]} !important;
+}}
 
-[data-testid="stFileUploaderFile"] {
-    background-color: #FFFFFF !important;
-    border: 1px solid #CBD5E1 !important;
+[data-testid="stFileUploaderFile"] {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
     border-radius: 8px !important;
     padding: 6px 10px !important;
-}
+}}
 
 [data-testid="stFileUploaderFileName"],
-[data-testid="stFileUploaderFile"] small {
-    color: #0B1E36 !important;
-}
+[data-testid="stFileUploaderFile"] small {{
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+}}
 
 /* ============================================================================
    LOGIN, INPUTS, BOTÕES PRINCIPAIS, ABAS E MÉTRICAS
    ============================================================================ */
-div[data-testid="stForm"] {
-    background-color: #FFFFFF !important;
-    border: 1px solid #E2E8F0 !important;
-    border-top: 3px solid #F37021 !important;
-    border-bottom: 3px solid #D01E28 !important;
+div[data-testid="stForm"] {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
+    border-top: 3px solid {SIN_COLORS["laranja"]} !important;
+    border-bottom: 3px solid {SIN_COLORS["vermelho"]} !important;
     border-radius: 12px;
     padding: 24px 26px;
-    box-shadow: 0 2px 10px rgba(11, 30, 54, 0.04);
-}
+    box-shadow: 0 2px 10px rgba(84, 88, 96, 0.05);
+}}
 
-div[data-testid="stTextInput"] input {
-    background-color: #FFFFFF !important;
-    color: #0B1E36 !important;
-    border: 1px solid #CBD5E1 !important;
+div[data-testid="stTextInput"] input {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
     border-radius: 8px !important;
-}
+}}
 
-div[data-testid="stTextInput"] input:focus {
-    border-color: #00457C !important;
-    box-shadow: 0 0 0 2px rgba(0, 69, 124, 0.15) !important;
-}
+div[data-testid="stTextInput"] input:focus {{
+    border-color: {SIN_COLORS["azul"]} !important;
+    box-shadow: 0 0 0 2px rgba(0, 98, 157, 0.18) !important;
+}}
 
 [data-testid="stMain"] button[kind="primary"],
 [data-testid="stMain"] [data-testid="baseButton-primary"],
 [data-testid="stMain"] [data-testid="stFormSubmitButton"] button,
-[data-testid="stMain"] [data-testid="stDownloadButton"] button {
-    background-color: #00457C !important;
-    color: #FFFFFF !important;
+[data-testid="stMain"] [data-testid="stDownloadButton"] button {{
+    background-color: {SIN_COLORS["azul"]} !important;
+    color: {SIN_COLORS["branco"]} !important;
     border: none !important;
-    border-bottom: 3px solid #D01E28 !important;
+    border-bottom: 3px solid {SIN_COLORS["vermelho"]} !important;
     border-radius: 8px !important;
-    font-weight: 600 !important;
+    font-weight: 700 !important;
     padding: 0.55rem 1.2rem !important;
     transition: all 0.2s ease !important;
-}
+}}
 
 [data-testid="stMain"] button[kind="primary"] *,
 [data-testid="stMain"] [data-testid="baseButton-primary"] *,
 [data-testid="stMain"] [data-testid="stFormSubmitButton"] button *,
-[data-testid="stMain"] [data-testid="stDownloadButton"] button * {
-    color: #FFFFFF !important;
-}
+[data-testid="stMain"] [data-testid="stDownloadButton"] button * {{
+    color: {SIN_COLORS["branco"]} !important;
+}}
 
 [data-testid="stMain"] button[kind="primary"]:hover,
 [data-testid="stMain"] [data-testid="baseButton-primary"]:hover,
 [data-testid="stMain"] [data-testid="stFormSubmitButton"] button:hover,
-[data-testid="stMain"] [data-testid="stDownloadButton"] button:hover {
-    background-color: #00335E !important;
-    border-bottom-color: #F37021 !important;
-}
+[data-testid="stMain"] [data-testid="stDownloadButton"] button:hover {{
+    background-color: {SIN_COLORS["azul_hover"]} !important;
+    border-bottom-color: {SIN_COLORS["laranja"]} !important;
+}}
 
 /* Abas (Tabs) */
-button[data-baseweb="tab"] {
-    font-weight: 600 !important;
-    color: #475569 !important;
-}
+button[data-baseweb="tab"] {{
+    font-weight: 700 !important;
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+}}
 
-button[data-baseweb="tab"] * {
+button[data-baseweb="tab"] * {{
     color: inherit !important;
-}
+}}
 
-button[data-baseweb="tab"][aria-selected="true"] {
-    color: #00457C !important;
-}
+button[data-baseweb="tab"][aria-selected="true"] {{
+    color: {SIN_COLORS["azul"]} !important;
+}}
 
-div[data-baseweb="tab-highlight"] {
-    background-color: #F37021 !important;
-}
+div[data-baseweb="tab-highlight"] {{
+    background-color: {SIN_COLORS["laranja"]} !important;
+}}
 
 /* Métricas e Alertas */
-[data-testid="stMetric"] {
-    background-color: #FFFFFF !important;
-    border: 1px solid #E2E8F0 !important;
-    border-top: 3px solid #F37021 !important;
-    border-bottom: 3px solid #D01E28 !important;
+[data-testid="stMetric"] {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
+    border-top: 3px solid {SIN_COLORS["laranja"]} !important;
+    border-bottom: 3px solid {SIN_COLORS["vermelho"]} !important;
     border-radius: 10px !important;
     padding: 14px 18px !important;
-}
+}}
 
-[data-testid="stMetricLabel"] p {
-    color: #64748B !important;
-    font-weight: 600 !important;
-}
+[data-testid="stMetricLabel"] p {{
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    font-weight: 700 !important;
+}}
 
-[data-testid="stMetricValue"] div {
-    color: #0B1E36 !important;
+[data-testid="stMetricValue"] div {{
+    color: {SIN_COLORS["azul"]} !important;
     font-weight: 800 !important;
-}
+}}
 
 [data-testid="stAlert"] p,
-[data-testid="stAlert"] span {
-    color: #0B1E36 !important;
-}
+[data-testid="stAlert"] span {{
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+}}
 </style>
 """
-
-SIN_LOGIN_ONLY_CSS = """
-<style>
-section[data-testid="stSidebar"],
-[data-testid="collapsedControl"],
-[data-testid="stSidebarCollapsedControl"] {
-    display: none !important;
-}
-
-.block-container {
-    max-width: 1180px !important;
-    padding-top: 5.5rem !important;
-    padding-bottom: 2.5rem !important;
-}
-
-/* Oculta cartões de cabeçalho externos na tela de login para exibir apenas o card de autenticação */
-.sin-header-card,
-[data-testid="stMainBlockContainer"] div[style*="border-top: 4px"],
-[data-testid="stMainBlockContainer"] div[style*="border-top:4px"] {
-    display: none !important;
-}
-
-/* Garante proporção equilibrada do card de login independente das colunas internas */
-div[data-testid="stForm"] {
-    width: 100% !important;
-    min-width: 380px !important;
-    max-width: 450px !important;
-    margin: 0 auto !important;
-    padding: 32px 32px 28px 32px !important;
-    box-shadow: 0 8px 24px rgba(11, 30, 54, 0.08) !important;
-}
-
-div[data-testid="stForm"] h1,
-div[data-testid="stForm"] h2,
-div[data-testid="stForm"] h3 {
-    font-size: 24px !important;
-    line-height: 1.25 !important;
-    white-space: nowrap !important;
-    margin-bottom: 18px !important;
-}
-
-div[data-testid="stForm"] [data-testid="stFormSubmitButton"] button {
-    width: 100% !important;
-    margin-top: 0.5rem !important;
-}
-
-@media (max-width: 480px) {
-    div[data-testid="stForm"] {
-        min-width: 92vw !important;
-        padding: 24px 20px !important;
-    }
-    div[data-testid="stForm"] h1,
-    div[data-testid="stForm"] h2,
-    div[data-testid="stForm"] h3 {
-        font-size: 20px !important;
-        white-space: normal !important;
-    }
-}
-</style>
-"""
-
 st.markdown(SIN_CSS, unsafe_allow_html=True)
 
 
-@st.cache_data(show_spinner=False)
-def get_repo_logo_data_uri() -> str:
-    """Localiza a logo oficial da S.I.N. salva no repositório."""
-    exts = (".png", ".jpg", ".jpeg", ".svg", ".webp")
-    search_dirs = [".", "assets", "images", "img", "static", "pages"]
-    candidates = []
+# ==============================================================================
+# CARREGAMENTO DAS LOGOS OFICIAIS DO REPOSITÓRIO (BRANDBOOK PÁGS. 24-31 & 44)
+# - Prioritária (Colorida Horizontal): fundos claros (#FFFFFF / #D8D4D7)
+# - Auxiliar 1 (Branca Horizontal):    fundos coloridos (#00629D Azul S.I.N.)
+# - Auxiliar 2 (Azul Horizontal):      fundos claros alternativos
+# - Auxiliar 3 (Cinza Horizontal):     fundos claros monocromáticos
+# ==============================================================================
+LOGO_MAP_BRANDBOOK = {
+    "colorido": [
+        "s.i.n.-logo-rgb-colorido.png",
+        "s.i.n.-logo-rgb-colorido (1).png",
+        "s.i.n.-logo-rgb-azul (1).png",
+    ],
+    "branco": [
+        "s.i.n.-logo-rgb-branco.png",
+        "s.i.n.-logo-rgb-branco-vert.png",
+    ],
+    "azul": [
+        "s.i.n.-logo-rgb-azul (1).png",
+        "s.i.n.-logo-rgb-azul-vert.png",
+    ],
+    "cinza": [
+        "s.i.n.-logo-rgb-cinza.png",
+        "s.i.n.-logo-rgb-cinza-vert.png",
+    ],
+}
 
+
+@st.cache_data(show_spinner=False)
+def get_repo_logo_data_uri(variante: str = "colorido") -> str:
+    """Carrega o arquivo original da logo S.I.N. do repositório conforme o contraste do fundo."""
+    preferred = LOGO_MAP_BRANDBOOK.get(variante, LOGO_MAP_BRANDBOOK["colorido"])
+    search_dirs = [".", "assets", "images", "img", "static", "pages"]
+
+    for fname in preferred:
+        for d in search_dirs:
+            path = os.path.join(d, fname) if d != "." else fname
+            if os.path.isfile(path):
+                try:
+                    with open(path, "rb") as f:
+                        raw = f.read()
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    return f"data:image/png;base64,{b64}"
+                except Exception:
+                    continue
+
+    # Fallback para qualquer arquivo original da logo S.I.N. no diretório
+    exts = (".png", ".jpg", ".jpeg", ".svg", ".webp")
     for d in search_dirs:
         if not os.path.isdir(d):
             continue
-        for fname in os.listdir(d):
+        for fname in sorted(os.listdir(d)):
             low = fname.lower()
-            if low.endswith(exts):
-                full_path = os.path.join(d, fname)
-                priority = 0 if ("sin" in low or "logo" in low) else 1
-                candidates.append((priority, len(fname), full_path))
-
-    candidates.sort()
-    for _, _, path in candidates:
-        try:
-            with open(path, "rb") as f:
-                raw = f.read()
-            ext = os.path.splitext(path)[1].lower()
-            mime = (
-                "image/svg+xml"
-                if ext == ".svg"
-                else ("image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}")
-            )
-            b64 = base64.b64encode(raw).decode("ascii")
-            return f"data:{mime};base64,{b64}"
-        except Exception:
-            continue
+            if low.endswith(exts) and ("s.i.n." in low or "sin" in low or "logo" in low):
+                path = os.path.join(d, fname)
+                try:
+                    with open(path, "rb") as f:
+                        raw = f.read()
+                    ext = os.path.splitext(path)[1].lower()
+                    mime = (
+                        "image/svg+xml"
+                        if ext == ".svg"
+                        else ("image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}")
+                    )
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    return f"data:{mime};base64,{b64}"
+                except Exception:
+                    continue
     return ""
 
 
 def get_repo_logo_html() -> str:
-    uri = get_repo_logo_data_uri()
+    uri = get_repo_logo_data_uri("colorido")
     if uri:
-        return f'<div class="sin-logo-wrap"><img src="{uri}" alt="S.I.N."></div>'
-    return '<div class="sin-logo-wrap"><span style="font-weight:800;font-size:16px;color:#00457C;letter-spacing:0.06em;">S. I. N.</span></div>'
+        return f'<div class="sin-logo-wrap"><img src="{uri}" alt="S.I.N. Implant System"></div>'
+    return (
+        f'<div class="sin-logo-wrap">'
+        f'<span style="font-weight:800;font-size:18px;color:{SIN_COLORS["azul"]};letter-spacing:0.08em;">S. I. N.</span>'
+        f'</div>'
+    )
+
+
+def render_sidebar_logo():
+    uri = get_repo_logo_data_uri("branco")
+    if uri:
+        st.sidebar.markdown(
+            f'<div class="sin-sidebar-logo"><img src="{uri}" alt="S.I.N. Implant System"></div>',
+            unsafe_allow_html=True,
+        )
 
 
 def render_sin_header(titulo: str, subtitulo: str):
     logo_html = get_repo_logo_html()
     html_card = (
         f'<div class="sin-header-card">'
+        f'<div class="sin-header-top">'
+        f'<div class="sin-header-info">'
         f'<div class="sin-badge">S.I.N. IMPLANT SYSTEM &bull; CONTAS A RECEBER</div>'
         f'<h1 class="sin-title">{titulo}</h1>'
         f'<p class="sin-subtitle">{subtitulo}</p>'
+        f'</div>'
         f'{logo_html}'
+        f'</div>'
+        f'<div class="sin-acronym-bar">'
+        f'<div class="sin-acronym-text">'
+        f'Soluções <span class="plus">+</span> Inovações <span class="eq">=</span> Novos Sorrisos'
+        f'</div>'
+        f'<div>Portal Financeiro &bull; Uso Interno</div>'
+        f'</div>'
         f'</div>'
     )
     st.markdown(html_card, unsafe_allow_html=True)
@@ -500,6 +593,13 @@ MESES_PT = {
 }
 
 CONTAS_BANDEIRAS_FBL5N = {"123321", "123324", "123326", "123323"}  # Master, Visa, Elo, Amex
+
+DEPARA_CONTAS_PADRAO = {
+    "AMEX": "112023",
+    "VISA": "112025",
+    "MASTER": "112026",
+    "ELO": "112028",
+}
 
 # Estabelecimentos Comerciais (EC) conhecidos da GetNet
 EC_GETNET_PAYGO = "1426773"
@@ -596,8 +696,8 @@ def clean_auth(v) -> str:
 
 def card_match_score(card_a: str, card_b: str) -> int:
     """
-    Compara dois números de cartão mascarados (ex.: '544731******1234' vs '544731XXXXXX1234' ou '****1234'):
-      - 100: sequência completa de dígitos visíveis idêntica (ex.: BIN 6 dígitos + últimos 4 dígitos)
+    Compara dois números de cartão mascarados:
+      - 100: sequência completa de dígitos visíveis idêntica (BIN + últimos 4 dígitos)
       - 80: primeiros 4 dígitos + últimos 4 dígitos idênticos
       - 60: últimos 4 dígitos idênticos
       - 0: incompatível ou vazio
@@ -626,7 +726,6 @@ def format_date_br(v, default_str: str = "") -> str:
     if not s:
         return default_str
 
-    # 1. Serial numérico do Excel (ex.: 46361 ou 46361.5892)
     if re.fullmatch(r"\d{5}(?:\.\d+)?", s):
         try:
             serial_days = float(s)
@@ -636,28 +735,24 @@ def format_date_br(v, default_str: str = "") -> str:
         except Exception:
             pass
 
-    # 2. Formato ISO no início (YYYY-MM-DD ou YYYY/MM/DD, com ou sem horário)
     m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
     if m_iso:
         ano, mes, dia = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
         if 1 <= mes <= 12 and 1 <= dia <= 31:
             return f"{dia:02d}/{mes:02d}/{ano:04d}"
 
-    # 3. Formato brasileiro no início (DD/MM/YYYY, DD-MM-YYYY ou DD.MM.YYYY)
     m_br = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", s)
     if m_br:
         dia, mes, ano = int(m_br.group(1)), int(m_br.group(2)), int(m_br.group(3))
         if 1 <= mes <= 12 and 1 <= dia <= 31:
             return f"{dia:02d}/{mes:02d}/{ano:04d}"
 
-    # 4. Formato curto com ano em 2 dígitos (DD/MM/YY)
     m_short = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})(?:\s|T|$)", s)
     if m_short:
         dia, mes, ano2 = int(m_short.group(1)), int(m_short.group(2)), int(m_short.group(3))
         if 1 <= mes <= 12 and 1 <= dia <= 31:
             return f"{dia:02d}/{mes:02d}/{2000 + ano2:04d}"
 
-    # 5. Fallback via pandas
     try:
         dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
         if pd.notna(dt):
@@ -686,6 +781,43 @@ def parse_brl_float(v) -> float:
         return 0.0 if (math.isnan(val) or math.isinf(val)) else val
     except Exception:
         return 0.0
+
+
+def parse_brl_decimal(v) -> Decimal:
+    if v is None:
+        return Decimal("0.00")
+    if isinstance(v, Decimal):
+        return v
+    if isinstance(v, (int, float)):
+        val = float(v)
+        if math.isnan(val) or math.isinf(val):
+            return Decimal("0.00")
+        return Decimal(str(round(val, 2)))
+    s = safe_str(v).replace("R$", "").replace(" ", "")
+    if not s or s == "-":
+        return Decimal("0.00")
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return Decimal(s).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except Exception:
+        return Decimal("0.00")
+
+
+def format_sap_brl(val: Decimal) -> str:
+    q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    neg = q < 0
+    q_abs = abs(q)
+    inteira, centavos = f"{q_abs:.2f}".split(".")
+    partes = []
+    while len(inteira) > 3:
+        partes.append(inteira[-3:])
+        inteira = inteira[:-3]
+    partes.append(inteira)
+    inteira_fmt = ".".join(reversed(partes))
+    return f"-{inteira_fmt},{centavos}" if neg else f"{inteira_fmt},{centavos}"
 
 
 def parse_int_safe(v, default: int = 1) -> int:
@@ -838,10 +970,9 @@ def fast_read_excel_xml(
     if not all_rows:
         return pd.DataFrame()
 
-    # Detecta automaticamente a linha de cabeçalho (ex.: GetNet CARTÕES)
     resolved_header_row = header_row
     if auto_header_keywords:
-        for r_num, r_dict in all_rows[:30]:
+        for r_num, r_dict in all_rows[:35]:
             row_joined = " | ".join(norm_text(v) for v in r_dict.values() if safe_str(v))
             if any(kw in row_joined for kw in auto_header_keywords):
                 resolved_header_row = r_num
@@ -939,30 +1070,98 @@ def resolve_sap_id(sap_index, doc="", nome="", email=""):
 
 
 def index_controlpay(cp_bytes: bytes):
+    """
+    Retorna (by_auth, by_nsu, entries_list):
+      - by_auth e by_nsu: comportamento original intacto para todas as operações.
+      - entries_list: usado EXCLUSIVAMENTE como fallback para o EC 1426773 (GetNet x PayGo)
+        cruzando por Valor + Bandeira + Parcelas para localizar o ID SAP do Cliente.
+    """
     df_cp = fast_read_excel_xml(cp_bytes, sheet_idx=1, header_row=1)
-    by_auth, by_nsu = {}, {}
-    for _, r in df_cp.iterrows():
+    by_auth, by_nsu, entries = {}, {}, []
+    if df_cp is None or df_cp.empty:
+        return by_auth, by_nsu, entries
+
+    for idx, r in df_cp.iterrows():
         au = clean_auth(get_row_val(r, "Token/ Referência", "Token/Referência", "Autorização"))
         nsu = clean_digits(get_row_val(r, "NSU/TID", "NSU"))
         cli_raw = get_row_val(r, "Cliente")
         m_doc = re.search(r"\(([\d\.\-\/]+)\)\s*(.*)", cli_raw)
-        doc_cp = clean_digits(m_doc.group(1)) if m_doc else ""
+        doc_cp = clean_digits(m_doc.group(1)) if m_doc else clean_digits(get_row_val(r, "CPF/CNPJ", "Documento"))
         nom_cp = m_doc.group(2).strip() if m_doc else cli_raw.strip()
-        ent = {"doc": doc_cp, "nome": nom_cp, "auth": au}
+
+        val_cp = round(abs(parse_brl_float(get_row_val(r, "Valor", "Valor Bruto", "Valor Total", contains_keywords=["VALOR"]))), 2)
+        brand_cp = norm_brand(get_row_val(r, "Bandeira", "Produto", "Forma de Pagamento", contains_keywords=["BANDEIRA"]))
+        parc_cp = max(1, parse_int_safe(get_row_val(r, "Parcelas", "Qtd. Parcelas", "Nº Parcelas", contains_keywords=["PARCELA"]), default=1))
+        dt_cp = format_date_br(get_row_val(r, "Data", "Data da Venda", "Data Transação", contains_keywords=["DATA"]), "")
+        ec_cp = extract_known_ec(get_row_val(r, "Estabelecimento", "EC", contains_keywords=["ESTABELECIMENTO"]))
+
+        ent = {
+            "idx": idx,
+            "doc": doc_cp,
+            "nome": nom_cp,
+            "auth": au,
+            "nsu": nsu,
+            "val": val_cp,
+            "brand": brand_cp,
+            "parcelas": parc_cp,
+            "dt_br": dt_cp,
+            "ec": ec_cp,
+            "used_ec1426773": False,
+        }
+        entries.append(ent)
         if au:
             by_auth[au] = ent
             by_auth[au.lstrip("0")] = ent
         if nsu:
             by_nsu[nsu] = ent
             by_nsu[nsu.lstrip("0")] = ent
-    return by_auth, by_nsu
+    return by_auth, by_nsu, entries
+
+
+def match_controlpay_ec1426773(cp_entries: list, val: float, brand: str, parcelas, dt_br: str = ""):
+    """
+    Regra exclusiva para EC 1426773 (GetNet x PayGo):
+    Cruza ControlPay x PayGo x Base ID SAP por Valor + Bandeira + Parcelas.
+    """
+    if not cp_entries:
+        return None
+    val_abs = round(abs(val), 2)
+    if val_abs <= 0:
+        return None
+    brand_target = norm_brand(brand)
+    parc_target = max(1, parse_int_safe(parcelas, default=1))
+
+    cands = []
+    for ent in cp_entries:
+        if not (ent["doc"] or ent["nome"]):
+            continue
+        val_diff = abs(ent["val"] - val_abs)
+        if val_diff > 0.05:
+            continue
+        if brand_target != "Outro" and ent["brand"] != "Outro" and ent["brand"] != brand_target:
+            continue
+        if ent["parcelas"] != parc_target:
+            continue
+
+        used_rank = 1 if ent["used_ec1426773"] else 0
+        ec_rank = 0 if ent["ec"] == EC_GETNET_PAYGO else 1
+        date_rank = 0 if (dt_br and ent["dt_br"] == dt_br) else 1
+        exact_val_rank = 0 if val_diff <= 0.01 else 1
+        cands.append((used_rank, ec_rank, exact_val_rank, date_rank, ent["idx"], ent))
+
+    if not cands:
+        return None
+    cands.sort(key=lambda x: x[:5])
+    best = cands[0][5]
+    best["used_ec1426773"] = True
+    return best
 
 
 class AcquirerReconciler:
     """
     Indexa estritamente os registros reais (Confirmados e Cancelados) de Stone (Report)
     e GetNet (CARTÕES). Respeita os ECs da GetNet:
-      - 1426773 -> PayGo (cruza com PayGo por Valor + Bandeira + Número do Cartão, pois não há NSU/AUT no PayGo)
+      - 1426773 -> PayGo (cruza com PayGo por Valor + Bandeira + Número do Cartão)
       - 4374425 -> Filiais Bauru (SAP 800921)
       - 9529899 -> PayGo (quando na base PayGo) ou Pagar.Me Matriz (quando na base Pagar.Me)
     """
@@ -975,7 +1174,6 @@ class AcquirerReconciler:
         self.by_acq_auth = {}
         self.by_acq_nsu = {}
 
-        # 1. Indexa Stone (Report) — Confirmadas e Canceladas
         if df_stone is not None and not df_stone.empty:
             for _, r in df_stone.iterrows():
                 st_class = classify_transaction_status(get_row_val(r, "ULTIMO STATUS", "STATUS"))
@@ -1011,7 +1209,6 @@ class AcquirerReconciler:
                 }
                 self._add_item(item)
 
-        # 2. Indexa GetNet (CARTÕES) — Confirmadas e Canceladas reais do arquivo
         if df_getnet is not None and not df_getnet.empty:
             for _, r in df_getnet.iterrows():
                 st_class = classify_transaction_status(
@@ -1112,7 +1309,6 @@ class AcquirerReconciler:
                 )
                 bandeira_raw = get_row_val(r, "BANDEIRA", contains_keywords=["BANDEIRA"])
 
-                # Para EC 1426773 (PayGo), permite indexar mesmo sem AUT/CV desde que haja valor/cartão
                 if not auth and not cv and val <= 0 and not card:
                     continue
 
@@ -1139,7 +1335,6 @@ class AcquirerReconciler:
 
     def _add_item(self, item: dict):
         self.items.append(item)
-        # EC 4374425 (Filiais Bauru) não entra nos índices de cruzamento PayGo / Pagar.Me
         if item["is_bauru_4374425"]:
             return
 
@@ -1180,11 +1375,6 @@ class AcquirerReconciler:
 
     @staticmethod
     def _pick_unmatched(cands, source_platform: str, st_class: str = "", val: float = None):
-        """
-        Seleciona candidato não pareado respeitando a afinidade do EC da GetNet:
-          - PayGo -> prefere EC 1426773 (e evita roubar EC 9529899 se houver 1426773)
-          - Pagar.Me -> prefere EC 9529899 (e não pega EC 1426773 que é exclusivo PayGo)
-        """
         if not cands:
             return None
 
@@ -1192,7 +1382,6 @@ class AcquirerReconciler:
         for c in cands:
             if c["matched"] or c["is_bauru_4374425"]:
                 continue
-            # EC 1426773 é sempre PayGo (nunca Pagar.Me)
             if source_platform == "Pagar.Me" and c["ec"] == EC_GETNET_PAYGO:
                 continue
             valid.append(c)
@@ -1262,7 +1451,6 @@ class AcquirerReconciler:
         val_abs = round(abs(val), 2) if val is not None else None
         hit = None
 
-        # Nível 1 (Estrito): Adquirente + Auth + NSU
         for a in auths:
             for n in nsus:
                 hit = self._pick_unmatched(
@@ -1276,7 +1464,6 @@ class AcquirerReconciler:
             if hit:
                 break
 
-        # Nível 2 (Estrito): Adquirente + Auth + Data + Valor
         if not hit and dt_br and val_abs is not None:
             for a in auths:
                 hit = self._pick_unmatched(
@@ -1288,7 +1475,6 @@ class AcquirerReconciler:
                 if hit:
                     break
 
-        # Nível 3 (Estrito): Adquirente + NSU + Data + Valor
         if not hit and dt_br and val_abs is not None:
             for n in nsus:
                 hit = self._pick_unmatched(
@@ -1305,7 +1491,6 @@ class AcquirerReconciler:
                 hit["matched"] = True
             return hit
 
-        # Nível 4 (Fallback): Adquirente + Auth (validando valor se disponível)
         if not hit:
             for a in auths:
                 hit = self._pick_unmatched(
@@ -1317,7 +1502,6 @@ class AcquirerReconciler:
                 if hit:
                     break
 
-        # Nível 5 (Fallback): Adquirente + NSU (validando valor se disponível)
         if not hit:
             for n in nsus:
                 hit = self._pick_unmatched(
@@ -1344,8 +1528,7 @@ class AcquirerReconciler:
     ):
         """
         Regra específica EC 1426773 (GetNet) x PayGo:
-        Como não há NSU e Código de Autorização no PayGo para esse EC,
-        cruza sempre por: Valor + Bandeira + Número do Cartão.
+        Cruza sempre por Valor + Bandeira + Número do Cartão.
         """
         val_abs = round(abs(val), 2)
         brand_target = norm_brand(brand)
@@ -1357,22 +1540,18 @@ class AcquirerReconciler:
             if prefer_ec_1426773 and it["ec"] not in (EC_GETNET_PAYGO, ""):
                 continue
 
-            # 1. Valor (tolerância de R$ 0,05)
             val_diff = abs(it["val"] - val_abs)
             if val_diff > 0.05:
                 continue
 
-            # 2. Bandeira normalizada (Master, Visa, Elo, Amex...)
             if brand_target != "Outro" and it["brand_norm"] != "Outro":
                 if it["brand_norm"] != brand_target:
                     continue
 
-            # 3. Número do cartão (BIN + últimos 4 ou últimos 4)
             c_score = card_match_score(card, it["card"])
             if c_score <= 0:
                 continue
 
-            # Pontuação para desempatar caso haja mais de um candidato
             ec_rank = 0 if it["ec"] == EC_GETNET_PAYGO else 1
             date_rank = 0 if (dt_br and it["dt_br"] == dt_br) else 1
             status_rank = 0 if (st_class and it["status"] == st_class) else 1
@@ -1390,7 +1569,6 @@ class AcquirerReconciler:
         return best
 
     def get_unmatched_getnet_bauru(self):
-        """Retorna todas as vendas (Confirmadas e Canceladas) da GetNet EC 4374425 (Filiais Bauru)."""
         res = []
         for it in self.items:
             if not it["matched"] and it["acq"] == "GetNet" and it["is_bauru_4374425"]:
@@ -1568,12 +1746,10 @@ def build_registro(
     # Sempre que Adquirente for Pagarme, Plataforma é Filiais
     plat_norm = "Filiais" if norm_text(acq_norm) == "PAGARME" else safe_str(plataforma)
 
-    # Preserva exatamente os códigos reais (nunca inventa número para PEDIDOS)
     ped_final = clean_auth(auth_code)
     ref1_final = clean_auth(nsu)
     ref2_final = clean_auth(ref_host2_override) or ref1_final
 
-    # Datas sempre no padrão dd/mm/aaaa
     data_lanc_br = format_date_br(data_lanc, datetime.date.today().strftime("%d/%m/%Y"))
     data_venda_br = format_date_br(data_venda, data_lanc_br)
 
@@ -1647,6 +1823,460 @@ def build_registro(
 
 
 # ==============================================================================
+# MOTOR DE BATIMENTO E GERAÇÃO DE VBSCRIPT PARA TRANSAÇÃO SAP FB75
+# ==============================================================================
+def _vbs_escape(s: str) -> str:
+    return safe_str(s).replace('"', '""').replace("\r", " ").replace("\n", " ")
+
+
+def _rateio_parcelas_decimal(valor_total: Decimal, qtd_parcelas: int) -> list:
+    n = max(1, int(qtd_parcelas))
+    total_q = abs(valor_total).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if total_q <= Decimal("0.00"):
+        return []
+    base_parc = (total_q / Decimal(n)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    parcelas_list = [base_parc] * n
+    soma_parcial = sum(parcelas_list[:-1], Decimal("0.00"))
+    ultima = (total_q - soma_parcial).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    parcelas_list[-1] = ultima
+    return parcelas_list
+
+
+def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> dict:
+    """Indexa o extrato analítico (CSV/XLSX) por Número de Autorização para batimento cruzado FB75."""
+    by_auth = {}
+    if df_ext is None or df_ext.empty:
+        return by_auth
+
+    for _, r in df_ext.iterrows():
+        auth = clean_auth(
+            get_row_val(
+                r,
+                "NÚMERO DE AUTORIZAÇÃO",
+                "NUMERO DE AUTORIZACAO",
+                "NÚMERO DE AUTORIZAÇÃO (AUT)",
+                "CÓDIGO DE AUTORIZAÇÃO",
+                "CODIGO DE AUTORIZACAO",
+                "Acquirer_Authorization_Code",
+                "Authorization_Code",
+                "PEDIDOS",
+                contains_keywords=["AUTORIZACAO"],
+            )
+        )
+        if not auth:
+            continue
+
+        cv_raw = get_row_val(
+            r,
+            "Nº DO COMPROVANTE DE VENDAS",
+            "NUMERO DO COMPROVANTE DE VENDAS",
+            "NÚMERO DO COMPROVANTE DE VENDAS (CV)",
+            "STONE ID",
+            "NSU",
+            "REF. HOST2",
+            contains_keywords=["COMPROVANTE"],
+        )
+        cv_digits = clean_digits(cv_raw)
+        dt_venda = format_date_br(
+            get_row_val(
+                r,
+                "DATA DA VENDA",
+                "DATA/HORA DA VENDA",
+                "Created_Date",
+                "TRANSACAO",
+                contains_keywords=["DATA", "VENDA"],
+            ),
+            "",
+        )
+        prev_pgto = format_date_br(
+            get_row_val(
+                r,
+                "PREVISÃO DE PAGAMENTO",
+                "PREVISAO DE PAGAMENTO",
+                "DATA PREVISTA",
+                "VENCIMENTO",
+                contains_keywords=["PREVISAO"],
+            ),
+            dt_venda,
+        )
+        operadora = norm_text(
+            norm_adquirente(
+                get_row_val(
+                    r,
+                    "OPERADORA DO CARTÃO",
+                    "OPERADORA DO CARTAO",
+                    "ADQUIRENTE",
+                    "Acquirer",
+                    contains_keywords=["OPERADORA"],
+                )
+            )
+        )
+        val_bruto = parse_brl_decimal(
+            get_row_val(r, "VALOR BRUTO", "VALOR DA PARCELA", "VALOR", contains_keywords=["VALOR"])
+        )
+        if val_bruto == Decimal("0.00"):
+            cents_raw = get_row_val(r, "Paid_Amount_In_Cents", "Amount_In_Cents")
+            if cents_raw:
+                val_bruto = (parse_brl_decimal(cents_raw) / Decimal("100")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+
+        item = {
+            "auth": auth,
+            "cv10": cv_digits[:10] if cv_digits else "",
+            "dt_venda": dt_venda,
+            "prev_pgto": prev_pgto or dt_venda,
+            "operadora": operadora,
+            "val_bruto": abs(val_bruto),
+        }
+        by_auth.setdefault(auth, []).append(item)
+        if auth.lstrip("0") and auth.lstrip("0") != auth:
+            by_auth.setdefault(auth.lstrip("0"), []).append(item)
+
+    return by_auth
+
+
+def build_fb75_lote_e_vbs(
+    df_dados: pd.DataFrame,
+    df_extrato_ext: pd.DataFrame = None,
+    empresa_sap: str = "1000",
+    status_alvo: str = "Creditar",
+    exigir_confirmada: bool = True,
+    modo_execucao: str = "Gravar Definitivo (Ctrl+S)",
+    depara_contas: dict = None,
+):
+    contas_map = {norm_text(k): safe_str(v) for k, v in (depara_contas or DEPARA_CONTAS_PADRAO).items()}
+    usar_batimento_ext = df_extrato_ext is not None and not df_extrato_ext.empty
+    ext_by_auth = _indexar_extrato_operadora_fb75(df_extrato_ext) if usar_batimento_ext else {}
+
+    lotes_validos = []
+    divergencias = []
+    total_linhas_grade = 0
+    valor_total_lote = Decimal("0.00")
+
+    for idx, r in df_dados.iterrows():
+        linha_num = idx + 1
+        st_contabil = get_row_val(r, "STATUS")
+        st_trans = get_row_val(r, "STATUS TRANSACAO")
+        sap_raw = get_row_val(r, "SAP")
+        sap_id = parse_int_safe(sap_raw, 0)
+        pedido = clean_auth(get_row_val(r, "PEDIDOS"))[:16]
+        val_dec = parse_brl_decimal(get_row_val(r, "VALOR"))
+        bandeira_raw = get_row_val(r, "BANDEIRA")
+        brand_key = norm_text(norm_brand(bandeira_raw))
+        conta_razao = contas_map.get(brand_key, "")
+        parcelas_qtd = max(1, parse_int_safe(get_row_val(r, "PARCELAS"), default=1))
+        dt_trans = format_date_br(get_row_val(r, "TRANSACAO"), datetime.date.today().strftime("%d/%m/%Y"))
+        adq_norm = norm_text(norm_adquirente(get_row_val(r, "ADQUIRENTE")))
+        ref_host2_digits = clean_digits(get_row_val(r, "REF. HOST2", "REF HOST2"))
+        ref_host2_10 = ref_host2_digits[:10] if ref_host2_digits else ""
+
+        if status_alvo and norm_text(st_contabil) != norm_text(status_alvo):
+            continue
+        if exigir_confirmada and norm_text(st_trans) != "CONFIRMADA":
+            continue
+
+        motivos = []
+        if sap_id <= 0:
+            motivos.append("ID SAP inválido ou ausente")
+        if not pedido:
+            motivos.append("PEDIDOS vazio")
+        if val_dec <= Decimal("0.00"):
+            motivos.append("VALOR zerado ou inválido")
+        if not conta_razao:
+            motivos.append(f"Sem conta contábil para bandeira '{bandeira_raw or '-'}'")
+
+        itens_fmt = []
+        if not motivos and usar_batimento_ext:
+            matches = ext_by_auth.get(pedido) or ext_by_auth.get(pedido.lstrip("0")) or []
+            if not matches:
+                motivos.append("Autorização (PEDIDOS) não encontrada no extrato da adquirente")
+            else:
+                if ref_host2_10:
+                    m_cv = [m for m in matches if m["cv10"] == ref_host2_10]
+                    if not m_cv:
+                        motivos.append(f"Divergência no Comprovante 10 dígitos (XLSM: {ref_host2_10})")
+                    else:
+                        matches = m_cv
+
+                if not motivos and dt_trans:
+                    m_dt = [m for m in matches if not m["dt_venda"] or m["dt_venda"] == dt_trans]
+                    if not m_dt:
+                        motivos.append(f"Data da venda divergente (XLSM: {dt_trans})")
+                    else:
+                        matches = m_dt
+
+                if not motivos and adq_norm:
+                    m_op = [m for m in matches if not m["operadora"] or m["operadora"] == adq_norm]
+                    if not m_op:
+                        motivos.append(f"Operadora divergente (XLSM: {adq_norm})")
+                    else:
+                        matches = m_op
+
+                if not motivos:
+                    matches_sorted = sorted(
+                        matches,
+                        key=lambda x: tuple(reversed((x["prev_pgto"] or dt_trans).split("/"))),
+                    )
+                    soma_ext = sum((m["val_bruto"] for m in matches_sorted), Decimal("0.00"))
+                    if abs(soma_ext - val_dec) > Decimal("0.05"):
+                        motivos.append(
+                            f"Soma bruta divergente (XLSM: {format_sap_brl(val_dec)} vs Extrato: {format_sap_brl(soma_ext)})"
+                        )
+                    elif len(matches_sorted) == parcelas_qtd:
+                        vals_list = [m["val_bruto"] for m in matches_sorted]
+                        diff_cent = (val_dec - sum(vals_list, Decimal("0.00"))).quantize(
+                            Decimal("0.01"), rounding=ROUND_HALF_UP
+                        )
+                        vals_list[-1] = (vals_list[-1] + diff_cent).quantize(
+                            Decimal("0.01"), rounding=ROUND_HALF_UP
+                        )
+                        for p_idx, (m_it, p_val) in enumerate(zip(matches_sorted, vals_list), start=1):
+                            prev_dt = m_it["prev_pgto"] or dt_trans
+                            op_txt = m_it["operadora"] or adq_norm
+                            itens_fmt.append({
+                                "parcela_num": p_idx,
+                                "conta": conta_razao,
+                                "dc": "S",
+                                "valor_fmt": format_sap_brl(p_val),
+                                "atribuicao": f"{brand_key or 'CARTAO'} {prev_dt}"[:18],
+                                "texto_item": re.sub(r"[^A-Z0-9 ]", "", op_txt)[:50],
+                            })
+                    else:
+                        prev_base = matches_sorted[0]["prev_pgto"] or dt_trans
+                        op_txt = matches_sorted[0]["operadora"] or adq_norm
+                        itens_parc = _rateio_parcelas_decimal(val_dec, parcelas_qtd)
+                        for p_idx, p_val in enumerate(itens_parc, start=1):
+                            itens_fmt.append({
+                                "parcela_num": p_idx,
+                                "conta": conta_razao,
+                                "dc": "S",
+                                "valor_fmt": format_sap_brl(p_val),
+                                "atribuicao": f"{brand_key or 'CARTAO'} {prev_base}"[:18],
+                                "texto_item": re.sub(r"[^A-Z0-9 ]", "", op_txt)[:50],
+                            })
+
+        if motivos:
+            divergencias.append({
+                "Linha": linha_num,
+                "SAP": sap_raw,
+                "PEDIDOS": pedido,
+                "ADQUIRENTE": adq_norm,
+                "BANDEIRA": bandeira_raw,
+                "PARCELAS": parcelas_qtd,
+                "VALOR": float(val_dec),
+                "Motivo": "; ".join(motivos),
+            })
+            continue
+
+        if not itens_fmt:
+            itens_parc = _rateio_parcelas_decimal(val_dec, parcelas_qtd)
+            for p_idx, p_val in enumerate(itens_parc, start=1):
+                itens_fmt.append({
+                    "parcela_num": p_idx,
+                    "conta": conta_razao,
+                    "dc": "S",
+                    "valor_fmt": format_sap_brl(p_val),
+                    "atribuicao": f"{brand_key or 'CARTAO'} {dt_trans}"[:18],
+                    "texto_item": re.sub(r"[^A-Z0-9 ]", "", adq_norm)[:50],
+                })
+
+        lotes_validos.append({
+            "linha": linha_num,
+            "cliente": str(sap_id),
+            "data_doc": dt_trans,
+            "data_lanc": dt_trans,
+            "pedido": pedido,
+            "valor_dec": val_dec,
+            "valor_fmt": format_sap_brl(val_dec),
+            "bandeira": brand_key or "CARTAO",
+            "texto_cab": f"CRÉDITO {brand_key or 'CARTAO'}"[:50],
+            "parcelas": parcelas_qtd,
+            "itens": itens_fmt,
+        })
+        total_linhas_grade += len(itens_fmt)
+        valor_total_lote += val_dec
+
+    is_pre_edit = "PRÉ-EDIT" in norm_text(modo_execucao)
+    final_cmd = 'session.findById("wnd[0]/tbar[1]/btn[13]").press' if is_pre_edit else 'session.findById("wnd[0]").sendVKey 11'
+    modo_label = "PRÉ-EDITAR" if is_pre_edit else "GRAVAR DEFINITIVO"
+
+    lines = [
+        "' Gerado automaticamente — Conciliação Adquirentes x SAP (Transação FB75)",
+        "' Empresa SAP: " + _vbs_escape(empresa_sap) + " | Modo: " + _vbs_escape(modo_label),
+        "Option Explicit",
+        "",
+        "Dim SapGuiAuto, objGui, objApp, objConn, session, fso, logFile, logPath, ts",
+        "Dim docCount, okCount, errCount",
+        "",
+        "On Error Resume Next",
+        "Set SapGuiAuto = GetObject(\"SAPGUI\")",
+        "If Err.Number <> 0 Or SapGuiAuto Is Nothing Then",
+        "    MsgBox \"Não foi possível conectar ao SAP GUI. Verifique se o SAP Logon está aberto com Scripting habilitado.\", vbCritical, \"FB75 — S.I.N.\"",
+        "    WScript.Quit 1",
+        "End If",
+        "Set objApp = SapGuiAuto.GetScriptingEngine",
+        "If objApp Is Nothing Or objApp.Children.Count = 0 Then",
+        "    MsgBox \"Nenhuma conexão ativa encontrada no SAP Logon.\", vbCritical, \"FB75 — S.I.N.\"",
+        "    WScript.Quit 1",
+        "End If",
+        "Set objConn = objApp.Children(0)",
+        "If objConn.Children.Count = 0 Then",
+        "    MsgBox \"Nenhuma sessão SAP aberta na conexão ativa.\", vbCritical, \"FB75 — S.I.N.\"",
+        "    WScript.Quit 1",
+        "End If",
+        "Set session = objConn.Children(0)",
+        "On Error GoTo 0",
+        "",
+        "Set fso = CreateObject(\"Scripting.FileSystemObject\")",
+        "ts = Year(Now) & Right(\"0\" & Month(Now), 2) & Right(\"0\" & Day(Now), 2) & \"_\" & Right(\"0\" & Hour(Now), 2) & Right(\"0\" & Minute(Now), 2) & Right(\"0\" & Second(Now), 2)",
+        "logPath = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), \"resultado_fb75_\" & ts & \".txt\")",
+        "Set logFile = fso.CreateTextFile(logPath, True, True)",
+        "logFile.WriteLine \"=== LOG EXECUÇÃO FB75 (" & _vbs_escape(modo_label) & ") - \" & Now() & \" ===\"",
+        "",
+        "docCount = 0 : okCount = 0 : errCount = 0",
+        "",
+        "Sub FecharPopups()",
+        "    Dim i, w",
+        "    For i = 1 To 5",
+        "        On Error Resume Next",
+        "        Set w = session.findById(\"wnd[\" & i & \"]\")",
+        "        If Err.Number = 0 And Not w Is Nothing Then",
+        "            If w.PopupDialogText <> \"\" Or InStr(UCase(w.Text), \"EMPRESA\") > 0 Then",
+        "                w.sendVKey 0",
+        "            End If",
+        "        End If",
+        "        Err.Clear",
+        "        On Error GoTo 0",
+        "    Next",
+        "End Sub",
+        "",
+        "Sub PrepararFB75()",
+        "    session.findById(\"wnd[0]/tbar[0]/okcd\").text = \"/nFB75\"",
+        "    session.findById(\"wnd[0]\").sendVKey 0",
+        "    FecharPopups",
+        "    On Error Resume Next",
+        "    If Not session.findById(\"wnd[1]/usr/ctxtBKPF-BUKRS\") Is Nothing Then",
+        "        session.findById(\"wnd[1]/usr/ctxtBKPF-BUKRS\").text = \"" + _vbs_escape(empresa_sap) + "\"",
+        "        session.findById(\"wnd[1]\").sendVKey 0",
+        "    End If",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "    FecharPopups",
+        "End Sub",
+        "",
+        "Sub PreencherCelulaGrade(techField, visRow, valor)",
+        "    Dim tbl, c, colName",
+        "    If InStr(UCase(techField), \"VALUT\") > 0 Or InStr(UCase(techField), \"TXJCD\") > 0 Then Exit Sub",
+        "    On Error Resume Next",
+        "    Set tbl = session.findById(\"wnd[0]/usr/tabsTAB_MAIN/tabpITEM/ssubITEM_SUB:SAPLFSKB:0100/tblSAPLFSKBTABLE\")",
+        "    If Err.Number = 0 And Not tbl Is Nothing Then",
+        "        For c = 0 To tbl.Columns.Count - 1",
+        "            colName = UCase(tbl.Columns(c).Name)",
+        "            If InStr(colName, UCase(techField)) > 0 And InStr(colName, \"VALUT\") = 0 And InStr(colName, \"TXJCD\") = 0 Then",
+        "                If InStr(colName, \"SHKZG\") > 0 Then",
+        "                    tbl.GetCell(visRow, c).key = valor",
+        "                Else",
+        "                    tbl.GetCell(visRow, c).text = valor",
+        "                End If",
+        "                Err.Clear",
+        "                On Error GoTo 0",
+        "                Exit Sub",
+        "            End If",
+        "        Next",
+        "    End If",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "End Sub",
+        "",
+        "Function SemaforoVerde()",
+        "    Dim ico",
+        "    SemaforoVerde = False",
+        "    On Error Resume Next",
+        "    Set ico = session.findById(\"wnd[0]/usr/cntlD0100_CONTAINER/shellcont/shell/shellcont[0]/shell\")",
+        "    If Err.Number = 0 And Not ico Is Nothing Then",
+        "        If InStr(UCase(ico.GetCellValue(0, \"AMPEL\")), \"S_TL_G\") > 0 Or InStr(UCase(ico.GetCellValue(0, \"AMPEL\")), \"GREEN\") > 0 Then",
+        "            SemaforoVerde = True",
+        "        End If",
+        "    End If",
+        "    If Not SemaforoVerde Then",
+        "        Dim sbTxt",
+        "        sbTxt = UCase(session.findById(\"wnd[0]/sbar\").Text)",
+        "        If InStr(sbTxt, \"ERRO\") = 0 And InStr(sbTxt, \"BLOQUE\") = 0 And InStr(sbTxt, \"FECHAD\") = 0 Then",
+        "            SemaforoVerde = True",
+        "        End If",
+        "    End If",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "End Function",
+        "",
+    ]
+
+    for lote in lotes_validos:
+        lines.append("' ------------------------------------------------------------------------")
+        lines.append(f"' Linha {lote['linha']} | Cliente SAP {lote['cliente']} | Pedido {lote['pedido']} | Valor {lote['valor_fmt']}")
+        lines.append("docCount = docCount + 1")
+        lines.append("PrepararFB75")
+        lines.append("On Error Resume Next")
+        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-ACCNT").text = "{_vbs_escape(lote["cliente"])}"')
+        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-BLDAT").text = "{_vbs_escape(lote["data_doc"])}"')
+        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-BUDAT").text = "{_vbs_escape(lote["data_lanc"])}"')
+        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-XBLNR").text = "{_vbs_escape(lote["pedido"])}"')
+        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-WRBTR").text = "{_vbs_escape(lote["valor_fmt"])}"')
+        lines.append('session.findById("wnd[0]/usr/ctxtINVFO-WAERS").text = "BRL"')
+        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-SGTXT").text = "{_vbs_escape(lote["texto_cab"])}"')
+        lines.append('session.findById("wnd[0]/usr/chkINVFO-XMWST").selected = False')
+
+        for it in lote["itens"]:
+            r_i = it["parcela_num"] - 1
+            lines.append(f'PreencherCelulaGrade "ACGL_ITEM-HKONT", {r_i}, "{_vbs_escape(it["conta"])}"')
+            lines.append(f'PreencherCelulaGrade "ACGL_ITEM-SHKZG", {r_i}, "{_vbs_escape(it["dc"])}"')
+            lines.append(f'PreencherCelulaGrade "ACGL_ITEM-WRBTR", {r_i}, "{_vbs_escape(it["valor_fmt"])}"')
+            lines.append(f'PreencherCelulaGrade "ACGL_ITEM-ZUONR", {r_i}, "{_vbs_escape(it["atribuicao"])}"')
+            lines.append(f'PreencherCelulaGrade "ACGL_ITEM-SGTXT", {r_i}, "{_vbs_escape(it["texto_item"])}"')
+
+        lines.append('session.findById("wnd[0]").sendVKey 0')
+        lines.append("FecharPopups")
+        lines.append("If SemaforoVerde() Then")
+        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM").select')
+        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM/ssubPAYM_SUB:SAPLZFI_FB75:0200/ctxtINVFO-ZLSCH").text = "8"')
+        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL").select')
+        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL/ssubDETAIL_SUB:SAPLFSKB:0100/txtINVFO-ZUONR").text = "CONCILIAÇÃO CAR"')
+        lines.append(f"    {final_cmd}")
+        lines.append('    logFile.WriteLine "OK | Linha " & ' + str(lote["linha"]) + ' & " | Cliente ' + _vbs_escape(lote["cliente"]) + ' | Pedido ' + _vbs_escape(lote["pedido"]) + ' | Msg: " & session.findById("wnd[0]/sbar").Text')
+        lines.append("    okCount = okCount + 1")
+        lines.append("Else")
+        lines.append('    logFile.WriteLine "BLOQUEADO (SEMÁFORO) | Linha " & ' + str(lote["linha"]) + ' & " | Cliente ' + _vbs_escape(lote["cliente"]) + ' | Pedido ' + _vbs_escape(lote["pedido"]) + ' | Msg: " & session.findById("wnd[0]/sbar").Text')
+        lines.append("    errCount = errCount + 1")
+        lines.append("End If")
+        lines.append("Err.Clear")
+        lines.append("On Error GoTo 0")
+
+    lines.extend([
+        "",
+        "logFile.WriteLine \"=== FIM DO LOTE: Total=\" & docCount & \" | OK=\" & okCount & \" | Bloqueados=\" & errCount & \" ===\"",
+        "logFile.Close",
+        "MsgBox \"Execução FB75 concluída!\" & vbCrLf & \"Processados: \" & docCount & \" | Sucesso: \" & okCount & \" | Bloqueados: \" & errCount & vbCrLf & \"Log: \" & logPath, vbInformation, \"FB75 — S.I.N.\"",
+    ])
+
+    return {
+        "vbs_text": "\r\n".join(lines),
+        "lotes_validos": lotes_validos,
+        "divergencias": divergencias,
+        "total_linhas_grade": total_linhas_grade,
+        "valor_total_lote": valor_total_lote,
+        "modo_label": modo_label,
+    }
+
+
+def _df_to_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Divergencias") -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name=sheet_name)
+    return buf.getvalue()
+
+
+# ==============================================================================
 # PÁGINA 1: MONTAR DADOS ADQUIRENTES
 # ==============================================================================
 def pagina_montar_dados_adquirentes():
@@ -1682,7 +2312,7 @@ def pagina_montar_dados_adquirentes():
             else:
                 with st.spinner("Lendo bases, realizando batimentos por EC/adquirente e vinculando ID SAP..."):
                     sap_idx = build_sap_index(f_sap.getvalue())
-                    cp_auth, cp_nsu = index_controlpay(f_cp.getvalue()) if f_cp else ({}, {})
+                    cp_auth, cp_nsu, cp_entries = index_controlpay(f_cp.getvalue()) if f_cp else ({}, {}, [])
                     data_lanc = datetime.date.today().strftime("%d/%m/%Y")
 
                     df_st = (
@@ -1764,7 +2394,6 @@ def pagina_montar_dados_adquirentes():
                                 contains_keywords=["CARTAO"],
                             )
 
-                            # No PayGo: ADQUIRENTE vazia (NaN) ou GetNet = GetNet; Stone_v2 = Stone
                             acq_raw_pg = get_row_val(r, "ADQUIRENTE")
                             acq_req = "GetNet" if acq_raw_pg == "" else norm_adquirente(acq_raw_pg)
 
@@ -1905,8 +2534,7 @@ def pagina_montar_dados_adquirentes():
                             )
 
                     # PASS 3 (Regra EC 1426773 GetNet x PayGo):
-                    # Como não há NSU e Código de Autorização no PayGo para esse EC,
-                    # cruza sempre por Valor + Bandeira + Número do Cartão.
+                    # Cruza sempre por Valor + Bandeira + Número do Cartão.
                     for item_pg in paygo_rows:
                         if item_pg["hit"] is None and item_pg["acq_req"] == "GetNet":
                             item_pg["hit"] = reconciler.match_getnet_by_val_brand_card(
@@ -1929,8 +2557,9 @@ def pagina_montar_dados_adquirentes():
 
                     # ==========================================================
                     # ETAPA B: CONSOLIDAÇÃO PAYGO (PLATAFORMA = 'PayGo' SEMPRE)
-                    # - 6 vendas GetNet (EC 1426773 / 9529899) -> ADQUIRENTE = 'GetNet', PLATAFORMA = 'PayGo'
-                    # - 12 vendas Stone_v2 -> ADQUIRENTE = 'Stone', PLATAFORMA = 'PayGo'
+                    # - Demais regras intactas
+                    # - EXCLUSIVAMENTE para EC 1426773 (GetNet x PayGo): cruza com
+                    #   ControlPay + Base ID SAP por Valor + Bandeira + Parcelas
                     # ==========================================================
                     for item_pg in paygo_rows:
                         r = item_pg["raw"]
@@ -1950,16 +2579,15 @@ def pagina_montar_dados_adquirentes():
                             })
                             continue
 
-                        acq_final = acq_hit["acq"]  # "GetNet" ou "Stone"
+                        acq_final = acq_hit["acq"]
                         auth_search = item_pg["ref_h1"] or item_pg["pedido_pg"] or item_pg["ref_h2"]
-                        auth_final = (
-                            acq_hit["auth"] or auth_search
-                            if acq_final == "GetNet"
-                            else (acq_hit["auth"] or auth_search)
-                        )
+                        auth_final = acq_hit["auth"] or auth_search
                         cartao_final = acq_hit["card"] or item_pg["cartao_pg"]
                         ref1_final = acq_hit["cv"] or item_pg["ref_h1"]
                         ref2_final = acq_hit["cv"] or item_pg["ref_h2"] or ref1_final
+                        bandeira_final = acq_hit["bandeira"] or item_pg["bandeira_pg"]
+                        parcelas_final = acq_hit["parcelas"] or get_row_val(r, "PARCELAS")
+                        dt_final = acq_hit["dt_br"] or item_pg["dt_venda_br"]
                         doc_val = acq_hit["doc"]
                         nom_val = item_pg["nom_val"]
                         st_final = (
@@ -1975,6 +2603,21 @@ def pagina_montar_dados_adquirentes():
                             or cp_auth.get(item_pg["pedido_pg"])
                             or cp_nsu.get(clean_digits(ref2_final))
                         )
+
+                        # REGRA EXCLUSIVA DO EC 1426773 (GetNet x PayGo):
+                        # Cruza ControlPay + Base ID SAP por Valor + Bandeira + Parcelas
+                        is_ec_1426773 = (acq_final == "GetNet" and acq_hit.get("ec") == EC_GETNET_PAYGO)
+                        if is_ec_1426773 and (not cp_hit or norm_text(nom_val) in ("", "SINIMPLANTE")):
+                            cp_ec_hit = match_controlpay_ec1426773(
+                                cp_entries=cp_entries,
+                                val=item_pg["valor"],
+                                brand=bandeira_final,
+                                parcelas=parcelas_final,
+                                dt_br=dt_final,
+                            )
+                            if cp_ec_hit:
+                                cp_hit = cp_ec_hit
+
                         if cp_hit:
                             doc_val = doc_val or cp_hit["doc"]
                             if norm_text(nom_val) in ("", "SINIMPLANTE"):
@@ -1982,14 +2625,14 @@ def pagina_montar_dados_adquirentes():
 
                         reg, alerta = build_registro(
                             plataforma="PayGo",
-                            data_venda=acq_hit["dt_br"] or item_pg["dt_venda_br"],
+                            data_venda=dt_final,
                             auth_code=auth_final,
                             adquirente=acq_final,
                             valor=item_pg["valor"],
                             nsu=ref1_final,
-                            bandeira=acq_hit["bandeira"] or item_pg["bandeira_pg"],
+                            bandeira=bandeira_final,
                             cartao=cartao_final,
-                            parcelas=acq_hit["parcelas"] or get_row_val(r, "PARCELAS"),
+                            parcelas=parcelas_final,
                             metodo_pgto=acq_hit["modalidade"] or get_row_val(r, "METODO PGTO") or get_row_val(r, "PRODUTO"),
                             sap_idx=sap_idx,
                             doc_val=doc_val,
@@ -2002,7 +2645,6 @@ def pagina_montar_dados_adquirentes():
 
                     # ==========================================================
                     # ETAPA C: CONSOLIDAÇÃO PAGAR.ME MATRIZ (PLATAFORMA = 'Pagar.Me')
-                    # Inclui adquirente GetNet (EC 9529899) e Stone com PLATAFORMA = 'Pagar.Me'
                     # ==========================================================
                     for item_pm in pagarme_matriz_rows:
                         r = item_pm["raw"]
@@ -2057,7 +2699,6 @@ def pagina_montar_dados_adquirentes():
 
                     # ==========================================================
                     # ETAPA D: GETNET — ESTABELECIMENTO COMERCIAL 4374425 (FILIAIS BAURU)
-                    # Sempre ADQUIRENTE = 'GetNet', PLATAFORMA = 'Filiais', SAP = 800921
                     # ==========================================================
                     for bauru_item in reconciler.get_unmatched_getnet_bauru():
                         auth_b = bauru_item["auth"]
@@ -2084,7 +2725,6 @@ def pagina_montar_dados_adquirentes():
                         )
                         add_if_unique(reg, alerta, unique_token=f"ACQ_{bauru_item['idx']}")
 
-                    # Eventuais vendas reais da Stone ou GetNet (fora EC 4374425) que não bateram com PayGo/Pagar.me
                     for sobra in reconciler.get_unmatched_acquirer_items():
                         divergencias_batimento.append({
                             "Origem": f"Extrato {sobra['acq']}" + (f" (EC {sobra['ec']})" if sobra.get("ec") else ""),
@@ -2195,612 +2835,32 @@ def pagina_montar_dados_adquirentes():
 
 
 # ==============================================================================
-# PÁGINA 3: LANÇAMENTO FB75 (CONCILIAÇÃO XLSM x CSV -> ROBÔ SAP VBSCRIPT)
+# PÁGINA 3: LANÇAMENTO FB75 (SAP ECC — VBScript)
 # ==============================================================================
-DEPARA_CONTAS_PADRAO_FB75 = {
-    "AMEX": "112023",
-    "VISA": "112025",
-    "MASTER": "112026",
-    "ELO": "112028",
-}
-
-
-def _fb75_vbs_escape(s: str) -> str:
-    return safe_str(s).replace('"', '""').replace("\r", " ").replace("\n", " ")
-
-
-def _fb75_parse_decimal(v) -> Decimal:
-    if v is None:
-        return Decimal("0.00")
-    if isinstance(v, Decimal):
-        return v.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    if isinstance(v, (int, float)):
-        val = float(v)
-        if math.isnan(val) or math.isinf(val):
-            return Decimal("0.00")
-        return Decimal(str(round(val, 2))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    s = safe_str(v).replace("R$", "").replace(" ", "")
-    if not s or s == "-":
-        return Decimal("0.00")
-    if "," in s and "." in s:
-        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
-    elif "," in s:
-        s = s.replace(",", ".")
-    try:
-        return Decimal(s).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    except Exception:
-        return Decimal("0.00")
-
-
-def _fb75_format_sap_brl(val: Decimal) -> str:
-    q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    neg = q < 0
-    q_abs = abs(q)
-    inteira, centavos = f"{q_abs:.2f}".split(".")
-    partes = []
-    while len(inteira) > 3:
-        partes.append(inteira[-3:])
-        inteira = inteira[:-3]
-    partes.append(inteira)
-    inteira_fmt = ".".join(reversed(partes))
-    return f"-{inteira_fmt},{centavos}" if neg else f"{inteira_fmt},{centavos}"
-
-
-def _fb75_decode_10_digits(v) -> str:
-    s = safe_str(v)
-    if not s:
-        return ""
-    if "e+" in s.lower() or "e-" in s.lower():
-        try:
-            s = f"{int(Decimal(s))}"
-        except Exception:
-            pass
-    if s.endswith(".0"):
-        s = s[:-2]
-    digits = re.sub(r"\D", "", s)
-    return digits[:10] if digits else ""
-
-
-def _fb75_norm_operadora(op) -> str:
-    txt = norm_text(op)
-    txt_clean = re.sub(r"[^A-Z0-9]", "", txt)
-    if not txt_clean:
-        return ""
-    if "GETNET" in txt_clean or "GET" in txt_clean:
-        return "GETNET"
-    if "STONE" in txt_clean:
-        return "STONE"
-    if "PAGARME" in txt_clean or "PAGAR" in txt_clean:
-        return "PAGARME"
-    if "REDE" in txt_clean:
-        return "REDE"
-    if "CIELO" in txt_clean:
-        return "CIELO"
-    if "PAYGO" in txt_clean:
-        return "PAYGO"
-    return txt_clean
-
-
-def _fb75_parse_date_sort_key(dt_br: str):
-    try:
-        parts = dt_br.split("/")
-        if len(parts) == 3:
-            return datetime.date(int(parts[2]), int(parts[1]), int(parts[0]))
-    except Exception:
-        pass
-    return datetime.date.max
-
-
-def _fb75_read_csv_operadora(file_bytes: bytes) -> pd.DataFrame:
-    for enc in ("utf-8-sig", "cp1252", "latin1"):
-        for sep in (";", ",", "\t"):
-            try:
-                df = pd.read_csv(io.BytesIO(file_bytes), sep=sep, encoding=enc, dtype=str)
-                if df is not None and len(df.columns) >= 4:
-                    return df
-            except Exception:
-                continue
-    return read_csv_smart(file_bytes)
-
-
-def processar_conciliacao_fb75(
-    df_excel: pd.DataFrame,
-    csv_files: list,
-    status_alvo: str = "Creditar",
-    exigir_confirmada: bool = True,
-    depara_contas: dict = None,
-):
-    contas_map = {norm_text(k): clean_digits(v) for k, v in (depara_contas or DEPARA_CONTAS_PADRAO_FB75).items()}
-
-    # Indexa todas as linhas dos extratos CSV das operadoras por NÚMERO DE AUTORIZAÇÃO
-    csv_by_auth = {}
-    csv_by_auth_nz = {}
-    total_csv_rows = 0
-
-    for f_csv in csv_files:
-        df_c = _fb75_read_csv_operadora(f_csv.getvalue())
-        if df_c is None or df_c.empty:
-            continue
-        for c_idx, r in df_c.iterrows():
-            total_csv_rows += 1
-            auth_csv = clean_auth(
-                get_row_val(
-                    r,
-                    "NÚMERO DE AUTORIZAÇÃO",
-                    "NUMERO DE AUTORIZACAO",
-                    "NÚMERO DE AUTORIZAÇÃO (AUT)",
-                    "NUMERO DE AUTORIZACAO (AUT)",
-                    "CÓDIGO DE AUTORIZAÇÃO",
-                    "CODIGO DE AUTORIZACAO",
-                    "AUTORIZAÇÃO",
-                    "AUTORIZACAO",
-                    contains_keywords=["AUTORIZACAO"],
-                )
-            )
-            cv_csv = get_row_val(
-                r,
-                "Nº DO COMPROVANTE DE VENDAS",
-                "N DO COMPROVANTE DE VENDAS",
-                "NÚMERO DO COMPROVANTE DE VENDAS",
-                "NUMERO DO COMPROVANTE DE VENDAS",
-                "NÚMERO DO COMPROVANTE DE VENDAS (CV)",
-                "COMPROVANTE DE VENDAS",
-                "NSU",
-                "STONE ID",
-                contains_keywords=["COMPROVANTE"],
-            )
-            dt_venda_csv = format_date_br(
-                get_row_val(r, "DATA DA VENDA", "DATA/HORA DA VENDA", "DATA VENDA", contains_keywords=["DATA", "VENDA"]),
-                "",
-            )
-            prev_pgto_csv = format_date_br(
-                get_row_val(
-                    r,
-                    "PREVISÃO DE PAGAMENTO",
-                    "PREVISAO DE PAGAMENTO",
-                    "DATA DE PAGAMENTO",
-                    "DATA PREVISTA",
-                    contains_keywords=["PREVISAO"],
-                ),
-                dt_venda_csv,
-            )
-            op_csv = _fb75_norm_operadora(
-                get_row_val(
-                    r,
-                    "OPERADORA DO CARTÃO",
-                    "OPERADORA DO CARTAO",
-                    "OPERADORA",
-                    "ADQUIRENTE",
-                    contains_keywords=["OPERADORA"],
-                )
-            )
-            val_bruto_csv = abs(
-                _fb75_parse_decimal(
-                    get_row_val(r, "VALOR BRUTO", "VALOR DA PARCELA", "VALOR", contains_keywords=["VALOR", "BRUTO"])
-                )
-            )
-            parc_num_csv = parse_int_safe(
-                get_row_val(r, "PARCELA", "Nº PARCELA", "NUMERO PARCELA"),
-                default=c_idx + 1,
-            )
-
-            entry = {
-                "auth": auth_csv,
-                "cv_10": _fb75_decode_10_digits(cv_csv),
-                "cv_raw": safe_str(cv_csv),
-                "dt_venda": dt_venda_csv,
-                "prev_pgto": prev_pgto_csv or dt_venda_csv,
-                "operadora": op_csv,
-                "val_bruto": val_bruto_csv,
-                "parc_num": parc_num_csv,
-                "row_order": total_csv_rows,
-            }
-            if auth_csv:
-                csv_by_auth.setdefault(auth_csv, []).append(entry)
-                az = auth_csv.lstrip("0")
-                if az:
-                    csv_by_auth_nz.setdefault(az, []).append(entry)
-
-    conciliados = []
-    divergencias = []
-    total_linhas_grade = 0
-    valor_total_lote = Decimal("0.00")
-
-    for idx, r in df_excel.iterrows():
-        linha_excel = idx + 1
-        st_contabil = get_row_val(r, "STATUS")
-        st_trans = get_row_val(r, "STATUS TRANSACAO")
-
-        if status_alvo and norm_text(st_contabil) != norm_text(status_alvo):
-            continue
-        if exigir_confirmada and norm_text(st_trans) != "CONFIRMADA":
-            continue
-
-        sap_raw = get_row_val(r, "SAP")
-        sap_id = parse_int_safe(sap_raw, 0)
-        pedido = clean_auth(get_row_val(r, "PEDIDOS"))[:16]
-        val_excel = abs(_fb75_parse_decimal(get_row_val(r, "VALOR")))
-        bandeira_raw = get_row_val(r, "BANDEIRA")
-        brand_key = norm_text(norm_brand(bandeira_raw))
-        conta_razao = contas_map.get(brand_key, "")
-        parcelas_excel = max(1, parse_int_safe(get_row_val(r, "PARCELAS"), default=1))
-        dt_trans_excel = format_date_br(get_row_val(r, "TRANSACAO"), "")
-        adq_excel = _fb75_norm_operadora(get_row_val(r, "ADQUIRENTE"))
-        ref_host2_raw = get_row_val(r, "REF. HOST2", "REF HOST2")
-        ref_host2_10 = _fb75_decode_10_digits(ref_host2_raw)
-
-        def reg_div(etapa: str, motivo: str):
-            divergencias.append({
-                "Linha_Excel": linha_excel,
-                "SAP": sap_raw,
-                "PEDIDOS": pedido,
-                "REF_HOST2_10": ref_host2_10,
-                "TRANSACAO": dt_trans_excel,
-                "ADQUIRENTE": adq_excel,
-                "BANDEIRA": brand_key or bandeira_raw,
-                "PARCELAS": parcelas_excel,
-                "VALOR_EXCEL": float(val_excel),
-                "Etapa_Falha": etapa,
-                "Motivo_Divergencia": motivo,
-            })
-
-        # Etapa 1 — Integridade Cadastral
-        erros_etapa1 = []
-        if sap_id <= 0:
-            erros_etapa1.append("ID SAP inválido ou ausente")
-        if not pedido:
-            erros_etapa1.append("PEDIDOS vazio")
-        if val_excel <= Decimal("0.00"):
-            erros_etapa1.append("VALOR zerado ou inválido")
-        if not conta_razao:
-            erros_etapa1.append(f"Bandeira '{bandeira_raw or '-'}' sem Conta do Razão mapeada")
-        if erros_etapa1:
-            reg_div("Etapa 1 - Integridade Cadastral", "; ".join(erros_etapa1))
-            continue
-
-        # Etapa 2 — Chave de Autorização (NÚMERO DE AUTORIZAÇÃO = PEDIDOS, fallback sem zeros à esquerda)
-        matches_csv = list(csv_by_auth.get(pedido, []))
-        if not matches_csv and pedido.lstrip("0"):
-            matches_csv = list(csv_by_auth_nz.get(pedido.lstrip("0"), []))
-        if not matches_csv:
-            reg_div("Etapa 2 - Chave de Autorização", f"Autorização '{pedido}' não encontrada no CSV da operadora")
-            continue
-
-        # Etapa 3 — Comprovante em 10 Dígitos (REF. HOST2[:10] = Nº DO COMPROVANTE DE VENDAS[:10])
-        if ref_host2_10:
-            matches_cv = [m for m in matches_csv if m["cv_10"] == ref_host2_10]
-            if not matches_cv:
-                cvs_encontrados = sorted({m["cv_10"] for m in matches_csv if m["cv_10"]})
-                reg_div(
-                    "Etapa 3 - Comprovante 10 Dígitos",
-                    f"REF. HOST2 ({ref_host2_10}) diverge do CSV ({', '.join(cvs_encontrados) or 'vazio'})",
-                )
-                continue
-            matches_csv = matches_cv
-
-        # Etapa 4 — Data da Venda Exata (TRANSACAO = DATA DA VENDA)
-        if dt_trans_excel:
-            matches_dt = [m for m in matches_csv if m["dt_venda"] == dt_trans_excel]
-            if not matches_dt:
-                dts_encontradas = sorted({m["dt_venda"] for m in matches_csv if m["dt_venda"]})
-                reg_div(
-                    "Etapa 4 - Data da Venda",
-                    f"Data Excel ({dt_trans_excel}) diverge da Data Venda CSV ({', '.join(dts_encontradas) or 'vazia'})",
-                )
-                continue
-            matches_csv = matches_dt
-
-        # Etapa 5 — Operadora Normalizada (ADQUIRENTE = OPERADORA DO CARTÃO)
-        if adq_excel:
-            matches_op = [m for m in matches_csv if m["operadora"] == adq_excel]
-            if not matches_op:
-                ops_encontradas = sorted({m["operadora"] for m in matches_csv if m["operadora"]})
-                reg_div(
-                    "Etapa 5 - Operadora",
-                    f"Adquirente Excel ({adq_excel}) diverge da Operadora CSV ({', '.join(ops_encontradas) or 'vazia'})",
-                )
-                continue
-            matches_csv = matches_op
-
-        # Etapas 6 e 7 — Ordenação por PREVISÃO DE PAGAMENTO, Qtd Parcelas, Valor Bruto e Ajuste de Centavos
-        matches_csv.sort(key=lambda x: (_fb75_parse_date_sort_key(x["prev_pgto"]), x["parc_num"], x["row_order"]))
-
-        if len(matches_csv) != parcelas_excel:
-            reg_div(
-                "Etapa 6 - Quantidade de Parcelas",
-                f"Excel informa {parcelas_excel} parcela(s), mas CSV possui {len(matches_csv)} linha(s)",
-            )
-            continue
-
-        soma_csv = sum((m["val_bruto"] for m in matches_csv), Decimal("0.00")).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        diff_total = abs(val_excel - soma_csv)
-        if diff_total > Decimal("0.05"):
-            reg_div(
-                "Etapa 7 - Valor Bruto",
-                f"Valor Excel (R$ {_fb75_format_sap_brl(val_excel)}) diverge da soma CSV (R$ {_fb75_format_sap_brl(soma_csv)})",
-            )
-            continue
-
-        # Monta linhas da grade SAPLFSKBTABLE com ajuste residual de centavos na última parcela
-        itens_grade = []
-        soma_acumulada = Decimal("0.00")
-        for idx_p, m_row in enumerate(matches_csv, start=1):
-            if idx_p < len(matches_csv):
-                val_item = m_row["val_bruto"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                soma_acumulada += val_item
-            else:
-                val_item = (val_excel - soma_acumulada).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-            prev_dt = m_row["prev_pgto"] or dt_trans_excel
-            atribuicao_item = f"{brand_key or 'CARTAO'} {prev_dt}".strip()[:18]
-            texto_item = (m_row["operadora"] or adq_excel or "CARTAO")[:50]
-
-            itens_grade.append({
-                "parcela_num": idx_p,
-                "conta": conta_razao,
-                "dc": "S",
-                "valor_dec": val_item,
-                "valor_fmt": _fb75_format_sap_brl(val_item),
-                "prev_pgto": prev_dt,
-                "atribuicao": atribuicao_item,
-                "texto_item": texto_item,
-            })
-
-        conciliados.append({
-            "linha_excel": linha_excel,
-            "cliente": str(sap_id),
-            "data_doc": dt_trans_excel,
-            "data_lanc": dt_trans_excel,
-            "pedido": pedido,
-            "ref_host2_10": ref_host2_10,
-            "operadora": matches_csv[0]["operadora"] or adq_excel,
-            "bandeira": brand_key or "CARTAO",
-            "parcelas": parcelas_excel,
-            "valor_dec": val_excel,
-            "valor_fmt": _fb75_format_sap_brl(val_excel),
-            "texto_cab": f"CRÉDITO {brand_key or 'CARTAO'}"[:50],
-            "itens": itens_grade,
-        })
-        total_linhas_grade += len(itens_grade)
-        valor_total_lote += val_excel
-
-    return {
-        "conciliados": conciliados,
-        "divergencias": divergencias,
-        "total_linhas_grade": total_linhas_grade,
-        "valor_total_lote": valor_total_lote,
-        "total_csv_rows": total_csv_rows,
-    }
-
-
-def gerar_vbscript_fb75(
-    conciliados: list,
-    empresa_sap: str = "1000",
-    modo_execucao: str = "Gravar Definitivo (Ctrl+S)",
-) -> str:
-    is_pre_edit = "PRÉ-EDIT" in norm_text(modo_execucao)
-    final_cmd = 'session.findById("wnd[0]/tbar[1]/btn[13]").press' if is_pre_edit else 'session.findById("wnd[0]").sendVKey 11'
-    modo_label = "PRÉ-EDITAR" if is_pre_edit else "GRAVAR DEFINITIVO"
-
-    lines = [
-        "' ============================================================================",
-        "' ROBÔ SAP GUI SCRIPTING — TRANSAÇÃO FB75 (S.I.N. IMPLANT SYSTEM)",
-        f"' Empresa SAP: {_fb75_vbs_escape(empresa_sap)} | Modo: {_fb75_vbs_escape(modo_label)}",
-        "' ============================================================================",
-        "Option Explicit",
-        "",
-        "Dim SapGuiAuto, objApp, objConn, session, fso, logFile, logPath, ts",
-        "Dim docCount, okCount, errCount",
-        "",
-        "On Error Resume Next",
-        'Set SapGuiAuto = GetObject("SAPGUI")',
-        "If Err.Number <> 0 Or SapGuiAuto Is Nothing Then",
-        '    MsgBox "Não foi possível conectar ao SAP GUI. Abra o SAP Logon com Scripting habilitado.", vbCritical, "FB75 — S.I.N."',
-        "    WScript.Quit 1",
-        "End If",
-        "Set objApp = SapGuiAuto.GetScriptingEngine",
-        "If objApp Is Nothing Or objApp.Children.Count = 0 Then",
-        '    MsgBox "Nenhuma conexão ativa encontrada no SAP Logon.", vbCritical, "FB75 — S.I.N."',
-        "    WScript.Quit 1",
-        "End If",
-        "Set objConn = objApp.Children(0)",
-        "If objConn.Children.Count = 0 Then",
-        '    MsgBox "Nenhuma sessão SAP aberta na conexão ativa.", vbCritical, "FB75 — S.I.N."',
-        "    WScript.Quit 1",
-        "End If",
-        "Set session = objConn.Children(0)",
-        "On Error GoTo 0",
-        "",
-        'Set fso = CreateObject("Scripting.FileSystemObject")',
-        'ts = Year(Now) & Right("0" & Month(Now), 2) & Right("0" & Day(Now), 2) & "_" & Right("0" & Hour(Now), 2) & Right("0" & Minute(Now), 2) & Right("0" & Second(Now), 2)',
-        'logPath = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "resultado_fb75_" & ts & ".txt")',
-        "Set logFile = fso.CreateTextFile(logPath, True, True)",
-        f'logFile.WriteLine "=== EXECUÇÃO FB75 ({_fb75_vbs_escape(modo_label)}) - " & Now() & " ==="',
-        "",
-        "docCount = 0 : okCount = 0 : errCount = 0",
-        "",
-        "Sub FecharPopups()",
-        "    Dim i, w",
-        "    For i = 1 To 5",
-        "        On Error Resume Next",
-        '        Set w = session.findById("wnd[" & i & "]")',
-        "        If Err.Number = 0 And Not w Is Nothing Then",
-        '            If w.PopupDialogText <> "" Or InStr(UCase(w.Text), "EMPRESA") > 0 Then',
-        "                w.sendVKey 0",
-        "            End If",
-        "        End If",
-        "        Err.Clear",
-        "        On Error GoTo 0",
-        "    Next",
-        "End Sub",
-        "",
-        "Sub PrepararFB75()",
-        '    session.findById("wnd[0]/tbar[0]/okcd").text = "/nFB75"',
-        '    session.findById("wnd[0]").sendVKey 0',
-        "    FecharPopups",
-        "    On Error Resume Next",
-        '    If Not session.findById("wnd[1]/usr/ctxtBKPF-BUKRS") Is Nothing Then',
-        f'        session.findById("wnd[1]/usr/ctxtBKPF-BUKRS").text = "{_fb75_vbs_escape(empresa_sap)}"',
-        '        session.findById("wnd[1]").sendVKey 0',
-        "    End If",
-        "    Err.Clear",
-        "    On Error GoTo 0",
-        "    FecharPopups",
-        "End Sub",
-        "",
-        "Function GetItemsTable()",
-        "    On Error Resume Next",
-        '    Set GetItemsTable = session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpITEM/ssubITEM_SUB:SAPLFSKB:0100/tblSAPLFSKBTABLE")',
-        "    On Error GoTo 0",
-        "End Function",
-        "",
-        "Sub SetGridCellByField(rowIdx, fieldSuffix, cellValue, isKey)",
-        "    Dim tbl, c, colName, visRow, cellObj",
-        "    Set tbl = GetItemsTable()",
-        "    If tbl Is Nothing Then Exit Sub",
-        '    If UCase(fieldSuffix) = "VALUT" Or UCase(fieldSuffix) = "TXJCD" Then Exit Sub',
-        "    On Error Resume Next",
-        "    If rowIdx >= tbl.VisibleRowCount Then",
-        "        tbl.verticalScrollbar.position = rowIdx",
-        "        Set tbl = GetItemsTable()",
-        "    End If",
-        "    visRow = rowIdx - tbl.verticalScrollbar.position",
-        "    If visRow < 0 Then visRow = 0",
-        "    For c = 0 To tbl.Columns.Count - 1",
-        "        colName = UCase(tbl.Columns(c).Name)",
-        '        If InStr(colName, "VALUT") = 0 And InStr(colName, "TXJCD") = 0 Then',
-        "            If InStr(colName, UCase(fieldSuffix)) > 0 Then",
-        "                Set cellObj = tbl.GetCell(visRow, c)",
-        "                If Not cellObj Is Nothing Then",
-        "                    If isKey Then",
-        "                        cellObj.key = cellValue",
-        "                    Else",
-        "                        cellObj.text = cellValue",
-        "                    End If",
-        "                End If",
-        "                Exit For",
-        "            End If",
-        "        End If",
-        "    Next",
-        "    Err.Clear",
-        "    On Error GoTo 0",
-        "End Sub",
-        "",
-        "Function SemaforoVerde()",
-        "    Dim ico, sbTxt",
-        "    SemaforoVerde = False",
-        "    On Error Resume Next",
-        '    Set ico = session.findById("wnd[0]/usr/cntlD0100_CONTAINER/shellcont/shell/shellcont[0]/shell")',
-        "    If Err.Number = 0 And Not ico Is Nothing Then",
-        '        If InStr(UCase(ico.GetCellValue(0, "AMPEL")), "S_TL_G") > 0 Or InStr(UCase(ico.GetCellValue(0, "AMPEL")), "GREEN") > 0 Then',
-        "            SemaforoVerde = True",
-        "        End If",
-        "    End If",
-        "    If Not SemaforoVerde Then",
-        '        sbTxt = UCase(session.findById("wnd[0]/sbar").Text)',
-        '        If InStr(sbTxt, "ERRO") = 0 And InStr(sbTxt, "BLOQUE") = 0 And InStr(sbTxt, "FECHAD") = 0 And InStr(sbTxt, "DIFEREN") = 0 Then',
-        "            SemaforoVerde = True",
-        "        End If",
-        "    End If",
-        "    Err.Clear",
-        "    On Error GoTo 0",
-        "End Function",
-        "",
-    ]
-
-    for doc in conciliados:
-        lines.append("' ----------------------------------------------------------------------------")
-        lines.append(
-            f"' Linha Excel {doc['linha_excel']} | Cliente {doc['cliente']} | Pedido {doc['pedido']} | "
-            f"Operadora {doc['operadora']} | Valor {doc['valor_fmt']}"
-        )
-        lines.append("docCount = docCount + 1")
-        lines.append("PrepararFB75")
-        lines.append("On Error Resume Next")
-        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-ACCNT").text = "{_fb75_vbs_escape(doc["cliente"])}"')
-        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-BLDAT").text = "{_fb75_vbs_escape(doc["data_doc"])}"')
-        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-BUDAT").text = "{_fb75_vbs_escape(doc["data_lanc"])}"')
-        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-XBLNR").text = "{_fb75_vbs_escape(doc["pedido"])}"')
-        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-WRBTR").text = "{_fb75_vbs_escape(doc["valor_fmt"])}"')
-        lines.append('session.findById("wnd[0]/usr/ctxtINVFO-WAERS").text = "BRL"')
-        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-SGTXT").text = "{_fb75_vbs_escape(doc["texto_cab"])}"')
-        lines.append('session.findById("wnd[0]/usr/chkINVFO-XMWST").selected = False')
-
-        for it in doc["itens"]:
-            r_i = it["parcela_num"] - 1
-            lines.append(f'SetGridCellByField {r_i}, "HKONT", "{_fb75_vbs_escape(it["conta"])}", False')
-            lines.append(f'SetGridCellByField {r_i}, "SHKZG", "{_fb75_vbs_escape(it["dc"])}", True')
-            lines.append(f'SetGridCellByField {r_i}, "WRBTR", "{_fb75_vbs_escape(it["valor_fmt"])}", False')
-            lines.append(f'SetGridCellByField {r_i}, "ZUONR", "{_fb75_vbs_escape(it["atribuicao"])}", False')
-            lines.append(f'SetGridCellByField {r_i}, "SGTXT", "{_fb75_vbs_escape(it["texto_item"])}", False')
-
-        lines.append('session.findById("wnd[0]").sendVKey 0')
-        lines.append("FecharPopups")
-        lines.append("If SemaforoVerde() Then")
-        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM").select')
-        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM/ssubPAYM_SUB:SAPLZFI_FB75:0200/ctxtINVFO-ZLSCH").text = "8"')
-        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL").select')
-        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL/ssubDETAIL_SUB:SAPLFSKB:0100/txtINVFO-ZUONR").text = "CONCILIAÇÃO CAR"')
-        lines.append(f"    {final_cmd}")
-        lines.append(
-            f'    logFile.WriteLine "OK | Linha {doc["linha_excel"]} | Cliente {_fb75_vbs_escape(doc["cliente"])} | '
-            f'Pedido {_fb75_vbs_escape(doc["pedido"])} | Msg: " & session.findById("wnd[0]/sbar").Text'
-        )
-        lines.append("    okCount = okCount + 1")
-        lines.append("Else")
-        lines.append(
-            f'    logFile.WriteLine "BLOQUEADO | Linha {doc["linha_excel"]} | Cliente {_fb75_vbs_escape(doc["cliente"])} | '
-            f'Pedido {_fb75_vbs_escape(doc["pedido"])} | Msg: " & session.findById("wnd[0]/sbar").Text'
-        )
-        lines.append("    errCount = errCount + 1")
-        lines.append("End If")
-        lines.append("Err.Clear")
-        lines.append("On Error GoTo 0")
-
-    lines.extend([
-        "",
-        'logFile.WriteLine "=== FIM DO LOTE: Total=" & docCount & " | OK=" & okCount & " | Bloqueados=" & errCount & " ==="',
-        "logFile.Close",
-        'MsgBox "Execução FB75 concluída!" & vbCrLf & "Processados: " & docCount & " | Sucesso: " & okCount & " | Bloqueados: " & errCount & vbCrLf & "Log salvo em: " & logPath, vbInformation, "FB75 — S.I.N."',
-    ])
-
-    return "\r\n".join(lines)
-
-
-def gerar_excel_divergencias_fb75(divergencias: list) -> bytes:
-    buf = io.BytesIO()
-    df_div = pd.DataFrame(divergencias)
-    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        df_div.to_excel(writer, sheet_name="Divergencias_FB75", index=False)
-    return buf.getvalue()
-
-
 def pagina_lancamento_fb75():
     render_sin_header(
-        titulo="Automação SAP ECC — Transação FB75 (Notas de Crédito)",
-        subtitulo="Conciliação Cruzada Obrigatória (Dados_Adquirentes × Extrato CSV) × Rateio de Parcelas × Robô VBScript",
+        titulo="Lançamento SAP ECC — Transação FB75",
+        subtitulo="Conciliação Cruzada (Dados_Adquirentes × Extrato Operadora), Rateio de Parcelas e Robô VBScript (.vbs)",
     )
 
     with st.sidebar:
-        st.markdown("### Parâmetros SAP FB75")
-        empresa_sap = st.text_input("Empresa SAP", value="1000", key="fb75_empresa")
-        status_alvo = st.text_input("Filtro Status Excel", value="Creditar", key="fb75_status_alvo")
-        exigir_confirmada = st.checkbox("Exigir Status Transação = Confirmada", value=True, key="fb75_exigir_conf")
+        st.markdown("### Parâmetros FB75")
+        empresa_sap = st.text_input("Empresa SAP", value="1000", key="fb75_emp")
+        status_alvo = st.text_input("Filtro de Status", value="Creditar", key="fb75_status")
+        exigir_confirmada = st.checkbox("Exigir Status Transação Confirmada", value=True, key="fb75_conf")
         modo_execucao = st.selectbox(
-            "Modo de Finalização no SAP",
+            "Modo de Execução no SAP",
             options=["Gravar Definitivo (Ctrl+S)", "Pré-editar"],
             index=0,
-            key="fb75_modo_exec",
+            key="fb75_modo",
         )
-        with st.expander("De-Para Contas FBL3N por Bandeira", expanded=False):
-            c_amex = st.text_input("AMEX", value=DEPARA_CONTAS_PADRAO_FB75["AMEX"], key="fb75_c_amex")
-            c_visa = st.text_input("VISA", value=DEPARA_CONTAS_PADRAO_FB75["VISA"], key="fb75_c_visa")
-            c_master = st.text_input("MASTER", value=DEPARA_CONTAS_PADRAO_FB75["MASTER"], key="fb75_c_master")
-            c_elo = st.text_input("ELO", value=DEPARA_CONTAS_PADRAO_FB75["ELO"], key="fb75_c_elo")
+        with st.expander("Contas do Razão (FBL3N)", expanded=False):
+            c_amex = st.text_input("AMEX", value=DEPARA_CONTAS_PADRAO["AMEX"], key="fb75_c_amex")
+            c_visa = st.text_input("VISA", value=DEPARA_CONTAS_PADRAO["VISA"], key="fb75_c_visa")
+            c_master = st.text_input("MASTER", value=DEPARA_CONTAS_PADRAO["MASTER"], key="fb75_c_master")
+            c_elo = st.text_input("ELO", value=DEPARA_CONTAS_PADRAO["ELO"], key="fb75_c_elo")
 
-    depara_contas = {
+    depara_custom = {
         "AMEX": clean_digits(c_amex),
         "VISA": clean_digits(c_visa),
         "MASTER": clean_digits(c_master),
@@ -2809,174 +2869,139 @@ def pagina_lancamento_fb75():
 
     col_up1, col_up2 = st.columns(2)
     with col_up1:
-        st.markdown('<div class="sin-col-heading">1. Controle Interno (Dados_Adquirentes)</div>', unsafe_allow_html=True)
-        f_excel_fb75 = st.file_uploader(
-            "Planilha Consolidada (.xlsm ou .xlsx)",
+        st.markdown('<div class="sin-col-heading">1. Planilha Controle Interno (Obrigatória)</div>', unsafe_allow_html=True)
+        f_fb75 = st.file_uploader(
+            "Planilha Consolidada Dados_Adquirentes (.xlsm ou .xlsx)",
             type=["xlsm", "xlsx"],
-            key="fb75_up_excel",
+            key="fb75_uploader",
         )
     with col_up2:
-        st.markdown('<div class="sin-col-heading">2. Extratos Analíticos das Operadoras (.csv)</div>', unsafe_allow_html=True)
-        f_csvs_fb75 = st.file_uploader(
-            "Extratos CSV das Adquirentes (GetNet, Stone, Pagar.me...)",
-            type=["csv"],
-            accept_multiple_files=True,
-            key="fb75_up_csvs",
+        st.markdown('<div class="sin-col-heading">2. Extrato Analítico da Operadora (Opcional)</div>', unsafe_allow_html=True)
+        f_fb75_ext = st.file_uploader(
+            "Extrato Analítico da Adquirente (.csv ou .xlsx) para batimento cruzado",
+            type=["csv", "xlsx"],
+            key="fb75_ext_uploader",
         )
 
-    if f_excel_fb75 and f_csvs_fb75:
-        df_excel = fast_read_excel_xml(
-            f_excel_fb75.getvalue(),
+    if f_fb75:
+        df_dados = fast_read_excel_xml(
+            f_fb75.getvalue(),
             sheet_name="Dados_Adquirentes",
             sheet_idx=1,
             header_row=4,
-            auto_header_keywords=["STATUS", "SAP", "VALOR", "PEDIDOS"],
+            auto_header_keywords=["PLATAFORMA", "PEDIDOS", "ADQUIRENTE", "VALOR"],
         )
-        if df_excel is None or df_excel.empty:
-            df_excel = fast_read_excel_xml(
-                f_excel_fb75.getvalue(),
-                sheet_idx=1,
-                header_row=1,
-                auto_header_keywords=["STATUS", "SAP", "VALOR", "PEDIDOS"],
-            )
+        if df_dados is None or df_dados.empty:
+            df_dados = fast_read_excel_xml(f_fb75.getvalue(), sheet_idx=1, header_row=1)
 
-        if df_excel is None or df_excel.empty:
-            st.error("Não foi possível localizar os dados da aba 'Dados_Adquirentes' na planilha enviada.")
+        if df_dados is None or df_dados.empty:
+            st.error("Não foi possível ler os dados da aba Dados_Adquirentes.")
             return
 
-        resultado = processar_conciliacao_fb75(
-            df_excel=df_excel,
-            csv_files=f_csvs_fb75,
+        df_ext_op = pd.DataFrame()
+        if f_fb75_ext:
+            if f_fb75_ext.name.lower().endswith(".csv"):
+                df_ext_op = read_csv_smart(f_fb75_ext.getvalue())
+            else:
+                df_ext_op = fast_read_excel_xml(
+                    f_fb75_ext.getvalue(),
+                    sheet_idx=1,
+                    header_row=1,
+                    auto_header_keywords=["AUTORIZACAO", "COMPROVANTE DE VENDAS", "VALOR BRUTO", "PREVISAO"],
+                )
+
+        res = build_fb75_lote_e_vbs(
+            df_dados=df_dados,
+            df_extrato_ext=df_ext_op,
+            empresa_sap=empresa_sap or "1000",
             status_alvo=status_alvo or "Creditar",
             exigir_confirmada=exigir_confirmada,
-            depara_contas=depara_contas,
+            modo_execucao=modo_execucao,
+            depara_contas=depara_custom,
         )
 
-        conciliados = resultado["conciliados"]
-        divergencias = resultado["divergencias"]
-
         k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Lançamentos Conciliados", f"{len(conciliados)}")
-        k2.metric("Valor Total Lote (SAP)", f"R$ {float(resultado['valor_total_lote']):,.2f}")
-        k3.metric("Parcelas / Linhas Grade", f"{resultado['total_linhas_grade']}")
-        k4.metric("Divergências Bloqueadas", f"{len(divergencias)}")
+        k1.metric("Lançamentos Prontos", f"{len(res['lotes_validos'])}")
+        k2.metric("Valor Total Lote", f"R$ {float(res['valor_total_lote']):,.2f}")
+        k3.metric("Parcelas / Linhas", f"{res['total_linhas_grade']}")
+        k4.metric("Modo de Execução", res["modo_label"])
 
-        aba_ok, aba_div = st.tabs([
-            f"✅ Conciliados para SAP ({len(conciliados)})",
-            f"⚠️ Divergências de Conciliação ({len(divergencias)})",
+        tab_ok, tab_div = st.tabs([
+            f"✅ Conciliados Prontos ({len(res['lotes_validos'])})",
+            f"⚠️ Divergências ({len(res['divergencias'])})",
         ])
 
-        with aba_ok:
-            if conciliados:
-                df_prev_ok = pd.DataFrame([
-                    {
-                        "Linha_Excel": d["linha_excel"],
-                        "Cliente_SAP": d["cliente"],
-                        "Data_Doc": d["data_doc"],
-                        "Pedido_XBLNR": d["pedido"],
-                        "Comprovante_10": d["ref_host2_10"],
-                        "Operadora": d["operadora"],
-                        "Bandeira": d["bandeira"],
-                        "Parcelas": d["parcelas"],
-                        "Valor_Total": d["valor_fmt"],
-                        "Conta_Razao": d["itens"][0]["conta"] if d["itens"] else "",
-                        "1a_Atribuicao_ZUONR": d["itens"][0]["atribuicao"] if d["itens"] else "",
-                    }
-                    for d in conciliados
-                ])
-                st.dataframe(df_prev_ok, use_container_width=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
 
-                vbs_code = gerar_vbscript_fb75(
-                    conciliados=conciliados,
-                    empresa_sap=empresa_sap or "1000",
-                    modo_execucao=modo_execucao,
-                )
-                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+        with tab_ok:
+            if res["lotes_validos"]:
+                preview_rows = [
+                    {
+                        "Linha": item["linha"],
+                        "Cliente SAP": item["cliente"],
+                        "Data": item["data_doc"],
+                        "Pedido": item["pedido"],
+                        "Bandeira": item["bandeira"],
+                        "Parcelas": item["parcelas"],
+                        "Valor Total (SAP)": item["valor_fmt"],
+                        "Conta Razão": item["itens"][0]["conta"] if item["itens"] else "",
+                        "Atribuição (Parcela 1)": item["itens"][0]["atribuicao"] if item["itens"] else "",
+                        "Texto Item": item["itens"][0]["texto_item"] if item["itens"] else "",
+                    }
+                    for item in res["lotes_validos"]
+                ]
+                st.dataframe(pd.DataFrame(preview_rows), use_container_width=True)
+
                 st.download_button(
                     label="⬇️ Baixar Robô SAP Pronto (.vbs)",
-                    data=vbs_code.encode("cp1252", errors="replace"),
+                    data=res["vbs_text"].encode("cp1252", errors="replace"),
                     file_name=f"executar_fb75_{stamp}.vbs",
                     mime="text/plain",
                     type="primary",
                 )
             else:
-                st.info("Nenhum lançamento 100% conciliado encontrado com os filtros e arquivos informados.")
+                st.info("Nenhum lançamento elegível encontrado com os filtros atuais.")
 
-        with aba_div:
-            if divergencias:
-                st.warning("As linhas abaixo falharam em uma das 7 etapas de batimento e foram bloqueadas do robô SAP:")
-                st.dataframe(pd.DataFrame(divergencias), use_container_width=True)
-
-                stamp_div = datetime.datetime.now().strftime("%Y%m%d_%H%M")
-                xlsx_div = gerar_excel_divergencias_fb75(divergencias)
+        with tab_div:
+            if res["divergencias"]:
+                df_div = pd.DataFrame(res["divergencias"])
+                st.warning(f"{len(df_div)} registro(s) isolado(s) por divergência cadastral ou de batimento:")
+                st.dataframe(df_div, use_container_width=True)
                 st.download_button(
                     label="⬇️ Baixar Planilha de Divergências (.xlsx)",
-                    data=xlsx_div,
-                    file_name=f"divergencias_conciliacao_{stamp_div}.xlsx",
+                    data=_df_to_xlsx_bytes(df_div, sheet_name="Divergencias_FB75"),
+                    file_name=f"divergencias_conciliacao_{stamp}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 )
             else:
-                st.success("Nenhuma divergência encontrada! 100% dos registros elegíveis bateram entre Excel e CSV.")
-    else:
-        st.info("Envie a planilha consolidada (`Dados_Adquirentes`) e pelo menos um extrato `.csv` da operadora para iniciar o batimento FB75.")
+                st.success("Nenhuma divergência encontrada neste lote.")
 
 
 # ==============================================================================
-# ROTEAMENTO E AUTENTICAÇÃO UNIFICADA VIA SUPABASE (PÁGINA EXCLUSIVA DE LOGIN)
+# ROTEAMENTO E AUTENTICAÇÃO UNIFICADA VIA SUPABASE
 # ==============================================================================
-def _usuario_esta_autenticado(auth_retorno) -> bool:
-    if isinstance(auth_retorno, bool):
-        return auth_retorno
-    if auth_retorno is not None and auth_retorno != "":
-        return True
-    chaves_auth = (
-        "autenticado",
-        "authenticated",
-        "logged_in",
-        "usuario_logado",
-        "user_authenticated",
-        "usuario",
-        "user",
-        "email_usuario",
-        "user_email",
-    )
-    for k in chaves_auth:
-        val = st.session_state.get(k)
-        if isinstance(val, bool) and val:
-            return True
-        if isinstance(val, dict) and len(val) > 0:
-            return True
-        if isinstance(val, str) and val.strip() != "":
-            return True
-    return False
-
-
-# 1. Exibe exclusivamente a tela de login proporcional antes de liberar as demais páginas
-if not _usuario_esta_autenticado(None):
-    st.markdown(SIN_LOGIN_ONLY_CSS, unsafe_allow_html=True)
-    auth_resultado = verificar_autenticacao()
-    if not _usuario_esta_autenticado(auth_resultado):
-        st.stop()
-    st.rerun()
-else:
-    verificar_autenticacao()
-
-# 2. Usuário autenticado: registra e libera as 3 páginas no menu lateral
 pag_principal = st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
-paginas = [pag_principal]
+pag_fb75 = st.Page(pagina_lancamento_fb75, title="Lançamento FB75")
 
+paginas_pasta = []
 if os.path.isdir("pages"):
     for fname in sorted(os.listdir("pages")):
         if fname.endswith(".py") and not fname.startswith("__"):
             titulo_pag = re.sub(r"^\d+[_\s-]+", "", fname[:-3]).replace("_", " ")
-            paginas.append(st.Page(os.path.join("pages", fname), title=titulo_pag))
+            paginas_pasta.append(st.Page(os.path.join("pages", fname), title=titulo_pag))
 
-pag_fb75 = st.Page(pagina_lancamento_fb75, title="Lançamento FB75")
-paginas.append(pag_fb75)
+# Página 1: Montar Dados Adquirentes | Página 2: pages/* | Página 3: Lançamento FB75
+paginas = [pag_principal, *paginas_pasta, pag_fb75]
 
 nav = st.navigation(paginas)
 
-# Renderiza os controles laterais do usuário na Página 1 e Página 3 (a Página 2 já chama o seu próprio)
+# Valida o acesso via Supabase antes de abrir qualquer página
+verificar_autenticacao()
+
+# Renderiza a logo Auxiliar 1 branca no topo da barra lateral Azul S.I.N. (#00629D)
+render_sidebar_logo()
+
+# Renderiza os controles laterais do Colaborador nas páginas internas do app.py
 if nav in (pag_principal, pag_fb75):
     renderizar_controle_usuario_sidebar()
 
