@@ -6,7 +6,7 @@ import base64
 import zipfile
 import unicodedata
 import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
@@ -2134,6 +2134,733 @@ def pagina_montar_dados_adquirentes():
 
 
 # ==============================================================================
+# PÁGINA 3: LANÇAMENTO FB75 (CONCILIAÇÃO XLSM x CSV -> ROBÔ SAP VBSCRIPT)
+# ==============================================================================
+DEPARA_CONTAS_PADRAO_FB75 = {
+    "AMEX": "112023",
+    "VISA": "112025",
+    "MASTER": "112026",
+    "ELO": "112028",
+}
+
+
+def _fb75_vbs_escape(s: str) -> str:
+    return safe_str(s).replace('"', '""').replace("\r", " ").replace("\n", " ")
+
+
+def _fb75_parse_decimal(v) -> Decimal:
+    if v is None:
+        return Decimal("0.00")
+    if isinstance(v, Decimal):
+        return v.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if isinstance(v, (int, float)):
+        val = float(v)
+        if math.isnan(val) or math.isinf(val):
+            return Decimal("0.00")
+        return Decimal(str(round(val, 2))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    s = safe_str(v).replace("R$", "").replace(" ", "")
+    if not s or s == "-":
+        return Decimal("0.00")
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return Decimal(s).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except Exception:
+        return Decimal("0.00")
+
+
+def _fb75_format_sap_brl(val: Decimal) -> str:
+    q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    neg = q < 0
+    q_abs = abs(q)
+    inteira, centavos = f"{q_abs:.2f}".split(".")
+    partes = []
+    while len(inteira) > 3:
+        partes.append(inteira[-3:])
+        inteira = inteira[:-3]
+    partes.append(inteira)
+    inteira_fmt = ".".join(reversed(partes))
+    return f"-{inteira_fmt},{centavos}" if neg else f"{inteira_fmt},{centavos}"
+
+
+def _fb75_decode_10_digits(v) -> str:
+    s = safe_str(v)
+    if not s:
+        return ""
+    if "e+" in s.lower() or "e-" in s.lower():
+        try:
+            s = f"{int(Decimal(s))}"
+        except Exception:
+            pass
+    if s.endswith(".0"):
+        s = s[:-2]
+    digits = re.sub(r"\D", "", s)
+    return digits[:10] if digits else ""
+
+
+def _fb75_norm_operadora(op) -> str:
+    txt = norm_text(op)
+    txt_clean = re.sub(r"[^A-Z0-9]", "", txt)
+    if not txt_clean:
+        return ""
+    if "GETNET" in txt_clean or "GET" in txt_clean:
+        return "GETNET"
+    if "STONE" in txt_clean:
+        return "STONE"
+    if "PAGARME" in txt_clean or "PAGAR" in txt_clean:
+        return "PAGARME"
+    if "REDE" in txt_clean:
+        return "REDE"
+    if "CIELO" in txt_clean:
+        return "CIELO"
+    if "PAYGO" in txt_clean:
+        return "PAYGO"
+    return txt_clean
+
+
+def _fb75_parse_date_sort_key(dt_br: str):
+    try:
+        parts = dt_br.split("/")
+        if len(parts) == 3:
+            return datetime.date(int(parts[2]), int(parts[1]), int(parts[0]))
+    except Exception:
+        pass
+    return datetime.date.max
+
+
+def _fb75_read_csv_operadora(file_bytes: bytes) -> pd.DataFrame:
+    for enc in ("utf-8-sig", "cp1252", "latin1"):
+        for sep in (";", ",", "\t"):
+            try:
+                df = pd.read_csv(io.BytesIO(file_bytes), sep=sep, encoding=enc, dtype=str)
+                if df is not None and len(df.columns) >= 4:
+                    return df
+            except Exception:
+                continue
+    return read_csv_smart(file_bytes)
+
+
+def processar_conciliacao_fb75(
+    df_excel: pd.DataFrame,
+    csv_files: list,
+    status_alvo: str = "Creditar",
+    exigir_confirmada: bool = True,
+    depara_contas: dict = None,
+):
+    contas_map = {norm_text(k): clean_digits(v) for k, v in (depara_contas or DEPARA_CONTAS_PADRAO_FB75).items()}
+
+    # Indexa todas as linhas dos extratos CSV das operadoras por NÚMERO DE AUTORIZAÇÃO
+    csv_by_auth = {}
+    csv_by_auth_nz = {}
+    total_csv_rows = 0
+
+    for f_csv in csv_files:
+        df_c = _fb75_read_csv_operadora(f_csv.getvalue())
+        if df_c is None or df_c.empty:
+            continue
+        for c_idx, r in df_c.iterrows():
+            total_csv_rows += 1
+            auth_csv = clean_auth(
+                get_row_val(
+                    r,
+                    "NÚMERO DE AUTORIZAÇÃO",
+                    "NUMERO DE AUTORIZACAO",
+                    "NÚMERO DE AUTORIZAÇÃO (AUT)",
+                    "NUMERO DE AUTORIZACAO (AUT)",
+                    "CÓDIGO DE AUTORIZAÇÃO",
+                    "CODIGO DE AUTORIZACAO",
+                    "AUTORIZAÇÃO",
+                    "AUTORIZACAO",
+                    contains_keywords=["AUTORIZACAO"],
+                )
+            )
+            cv_csv = get_row_val(
+                r,
+                "Nº DO COMPROVANTE DE VENDAS",
+                "N DO COMPROVANTE DE VENDAS",
+                "NÚMERO DO COMPROVANTE DE VENDAS",
+                "NUMERO DO COMPROVANTE DE VENDAS",
+                "NÚMERO DO COMPROVANTE DE VENDAS (CV)",
+                "COMPROVANTE DE VENDAS",
+                "NSU",
+                "STONE ID",
+                contains_keywords=["COMPROVANTE"],
+            )
+            dt_venda_csv = format_date_br(
+                get_row_val(r, "DATA DA VENDA", "DATA/HORA DA VENDA", "DATA VENDA", contains_keywords=["DATA", "VENDA"]),
+                "",
+            )
+            prev_pgto_csv = format_date_br(
+                get_row_val(
+                    r,
+                    "PREVISÃO DE PAGAMENTO",
+                    "PREVISAO DE PAGAMENTO",
+                    "DATA DE PAGAMENTO",
+                    "DATA PREVISTA",
+                    contains_keywords=["PREVISAO"],
+                ),
+                dt_venda_csv,
+            )
+            op_csv = _fb75_norm_operadora(
+                get_row_val(
+                    r,
+                    "OPERADORA DO CARTÃO",
+                    "OPERADORA DO CARTAO",
+                    "OPERADORA",
+                    "ADQUIRENTE",
+                    contains_keywords=["OPERADORA"],
+                )
+            )
+            val_bruto_csv = abs(
+                _fb75_parse_decimal(
+                    get_row_val(r, "VALOR BRUTO", "VALOR DA PARCELA", "VALOR", contains_keywords=["VALOR", "BRUTO"])
+                )
+            )
+            parc_num_csv = parse_int_safe(
+                get_row_val(r, "PARCELA", "Nº PARCELA", "NUMERO PARCELA"),
+                default=c_idx + 1,
+            )
+
+            entry = {
+                "auth": auth_csv,
+                "cv_10": _fb75_decode_10_digits(cv_csv),
+                "cv_raw": safe_str(cv_csv),
+                "dt_venda": dt_venda_csv,
+                "prev_pgto": prev_pgto_csv or dt_venda_csv,
+                "operadora": op_csv,
+                "val_bruto": val_bruto_csv,
+                "parc_num": parc_num_csv,
+                "row_order": total_csv_rows,
+            }
+            if auth_csv:
+                csv_by_auth.setdefault(auth_csv, []).append(entry)
+                az = auth_csv.lstrip("0")
+                if az:
+                    csv_by_auth_nz.setdefault(az, []).append(entry)
+
+    conciliados = []
+    divergencias = []
+    total_linhas_grade = 0
+    valor_total_lote = Decimal("0.00")
+
+    for idx, r in df_excel.iterrows():
+        linha_excel = idx + 1
+        st_contabil = get_row_val(r, "STATUS")
+        st_trans = get_row_val(r, "STATUS TRANSACAO")
+
+        if status_alvo and norm_text(st_contabil) != norm_text(status_alvo):
+            continue
+        if exigir_confirmada and norm_text(st_trans) != "CONFIRMADA":
+            continue
+
+        sap_raw = get_row_val(r, "SAP")
+        sap_id = parse_int_safe(sap_raw, 0)
+        pedido = clean_auth(get_row_val(r, "PEDIDOS"))[:16]
+        val_excel = abs(_fb75_parse_decimal(get_row_val(r, "VALOR")))
+        bandeira_raw = get_row_val(r, "BANDEIRA")
+        brand_key = norm_text(norm_brand(bandeira_raw))
+        conta_razao = contas_map.get(brand_key, "")
+        parcelas_excel = max(1, parse_int_safe(get_row_val(r, "PARCELAS"), default=1))
+        dt_trans_excel = format_date_br(get_row_val(r, "TRANSACAO"), "")
+        adq_excel = _fb75_norm_operadora(get_row_val(r, "ADQUIRENTE"))
+        ref_host2_raw = get_row_val(r, "REF. HOST2", "REF HOST2")
+        ref_host2_10 = _fb75_decode_10_digits(ref_host2_raw)
+
+        def reg_div(etapa: str, motivo: str):
+            divergencias.append({
+                "Linha_Excel": linha_excel,
+                "SAP": sap_raw,
+                "PEDIDOS": pedido,
+                "REF_HOST2_10": ref_host2_10,
+                "TRANSACAO": dt_trans_excel,
+                "ADQUIRENTE": adq_excel,
+                "BANDEIRA": brand_key or bandeira_raw,
+                "PARCELAS": parcelas_excel,
+                "VALOR_EXCEL": float(val_excel),
+                "Etapa_Falha": etapa,
+                "Motivo_Divergencia": motivo,
+            })
+
+        # Etapa 1 — Integridade Cadastral
+        erros_etapa1 = []
+        if sap_id <= 0:
+            erros_etapa1.append("ID SAP inválido ou ausente")
+        if not pedido:
+            erros_etapa1.append("PEDIDOS vazio")
+        if val_excel <= Decimal("0.00"):
+            erros_etapa1.append("VALOR zerado ou inválido")
+        if not conta_razao:
+            erros_etapa1.append(f"Bandeira '{bandeira_raw or '-'}' sem Conta do Razão mapeada")
+        if erros_etapa1:
+            reg_div("Etapa 1 - Integridade Cadastral", "; ".join(erros_etapa1))
+            continue
+
+        # Etapa 2 — Chave de Autorização (NÚMERO DE AUTORIZAÇÃO = PEDIDOS, fallback sem zeros à esquerda)
+        matches_csv = list(csv_by_auth.get(pedido, []))
+        if not matches_csv and pedido.lstrip("0"):
+            matches_csv = list(csv_by_auth_nz.get(pedido.lstrip("0"), []))
+        if not matches_csv:
+            reg_div("Etapa 2 - Chave de Autorização", f"Autorização '{pedido}' não encontrada no CSV da operadora")
+            continue
+
+        # Etapa 3 — Comprovante em 10 Dígitos (REF. HOST2[:10] = Nº DO COMPROVANTE DE VENDAS[:10])
+        if ref_host2_10:
+            matches_cv = [m for m in matches_csv if m["cv_10"] == ref_host2_10]
+            if not matches_cv:
+                cvs_encontrados = sorted({m["cv_10"] for m in matches_csv if m["cv_10"]})
+                reg_div(
+                    "Etapa 3 - Comprovante 10 Dígitos",
+                    f"REF. HOST2 ({ref_host2_10}) diverge do CSV ({', '.join(cvs_encontrados) or 'vazio'})",
+                )
+                continue
+            matches_csv = matches_cv
+
+        # Etapa 4 — Data da Venda Exata (TRANSACAO = DATA DA VENDA)
+        if dt_trans_excel:
+            matches_dt = [m for m in matches_csv if m["dt_venda"] == dt_trans_excel]
+            if not matches_dt:
+                dts_encontradas = sorted({m["dt_venda"] for m in matches_csv if m["dt_venda"]})
+                reg_div(
+                    "Etapa 4 - Data da Venda",
+                    f"Data Excel ({dt_trans_excel}) diverge da Data Venda CSV ({', '.join(dts_encontradas) or 'vazia'})",
+                )
+                continue
+            matches_csv = matches_dt
+
+        # Etapa 5 — Operadora Normalizada (ADQUIRENTE = OPERADORA DO CARTÃO)
+        if adq_excel:
+            matches_op = [m for m in matches_csv if m["operadora"] == adq_excel]
+            if not matches_op:
+                ops_encontradas = sorted({m["operadora"] for m in matches_csv if m["operadora"]})
+                reg_div(
+                    "Etapa 5 - Operadora",
+                    f"Adquirente Excel ({adq_excel}) diverge da Operadora CSV ({', '.join(ops_encontradas) or 'vazia'})",
+                )
+                continue
+            matches_csv = matches_op
+
+        # Etapas 6 e 7 — Ordenação por PREVISÃO DE PAGAMENTO, Qtd Parcelas, Valor Bruto e Ajuste de Centavos
+        matches_csv.sort(key=lambda x: (_fb75_parse_date_sort_key(x["prev_pgto"]), x["parc_num"], x["row_order"]))
+
+        if len(matches_csv) != parcelas_excel:
+            reg_div(
+                "Etapa 6 - Quantidade de Parcelas",
+                f"Excel informa {parcelas_excel} parcela(s), mas CSV possui {len(matches_csv)} linha(s)",
+            )
+            continue
+
+        soma_csv = sum((m["val_bruto"] for m in matches_csv), Decimal("0.00")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        diff_total = abs(val_excel - soma_csv)
+        if diff_total > Decimal("0.05"):
+            reg_div(
+                "Etapa 7 - Valor Bruto",
+                f"Valor Excel (R$ {_fb75_format_sap_brl(val_excel)}) diverge da soma CSV (R$ {_fb75_format_sap_brl(soma_csv)})",
+            )
+            continue
+
+        # Monta linhas da grade SAPLFSKBTABLE com ajuste residual de centavos na última parcela
+        itens_grade = []
+        soma_acumulada = Decimal("0.00")
+        for idx_p, m_row in enumerate(matches_csv, start=1):
+            if idx_p < len(matches_csv):
+                val_item = m_row["val_bruto"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                soma_acumulada += val_item
+            else:
+                val_item = (val_excel - soma_acumulada).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+            prev_dt = m_row["prev_pgto"] or dt_trans_excel
+            atribuicao_item = f"{brand_key or 'CARTAO'} {prev_dt}".strip()[:18]
+            texto_item = (m_row["operadora"] or adq_excel or "CARTAO")[:50]
+
+            itens_grade.append({
+                "parcela_num": idx_p,
+                "conta": conta_razao,
+                "dc": "S",
+                "valor_dec": val_item,
+                "valor_fmt": _fb75_format_sap_brl(val_item),
+                "prev_pgto": prev_dt,
+                "atribuicao": atribuicao_item,
+                "texto_item": texto_item,
+            })
+
+        conciliados.append({
+            "linha_excel": linha_excel,
+            "cliente": str(sap_id),
+            "data_doc": dt_trans_excel,
+            "data_lanc": dt_trans_excel,
+            "pedido": pedido,
+            "ref_host2_10": ref_host2_10,
+            "operadora": matches_csv[0]["operadora"] or adq_excel,
+            "bandeira": brand_key or "CARTAO",
+            "parcelas": parcelas_excel,
+            "valor_dec": val_excel,
+            "valor_fmt": _fb75_format_sap_brl(val_excel),
+            "texto_cab": f"CRÉDITO {brand_key or 'CARTAO'}"[:50],
+            "itens": itens_grade,
+        })
+        total_linhas_grade += len(itens_grade)
+        valor_total_lote += val_excel
+
+    return {
+        "conciliados": conciliados,
+        "divergencias": divergencias,
+        "total_linhas_grade": total_linhas_grade,
+        "valor_total_lote": valor_total_lote,
+        "total_csv_rows": total_csv_rows,
+    }
+
+
+def gerar_vbscript_fb75(
+    conciliados: list,
+    empresa_sap: str = "1000",
+    modo_execucao: str = "Gravar Definitivo (Ctrl+S)",
+) -> str:
+    is_pre_edit = "PRÉ-EDIT" in norm_text(modo_execucao)
+    final_cmd = 'session.findById("wnd[0]/tbar[1]/btn[13]").press' if is_pre_edit else 'session.findById("wnd[0]").sendVKey 11'
+    modo_label = "PRÉ-EDITAR" if is_pre_edit else "GRAVAR DEFINITIVO"
+
+    lines = [
+        "' ============================================================================",
+        "' ROBÔ SAP GUI SCRIPTING — TRANSAÇÃO FB75 (S.I.N. IMPLANT SYSTEM)",
+        f"' Empresa SAP: {_fb75_vbs_escape(empresa_sap)} | Modo: {_fb75_vbs_escape(modo_label)}",
+        "' ============================================================================",
+        "Option Explicit",
+        "",
+        "Dim SapGuiAuto, objApp, objConn, session, fso, logFile, logPath, ts",
+        "Dim docCount, okCount, errCount",
+        "",
+        "On Error Resume Next",
+        'Set SapGuiAuto = GetObject("SAPGUI")',
+        "If Err.Number <> 0 Or SapGuiAuto Is Nothing Then",
+        '    MsgBox "Não foi possível conectar ao SAP GUI. Abra o SAP Logon com Scripting habilitado.", vbCritical, "FB75 — S.I.N."',
+        "    WScript.Quit 1",
+        "End If",
+        "Set objApp = SapGuiAuto.GetScriptingEngine",
+        "If objApp Is Nothing Or objApp.Children.Count = 0 Then",
+        '    MsgBox "Nenhuma conexão ativa encontrada no SAP Logon.", vbCritical, "FB75 — S.I.N."',
+        "    WScript.Quit 1",
+        "End If",
+        "Set objConn = objApp.Children(0)",
+        "If objConn.Children.Count = 0 Then",
+        '    MsgBox "Nenhuma sessão SAP aberta na conexão ativa.", vbCritical, "FB75 — S.I.N."',
+        "    WScript.Quit 1",
+        "End If",
+        "Set session = objConn.Children(0)",
+        "On Error GoTo 0",
+        "",
+        'Set fso = CreateObject("Scripting.FileSystemObject")',
+        'ts = Year(Now) & Right("0" & Month(Now), 2) & Right("0" & Day(Now), 2) & "_" & Right("0" & Hour(Now), 2) & Right("0" & Minute(Now), 2) & Right("0" & Second(Now), 2)',
+        'logPath = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "resultado_fb75_" & ts & ".txt")',
+        "Set logFile = fso.CreateTextFile(logPath, True, True)",
+        f'logFile.WriteLine "=== EXECUÇÃO FB75 ({_fb75_vbs_escape(modo_label)}) - " & Now() & " ==="',
+        "",
+        "docCount = 0 : okCount = 0 : errCount = 0",
+        "",
+        "Sub FecharPopups()",
+        "    Dim i, w",
+        "    For i = 1 To 5",
+        "        On Error Resume Next",
+        '        Set w = session.findById("wnd[" & i & "]")',
+        "        If Err.Number = 0 And Not w Is Nothing Then",
+        '            If w.PopupDialogText <> "" Or InStr(UCase(w.Text), "EMPRESA") > 0 Then',
+        "                w.sendVKey 0",
+        "            End If",
+        "        End If",
+        "        Err.Clear",
+        "        On Error GoTo 0",
+        "    Next",
+        "End Sub",
+        "",
+        "Sub PrepararFB75()",
+        '    session.findById("wnd[0]/tbar[0]/okcd").text = "/nFB75"',
+        '    session.findById("wnd[0]").sendVKey 0',
+        "    FecharPopups",
+        "    On Error Resume Next",
+        '    If Not session.findById("wnd[1]/usr/ctxtBKPF-BUKRS") Is Nothing Then',
+        f'        session.findById("wnd[1]/usr/ctxtBKPF-BUKRS").text = "{_fb75_vbs_escape(empresa_sap)}"',
+        '        session.findById("wnd[1]").sendVKey 0',
+        "    End If",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "    FecharPopups",
+        "End Sub",
+        "",
+        "Function GetItemsTable()",
+        "    On Error Resume Next",
+        '    Set GetItemsTable = session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpITEM/ssubITEM_SUB:SAPLFSKB:0100/tblSAPLFSKBTABLE")',
+        "    On Error GoTo 0",
+        "End Function",
+        "",
+        "Sub SetGridCellByField(rowIdx, fieldSuffix, cellValue, isKey)",
+        "    Dim tbl, c, colName, visRow, cellObj",
+        "    Set tbl = GetItemsTable()",
+        "    If tbl Is Nothing Then Exit Sub",
+        "    If UCase(fieldSuffix) = \"VALUT\" Or UCase(fieldSuffix) = \"TXJCD\" Then Exit Sub",
+        "    On Error Resume Next",
+        "    If rowIdx >= tbl.VisibleRowCount Then",
+        "        tbl.verticalScrollbar.position = rowIdx",
+        "        Set tbl = GetItemsTable()",
+        "    End If",
+        "    visRow = rowIdx - tbl.verticalScrollbar.position",
+        "    If visRow < 0 Then visRow = 0",
+        "    For c = 0 To tbl.Columns.Count - 1",
+        "        colName = UCase(tbl.Columns(c).Name)",
+        '        If InStr(colName, "VALUT") = 0 And InStr(colName, "TXJCD") = 0 Then',
+        "            If InStr(colName, UCase(fieldSuffix)) > 0 Then",
+        "                Set cellObj = tbl.GetCell(visRow, c)",
+        "                If Not cellObj Is Nothing Then",
+        "                    If isKey Then",
+        "                        cellObj.key = cellValue",
+        "                    Else",
+        "                        cellObj.text = cellValue",
+        "                    End If",
+        "                End If",
+        "                Exit For",
+        "            End If",
+        "        End If",
+        "    Next",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "End Sub",
+        "",
+        "Function SemaforoVerde()",
+        "    Dim ico, sbTxt",
+        "    SemaforoVerde = False",
+        "    On Error Resume Next",
+        '    Set ico = session.findById("wnd[0]/usr/cntlD0100_CONTAINER/shellcont/shell/shellcont[0]/shell")',
+        "    If Err.Number = 0 And Not ico Is Nothing Then",
+        '        If InStr(UCase(ico.GetCellValue(0, "AMPEL")), "S_TL_G") > 0 Or InStr(UCase(ico.GetCellValue(0, "AMPEL")), "GREEN") > 0 Then',
+        "            SemaforoVerde = True",
+        "        End If",
+        "    End If",
+        "    If Not SemaforoVerde Then",
+        '        sbTxt = UCase(session.findById("wnd[0]/sbar").Text)',
+        '        If InStr(sbTxt, "ERRO") = 0 And InStr(sbTxt, "BLOQUE") = 0 And InStr(sbTxt, "FECHAD") = 0 And InStr(sbTxt, "DIFEREN") = 0 Then',
+        "            SemaforoVerde = True",
+        "        End If",
+        "    End If",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "End Function",
+        "",
+    ]
+
+    for doc in conciliados:
+        lines.append("' ----------------------------------------------------------------------------")
+        lines.append(
+            f"' Linha Excel {doc['linha_excel']} | Cliente {doc['cliente']} | Pedido {doc['pedido']} | "
+            f"Operadora {doc['operadora']} | Valor {doc['valor_fmt']}"
+        )
+        lines.append("docCount = docCount + 1")
+        lines.append("PrepararFB75")
+        lines.append("On Error Resume Next")
+        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-ACCNT").text = "{_fb75_vbs_escape(doc["cliente"])}"')
+        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-BLDAT").text = "{_fb75_vbs_escape(doc["data_doc"])}"')
+        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-BUDAT").text = "{_fb75_vbs_escape(doc["data_lanc"])}"')
+        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-XBLNR").text = "{_fb75_vbs_escape(doc["pedido"])}"')
+        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-WRBTR").text = "{_fb75_vbs_escape(doc["valor_fmt"])}"')
+        lines.append('session.findById("wnd[0]/usr/ctxtINVFO-WAERS").text = "BRL"')
+        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-SGTXT").text = "{_fb75_vbs_escape(doc["texto_cab"])}"')
+        lines.append('session.findById("wnd[0]/usr/chkINVFO-XMWST").selected = False')
+
+        for it in doc["itens"]:
+            r_i = it["parcela_num"] - 1
+            lines.append(f'SetGridCellByField {r_i}, "HKONT", "{_fb75_vbs_escape(it["conta"])}", False')
+            lines.append(f'SetGridCellByField {r_i}, "SHKZG", "{_fb75_vbs_escape(it["dc"])}", True')
+            lines.append(f'SetGridCellByField {r_i}, "WRBTR", "{_fb75_vbs_escape(it["valor_fmt"])}", False')
+            lines.append(f'SetGridCellByField {r_i}, "ZUONR", "{_fb75_vbs_escape(it["atribuicao"])}", False')
+            lines.append(f'SetGridCellByField {r_i}, "SGTXT", "{_fb75_vbs_escape(it["texto_item"])}", False')
+
+        lines.append('session.findById("wnd[0]").sendVKey 0')
+        lines.append("FecharPopups")
+        lines.append("If SemaforoVerde() Then")
+        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM").select')
+        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM/ssubPAYM_SUB:SAPLZFI_FB75:0200/ctxtINVFO-ZLSCH").text = "8"')
+        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL").select')
+        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL/ssubDETAIL_SUB:SAPLFSKB:0100/txtINVFO-ZUONR").text = "CONCILIAÇÃO CAR"')
+        lines.append(f"    {final_cmd}")
+        lines.append(
+            f'    logFile.WriteLine "OK | Linha {doc["linha_excel"]} | Cliente {_fb75_vbs_escape(doc["cliente"])} | '
+            f'Pedido {_fb75_vbs_escape(doc["pedido"])} | Msg: " & session.findById("wnd[0]/sbar").Text'
+        )
+        lines.append("    okCount = okCount + 1")
+        lines.append("Else")
+        lines.append(
+            f'    logFile.WriteLine "BLOQUEADO | Linha {doc["linha_excel"]} | Cliente {_fb75_vbs_escape(doc["cliente"])} | '
+            f'Pedido {_fb75_vbs_escape(doc["pedido"])} | Msg: " & session.findById("wnd[0]/sbar").Text'
+        )
+        lines.append("    errCount = errCount + 1")
+        lines.append("End If")
+        lines.append("Err.Clear")
+        lines.append("On Error GoTo 0")
+
+    lines.extend([
+        "",
+        'logFile.WriteLine "=== FIM DO LOTE: Total=" & docCount & " | OK=" & okCount & " | Bloqueados=" & errCount & " ==="',
+        "logFile.Close",
+        'MsgBox "Execução FB75 concluída!" & vbCrLf & "Processados: " & docCount & " | Sucesso: " & okCount & " | Bloqueados: " & errCount & vbCrLf & "Log salvo em: " & logPath, vbInformation, "FB75 — S.I.N."',
+    ])
+
+    return "\r\n".join(lines)
+
+
+def gerar_excel_divergencias_fb75(divergencias: list) -> bytes:
+    buf = io.BytesIO()
+    df_div = pd.DataFrame(divergencias)
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df_div.to_excel(writer, sheet_name="Divergencias_FB75", index=False)
+    return buf.getvalue()
+
+
+def pagina_lancamento_fb75():
+    render_sin_header(
+        titulo="Automação SAP ECC — Transação FB75 (Notas de Crédito)",
+        subtitulo="Conciliação Cruzada Obrigatória (Dados_Adquirentes × Extrato CSV) × Rateio de Parcelas × Robô VBScript",
+    )
+
+    with st.sidebar:
+        st.markdown("### Parâmetros SAP FB75")
+        empresa_sap = st.text_input("Empresa SAP", value="1000", key="fb75_empresa")
+        status_alvo = st.text_input("Filtro Status Excel", value="Creditar", key="fb75_status_alvo")
+        exigir_confirmada = st.checkbox("Exigir Status Transação = Confirmada", value=True, key="fb75_exigir_conf")
+        modo_execucao = st.selectbox(
+            "Modo de Finalização no SAP",
+            options=["Gravar Definitivo (Ctrl+S)", "Pré-editar"],
+            index=0,
+            key="fb75_modo_exec",
+        )
+        with st.expander("De-Para Contas FBL3N por Bandeira", expanded=False):
+            c_amex = st.text_input("AMEX", value=DEPARA_CONTAS_PADRAO_FB75["AMEX"], key="fb75_c_amex")
+            c_visa = st.text_input("VISA", value=DEPARA_CONTAS_PADRAO_FB75["VISA"], key="fb75_c_visa")
+            c_master = st.text_input("MASTER", value=DEPARA_CONTAS_PADRAO_FB75["MASTER"], key="fb75_c_master")
+            c_elo = st.text_input("ELO", value=DEPARA_CONTAS_PADRAO_FB75["ELO"], key="fb75_c_elo")
+
+    depara_contas = {
+        "AMEX": clean_digits(c_amex),
+        "VISA": clean_digits(c_visa),
+        "MASTER": clean_digits(c_master),
+        "ELO": clean_digits(c_elo),
+    }
+
+    col_up1, col_up2 = st.columns(2)
+    with col_up1:
+        st.markdown('<div class="sin-col-heading">1. Controle Interno (Dados_Adquirentes)</div>', unsafe_allow_html=True)
+        f_excel_fb75 = st.file_uploader(
+            "Planilha Consolidada (.xlsm ou .xlsx)",
+            type=["xlsm", "xlsx"],
+            key="fb75_up_excel",
+        )
+    with col_up2:
+        st.markdown('<div class="sin-col-heading">2. Extratos Analíticos das Operadoras (.csv)</div>', unsafe_allow_html=True)
+        f_csvs_fb75 = st.file_uploader(
+            "Extratos CSV das Adquirentes (GetNet, Stone, Pagar.me...)",
+            type=["csv"],
+            accept_multiple_files=True,
+            key="fb75_up_csvs",
+        )
+
+    if f_excel_fb75 and f_csvs_fb75:
+        df_excel = fast_read_excel_xml(
+            f_excel_fb75.getvalue(),
+            sheet_name="Dados_Adquirentes",
+            sheet_idx=1,
+            header_row=4,
+            auto_header_keywords=["STATUS", "SAP", "VALOR", "PEDIDOS"],
+        )
+        if df_excel is None or df_excel.empty:
+            df_excel = fast_read_excel_xml(
+                f_excel_fb75.getvalue(),
+                sheet_idx=1,
+                header_row=1,
+                auto_header_keywords=["STATUS", "SAP", "VALOR", "PEDIDOS"],
+            )
+
+        if df_excel is None or df_excel.empty:
+            st.error("Não foi possível localizar os dados da aba 'Dados_Adquirentes' na planilha enviada.")
+            return
+
+        resultado = processar_conciliacao_fb75(
+            df_excel=df_excel,
+            csv_files=f_csvs_fb75,
+            status_alvo=status_alvo or "Creditar",
+            exigir_confirmada=exigir_confirmada,
+            depara_contas=depara_contas,
+        )
+
+        conciliados = resultado["conciliados"]
+        divergencias = resultado["divergencias"]
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Lançamentos Conciliados", f"{len(conciliados)}")
+        k2.metric("Valor Total Lote (SAP)", f"R$ {float(resultado['valor_total_lote']):,.2f}")
+        k3.metric("Parcelas / Linhas Grade", f"{resultado['total_linhas_grade']}")
+        k4.metric("Divergências Bloqueadas", f"{len(divergencias)}")
+
+        aba_ok, aba_div = st.tabs([
+            f"✅ Conciliados para SAP ({len(conciliados)})",
+            f"⚠️ Divergências de Conciliação ({len(divergencias)})",
+        ])
+
+        with aba_ok:
+            if conciliados:
+                df_prev_ok = pd.DataFrame([
+                    {
+                        "Linha_Excel": d["linha_excel"],
+                        "Cliente_SAP": d["cliente"],
+                        "Data_Doc": d["data_doc"],
+                        "Pedido_XBLNR": d["pedido"],
+                        "Comprovante_10": d["ref_host2_10"],
+                        "Operadora": d["operadora"],
+                        "Bandeira": d["bandeira"],
+                        "Parcelas": d["parcelas"],
+                        "Valor_Total": d["valor_fmt"],
+                        "Conta_Razao": d["itens"][0]["conta"] if d["itens"] else "",
+                        "1a_Atribuicao_ZUONR": d["itens"][0]["atribuicao"] if d["itens"] else "",
+                    }
+                    for d in conciliados
+                ])
+                st.dataframe(df_prev_ok, use_container_width=True)
+
+                vbs_code = gerar_vbscript_fb75(
+                    conciliados=conciliados,
+                    empresa_sap=empresa_sap or "1000",
+                    modo_execucao=modo_execucao,
+                )
+                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+                st.download_button(
+                    label="⬇️ Baixar Robô SAP Pronto (.vbs)",
+                    data=vbs_code.encode("cp1252", errors="replace"),
+                    file_name=f"executar_fb75_{stamp}.vbs",
+                    mime="text/plain",
+                    type="primary",
+                )
+            else:
+                st.info("Nenhum lançamento 100% conciliado encontrado com os filtros e arquivos informados.")
+
+        with aba_div:
+            if divergencias:
+                st.warning("As linhas abaixo falharam em uma das 7 etapas de batimento e foram bloqueadas do robô SAP:")
+                st.dataframe(pd.DataFrame(divergencias), use_container_width=True)
+
+                stamp_div = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+                xlsx_div = gerar_excel_divergencias_fb75(divergencias)
+                st.download_button(
+                    label="⬇️ Baixar Planilha de Divergências (.xlsx)",
+                    data=xlsx_div,
+                    file_name=f"divergencias_conciliacao_{stamp_div}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            else:
+                st.success("Nenhuma divergência encontrada! 100% dos registros elegíveis bateram entre Excel e CSV.")
+    else:
+        st.info("Envie a planilha consolidada (`Dados_Adquirentes`) e pelo menos um extrato `.csv` da operadora para iniciar o batimento FB75.")
+
+
+# ==============================================================================
 # ROTEAMENTO E AUTENTICAÇÃO UNIFICADA VIA SUPABASE
 # ==============================================================================
 pag_principal = st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
@@ -2145,13 +2872,16 @@ if os.path.isdir("pages"):
             titulo_pag = re.sub(r"^\d+[_\s-]+", "", fname[:-3]).replace("_", " ")
             paginas.append(st.Page(os.path.join("pages", fname), title=titulo_pag))
 
+pag_fb75 = st.Page(pagina_lancamento_fb75, title="Lançamento FB75")
+paginas.append(pag_fb75)
+
 nav = st.navigation(paginas)
 
 # Valida o acesso via Supabase antes de abrir qualquer página
 verificar_autenticacao()
 
-# Renderiza os controles laterais do usuário na Página 1 (a Página 2 já chama o seu próprio)
-if nav == pag_principal:
+# Renderiza os controles laterais do usuário na Página 1 e Página 3 (a Página 2 já chama o seu próprio)
+if nav in (pag_principal, pag_fb75):
     renderizar_controle_usuario_sidebar()
 
 nav.run()
