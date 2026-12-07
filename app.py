@@ -371,23 +371,53 @@ section[data-testid="stSidebar"],
 }
 
 .block-container {
-    max-width: 480px !important;
+    max-width: 1180px !important;
     padding-top: 5.5rem !important;
     padding-bottom: 2.5rem !important;
 }
 
-.sin-header-card {
+/* Oculta cartões de cabeçalho externos na tela de login para exibir apenas o card de autenticação */
+.sin-header-card,
+[data-testid="stMainBlockContainer"] div[style*="border-top: 4px"],
+[data-testid="stMainBlockContainer"] div[style*="border-top:4px"] {
     display: none !important;
 }
 
+/* Garante proporção equilibrada do card de login independente das colunas internas */
 div[data-testid="stForm"] {
-    padding: 30px 30px 28px 30px !important;
+    width: 100% !important;
+    min-width: 380px !important;
+    max-width: 450px !important;
+    margin: 0 auto !important;
+    padding: 32px 32px 28px 32px !important;
     box-shadow: 0 8px 24px rgba(11, 30, 54, 0.08) !important;
+}
+
+div[data-testid="stForm"] h1,
+div[data-testid="stForm"] h2,
+div[data-testid="stForm"] h3 {
+    font-size: 24px !important;
+    line-height: 1.25 !important;
+    white-space: nowrap !important;
+    margin-bottom: 18px !important;
 }
 
 div[data-testid="stForm"] [data-testid="stFormSubmitButton"] button {
     width: 100% !important;
-    margin-top: 0.4rem !important;
+    margin-top: 0.5rem !important;
+}
+
+@media (max-width: 480px) {
+    div[data-testid="stForm"] {
+        min-width: 92vw !important;
+        padding: 24px 20px !important;
+    }
+    div[data-testid="stForm"] h1,
+    div[data-testid="stForm"] h2,
+    div[data-testid="stForm"] h3 {
+        font-size: 20px !important;
+        white-space: normal !important;
+    }
 }
 </style>
 """
@@ -2921,11 +2951,15 @@ def _usuario_esta_autenticado(auth_retorno) -> bool:
     return False
 
 
-# 1. Exibe exclusivamente a tela de login antes de registrar ou abrir qualquer página
-auth_resultado = verificar_autenticacao()
-if not _usuario_esta_autenticado(auth_resultado):
+# 1. Exibe exclusivamente a tela de login proporcional antes de liberar as demais páginas
+if not _usuario_esta_autenticado(None):
     st.markdown(SIN_LOGIN_ONLY_CSS, unsafe_allow_html=True)
-    st.stop()
+    auth_resultado = verificar_autenticacao()
+    if not _usuario_esta_autenticado(auth_resultado):
+        st.stop()
+    st.rerun()
+else:
+    verificar_autenticacao()
 
 # 2. Usuário autenticado: registra e libera as 3 páginas no menu lateral
 pag_principal = st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
