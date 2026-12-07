@@ -2323,7 +2323,7 @@ def _indexar_extrato_operadora_fb75(df_ext: pd.DataFrame) -> tuple:
                 )
             )
         )
-        if "MAESTRO" in bandeira:
+        if any(b in bandeira for b in ("MAESTRO", "MASTER", "MASTRO")):
             bandeira = "MASTER"
         val_bruto = parse_brl_decimal(
             get_row_val(r, "VALOR BRUTO", "VALOR DA PARCELA", "VALOR", contains_keywords=["VALOR"])
@@ -2579,10 +2579,11 @@ def build_fb75_lote_e_vbs(
     is_pre_edit = "PRÉ-EDIT" in norm_text(modo_execucao)
     final_cmd = 'session.findById("wnd[0]/tbar[1]/btn[13]").press' if is_pre_edit else 'session.findById("wnd[0]").sendVKey 11'
     modo_label = "PRÉ-EDITAR" if is_pre_edit else "GRAVAR DEFINITIVO"
+    emp_esc = _vbs_escape(empresa_sap)
 
     lines = [
         "' Gerado automaticamente — Conciliação Adquirentes x SAP (Transação FB75)",
-        "' Empresa SAP: " + _vbs_escape(empresa_sap) + " | Modo: " + _vbs_escape(modo_label),
+        "' Empresa SAP: " + emp_esc + " | Modo: " + _vbs_escape(modo_label),
         "Option Explicit",
         "",
         "Dim SapGuiAuto, objGui, objApp, objConn, session, fso, logFile, logPath, ts",
@@ -2615,13 +2616,96 @@ def build_fb75_lote_e_vbs(
         "",
         "docCount = 0 : okCount = 0 : errCount = 0",
         "",
+        "Function FindCtrlRecursive(root, suffixUpper)",
+        "    Dim i, child, found, cid, cname",
+        "    Set FindCtrlRecursive = Nothing",
+        "    If root Is Nothing Then Exit Function",
+        "    On Error Resume Next",
+        "    cid = UCase(root.Id)",
+        "    cname = UCase(root.Name)",
+        "    If Right(cid, Len(suffixUpper)) = suffixUpper Or cname = suffixUpper Then",
+        "        Set FindCtrlRecursive = root",
+        "        Err.Clear",
+        "        On Error GoTo 0",
+        "        Exit Function",
+        "    End If",
+        "    If root.Children.Count > 0 Then",
+        "        For i = 0 To root.Children.Count - 1",
+        "            Set child = root.Children(i)",
+        "            Set found = FindCtrlRecursive(child, suffixUpper)",
+        "            If Not found Is Nothing Then",
+        "                Set FindCtrlRecursive = found",
+        "                Err.Clear",
+        "                On Error GoTo 0",
+        "                Exit Function",
+        "            End If",
+        "        Next",
+        "    End If",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "End Function",
+        "",
+        "Function GetFieldCtrl(fieldSuffix)",
+        "    Dim suf, paths, p, ctrl",
+        "    suf = UCase(fieldSuffix)",
+        "    Set GetFieldCtrl = Nothing",
+        "    paths = Array( _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLFDCB:0510/\" & fieldSuffix, _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLFDCB:0010/\" & fieldSuffix, _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC/ssubBASIC_SUB:SAPLZFI_FB75:0100/\" & fieldSuffix, _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpPAYM/ssubPAYM_SUB:SAPLZFI_FB75:0200/\" & fieldSuffix, _",
+        "        \"wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL/ssubDETAIL_SUB:SAPLFSKB:0100/\" & fieldSuffix, _",
+        "        \"wnd[0]/usr/\" & fieldSuffix _",
+        "    )",
+        "    On Error Resume Next",
+        "    For Each p In paths",
+        "        Set ctrl = session.findById(p)",
+        "        If Err.Number = 0 And Not ctrl Is Nothing Then",
+        "            Set GetFieldCtrl = ctrl",
+        "            Err.Clear",
+        "            On Error GoTo 0",
+        "            Exit Function",
+        "        End If",
+        "        Err.Clear",
+        "    Next",
+        "    Set GetFieldCtrl = FindCtrlRecursive(session.findById(\"wnd[0]\"), suf)",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "End Function",
+        "",
+        "Function SetFieldText(fieldSuffix, valor)",
+        "    Dim ctrl",
+        "    SetFieldText = False",
+        "    Set ctrl = GetFieldCtrl(fieldSuffix)",
+        "    If Not ctrl Is Nothing Then",
+        "        On Error Resume Next",
+        "        ctrl.SetFocus",
+        "        ctrl.text = valor",
+        "        If Err.Number = 0 Then SetFieldText = True",
+        "        Err.Clear",
+        "        On Error GoTo 0",
+        "    End If",
+        "End Function",
+        "",
+        "Sub SetFieldChecked(fieldSuffix, flagVal)",
+        "    Dim ctrl",
+        "    Set ctrl = GetFieldCtrl(fieldSuffix)",
+        "    If Not ctrl Is Nothing Then",
+        "        On Error Resume Next",
+        "        ctrl.selected = flagVal",
+        "        Err.Clear",
+        "        On Error GoTo 0",
+        "    End If",
+        "End Sub",
+        "",
         "Sub FecharPopups()",
-        "    Dim i, w",
-        "    For i = 1 To 5",
+        "    Dim i, w, hasBukrs",
+        "    For i = 5 To 1 Step -1",
         "        On Error Resume Next",
         "        Set w = session.findById(\"wnd[\" & i & \"]\")",
         "        If Err.Number = 0 And Not w Is Nothing Then",
-        "            If w.PopupDialogText <> \"\" Or InStr(UCase(w.Text), \"EMPRESA\") > 0 Then",
+        "            Set hasBukrs = FindCtrlRecursive(w, \"BUKRS\")",
+        "            If hasBukrs Is Nothing Then",
         "                w.sendVKey 0",
         "            End If",
         "        End If",
@@ -2631,30 +2715,71 @@ def build_fb75_lote_e_vbs(
         "End Sub",
         "",
         "Sub PrepararFB75()",
+        "    Dim w1, bukrsCtrl",
         "    session.findById(\"wnd[0]/tbar[0]/okcd\").text = \"/nFB75\"",
         "    session.findById(\"wnd[0]\").sendVKey 0",
-        "    FecharPopups",
         "    On Error Resume Next",
-        "    If Not session.findById(\"wnd[1]/usr/ctxtBKPF-BUKRS\") Is Nothing Then",
-        "        session.findById(\"wnd[1]/usr/ctxtBKPF-BUKRS\").text = \"" + _vbs_escape(empresa_sap) + "\"",
-        "        session.findById(\"wnd[1]\").sendVKey 0",
+        "    Set w1 = session.findById(\"wnd[1]\")",
+        "    If Err.Number = 0 And Not w1 Is Nothing Then",
+        "        Set bukrsCtrl = FindCtrlRecursive(w1, \"CTXTBKPF-BUKRS\")",
+        "        If bukrsCtrl Is Nothing Then Set bukrsCtrl = FindCtrlRecursive(w1, \"CTXTINVFO-BUKRS\")",
+        "        If bukrsCtrl Is Nothing Then Set bukrsCtrl = FindCtrlRecursive(w1, \"BUKRS\")",
+        "        If Not bukrsCtrl Is Nothing Then",
+        f'            bukrsCtrl.text = "{emp_esc}"',
+        "            w1.sendVKey 0",
+        "        End If",
         "    End If",
         "    Err.Clear",
         "    On Error GoTo 0",
         "    FecharPopups",
+        "    On Error Resume Next",
+        "    session.findById(\"wnd[0]/usr/tabsTAB_MAIN/tabpBASIC\").select",
+        "    Err.Clear",
+        "    On Error GoTo 0",
         "End Sub",
         "",
-        "Sub PreencherCelulaGrade(techField, visRow, valor)",
-        "    Dim tbl, c, colName",
-        "    If InStr(UCase(techField), \"VALUT\") > 0 Or InStr(UCase(techField), \"TXJCD\") > 0 Then Exit Sub",
+        "Function GetTabelaItens()",
+        "    Dim tbl",
+        "    Set GetTabelaItens = Nothing",
         "    On Error Resume Next",
         "    Set tbl = session.findById(\"wnd[0]/usr/tabsTAB_MAIN/tabpITEM/ssubITEM_SUB:SAPLFSKB:0100/tblSAPLFSKBTABLE\")",
+        "    If Err.Number <> 0 Or tbl Is Nothing Then",
+        "        Err.Clear",
+        "        Set tbl = FindCtrlRecursive(session.findById(\"wnd[0]\"), \"TBLSAPLFSKBTABLE\")",
+        "    End If",
+        "    Set GetTabelaItens = tbl",
+        "    Err.Clear",
+        "    On Error GoTo 0",
+        "End Function",
+        "",
+        "Sub PreencherCelulaGrade(techField, rowIdx, valor)",
+        "    Dim tbl, c, colName, visCount, visRow",
+        "    If InStr(UCase(techField), \"VALUT\") > 0 Or InStr(UCase(techField), \"TXJCD\") > 0 Then Exit Sub",
+        "    On Error Resume Next",
+        "    Set tbl = GetTabelaItens()",
         "    If Err.Number = 0 And Not tbl Is Nothing Then",
+        "        visCount = tbl.VisibleRowCount",
+        "        If visCount <= 0 Then visCount = 1",
+        "        If rowIdx >= visCount Then",
+        "            tbl.verticalScrollbar.position = rowIdx - visCount + 1",
+        "            Set tbl = GetTabelaItens()",
+        "            visRow = visCount - 1",
+        "        Else",
+        "            If tbl.verticalScrollbar.position <> 0 Then",
+        "                tbl.verticalScrollbar.position = 0",
+        "                Set tbl = GetTabelaItens()",
+        "            End If",
+        "            visRow = rowIdx",
+        "        End If",
         "        For c = 0 To tbl.Columns.Count - 1",
         "            colName = UCase(tbl.Columns(c).Name)",
         "            If InStr(colName, UCase(techField)) > 0 And InStr(colName, \"VALUT\") = 0 And InStr(colName, \"TXJCD\") = 0 Then",
         "                If InStr(colName, \"SHKZG\") > 0 Then",
         "                    tbl.GetCell(visRow, c).key = valor",
+        "                    If Err.Number <> 0 Then",
+        "                        Err.Clear",
+        "                        tbl.GetCell(visRow, c).text = valor",
+        "                    End If",
         "                Else",
         "                    tbl.GetCell(visRow, c).text = valor",
         "                End If",
@@ -2669,21 +2794,33 @@ def build_fb75_lote_e_vbs(
         "End Sub",
         "",
         "Function SemaforoVerde()",
-        "    Dim ico",
+        "    Dim ico, sb, sbTxt, sbType, ampelVal",
         "    SemaforoVerde = False",
         "    On Error Resume Next",
+        "    Set sb = session.findById(\"wnd[0]/sbar\")",
+        "    sbTxt = UCase(sb.Text)",
+        "    sbType = UCase(sb.MessageType)",
+        "    If sbType = \"E\" Or sbType = \"A\" Then",
+        "        Err.Clear",
+        "        On Error GoTo 0",
+        "        Exit Function",
+        "    End If",
         "    Set ico = session.findById(\"wnd[0]/usr/cntlD0100_CONTAINER/shellcont/shell/shellcont[0]/shell\")",
         "    If Err.Number = 0 And Not ico Is Nothing Then",
-        "        If InStr(UCase(ico.GetCellValue(0, \"AMPEL\")), \"S_TL_G\") > 0 Or InStr(UCase(ico.GetCellValue(0, \"AMPEL\")), \"GREEN\") > 0 Then",
+        "        ampelVal = UCase(ico.GetCellValue(0, \"AMPEL\"))",
+        "        If InStr(ampelVal, \"S_TL_G\") > 0 Or InStr(ampelVal, \"GREEN\") > 0 Then",
         "            SemaforoVerde = True",
+        "            Err.Clear",
+        "            On Error GoTo 0",
+        "            Exit Function",
+        "        ElseIf InStr(ampelVal, \"S_TL_R\") > 0 Or InStr(ampelVal, \"RED\") > 0 Then",
+        "            Err.Clear",
+        "            On Error GoTo 0",
+        "            Exit Function",
         "        End If",
         "    End If",
-        "    If Not SemaforoVerde Then",
-        "        Dim sbTxt",
-        "        sbTxt = UCase(session.findById(\"wnd[0]/sbar\").Text)",
-        "        If InStr(sbTxt, \"ERRO\") = 0 And InStr(sbTxt, \"BLOQUE\") = 0 And InStr(sbTxt, \"FECHAD\") = 0 Then",
-        "            SemaforoVerde = True",
-        "        End If",
+        "    If InStr(sbTxt, \"ERRO\") = 0 And InStr(sbTxt, \"BLOQUE\") = 0 And InStr(sbTxt, \"FECHAD\") = 0 And InStr(sbTxt, \"OBRIGAT\") = 0 And InStr(sbTxt, \"SALDO\") = 0 Then",
+        "        SemaforoVerde = True",
         "    End If",
         "    Err.Clear",
         "    On Error GoTo 0",
@@ -2697,14 +2834,22 @@ def build_fb75_lote_e_vbs(
         lines.append("docCount = docCount + 1")
         lines.append("PrepararFB75")
         lines.append("On Error Resume Next")
-        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-ACCNT").text = "{_vbs_escape(lote["cliente"])}"')
-        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-BLDAT").text = "{_vbs_escape(lote["data_doc"])}"')
-        lines.append(f'session.findById("wnd[0]/usr/ctxtINVFO-BUDAT").text = "{_vbs_escape(lote["data_lanc"])}"')
-        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-XBLNR").text = "{_vbs_escape(lote["pedido"])}"')
-        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-WRBTR").text = "{_vbs_escape(lote["valor_fmt"])}"')
-        lines.append('session.findById("wnd[0]/usr/ctxtINVFO-WAERS").text = "BRL"')
-        lines.append(f'session.findById("wnd[0]/usr/txtINVFO-SGTXT").text = "{_vbs_escape(lote["texto_cab"])}"')
-        lines.append('session.findById("wnd[0]/usr/chkINVFO-XMWST").selected = False')
+        lines.append(f'If Not SetFieldText("CTXTINVFO-ACCNT", "{_vbs_escape(lote["cliente"])}") Then')
+        lines.append(f'    logFile.WriteLine "ERRO CAMPO CLIENTE | Linha {lote["linha"]} | Cliente {_vbs_escape(lote["cliente"])} | Campo INVFO-ACCNT não localizado"')
+        lines.append("End If")
+        lines.append(f'SetFieldText "CTXTINVFO-BLDAT", "{_vbs_escape(lote["data_doc"])}"')
+        lines.append(f'SetFieldText "CTXTINVFO-BUDAT", "{_vbs_escape(lote["data_lanc"])}"')
+        lines.append(f'SetFieldText "TXTINVFO-XBLNR", "{_vbs_escape(lote["pedido"])}"')
+        lines.append(f'SetFieldText "TXTINVFO-WRBTR", "{_vbs_escape(lote["valor_fmt"])}"')
+        lines.append('SetFieldText "CTXTINVFO-WAERS", "BRL"')
+        lines.append(f'SetFieldText "TXTINVFO-SGTXT", "{_vbs_escape(lote["texto_cab"])}"')
+        lines.append('SetFieldChecked "CHKINVFO-XMWST", False')
+        lines.append('session.findById("wnd[0]").sendVKey 0')
+        lines.append("FecharPopups")
+        lines.append(f'SetFieldText "TXTINVFO-XBLNR", "{_vbs_escape(lote["pedido"])}"')
+        lines.append(f'SetFieldText "TXTINVFO-WRBTR", "{_vbs_escape(lote["valor_fmt"])}"')
+        lines.append(f'SetFieldText "TXTINVFO-SGTXT", "{_vbs_escape(lote["texto_cab"])}"')
+        lines.append('SetFieldChecked "CHKINVFO-XMWST", False')
 
         for it in lote["itens"]:
             r_i = it["parcela_num"] - 1
@@ -2718,10 +2863,11 @@ def build_fb75_lote_e_vbs(
         lines.append("FecharPopups")
         lines.append("If SemaforoVerde() Then")
         lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM").select')
-        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpPAYM/ssubPAYM_SUB:SAPLZFI_FB75:0200/ctxtINVFO-ZLSCH").text = "8"')
+        lines.append('    SetFieldText "CTXTINVFO-ZLSCH", "8"')
         lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL").select')
-        lines.append('    session.findById("wnd[0]/usr/tabsTAB_MAIN/tabpDETAIL/ssubDETAIL_SUB:SAPLFSKB:0100/txtINVFO-ZUONR").text = "CONCILIAÇÃO CAR"')
+        lines.append('    SetFieldText "TXTINVFO-ZUONR", "CONCILIAÇÃO CAR"')
         lines.append(f"    {final_cmd}")
+        lines.append("    FecharPopups")
         lines.append('    logFile.WriteLine "OK | Linha " & ' + str(lote["linha"]) + ' & " | Cliente ' + _vbs_escape(lote["cliente"]) + ' | Pedido ' + _vbs_escape(lote["pedido"]) + ' | Msg: " & session.findById("wnd[0]/sbar").Text')
         lines.append("    okCount = okCount + 1")
         lines.append("Else")
@@ -2733,9 +2879,9 @@ def build_fb75_lote_e_vbs(
 
     lines.extend([
         "",
-        "logFile.WriteLine \"=== FIM DO LOTE: Total=\" & docCount & \" | OK=\" & okCount & \" | Bloqueados=\" & errCount & \" ===\"",
+        'logFile.WriteLine "=== FIM DO LOTE: Total=" & docCount & " | OK=" & okCount & " | Bloqueados=" & errCount & " ==="',
         "logFile.Close",
-        "MsgBox \"Execução FB75 concluída!\" & vbCrLf & \"Processados: \" & docCount & \" | Sucesso: \" & okCount & \" | Bloqueados: \" & errCount & vbCrLf & \"Log: \" & logPath, vbInformation, \"FB75 — S.I.N.\"",
+        'MsgBox "Execução FB75 concluída!" & vbCrLf & "Processados: " & docCount & " | Sucesso: " & okCount & " | Bloqueados: " & errCount & vbCrLf & "Log: " & logPath, vbInformation, "FB75 — S.I.N."',
     ])
 
     return {
