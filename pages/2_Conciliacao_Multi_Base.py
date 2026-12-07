@@ -1,829 +1,1225 @@
-import io
 import os
+import io
 import re
-import hmac
+import math
+import base64
 import zipfile
-import importlib
 import unicodedata
-from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP
-
+import datetime
+from decimal import Decimal
+import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
-
-# ==============================================================================
-# PÁGINA 2: CONCILIAÇÃO MULTI-BASE + AUTOMAÇÃO SAP ECC FB75
-# Arquivo: pages/2_Conciliacao_Multi_Base.py
-# ==============================================================================
-
-import tema_sin
-
-importlib.reload(tema_sin)
-from tema_sin import (
-    aplicar_tema_sin,
-    renderizar_cabecalho_sin,
-    renderizar_logo_sidebar,
-    renderizar_rodape_sin,
-)
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 
-aplicar_tema_sin()
+# ==============================================================================
+# IDENTIDADE VISUAL OFICIAL — BRANDBOOK S.I.N. IMPLANT SYSTEM (PT-BR)
+# Mantém 100% do layout visual do portal sem alterar estilos existentes
+# ==============================================================================
+SIN_COLORS = {
+    "azul": "#00629D",
+    "azul_hover": "#004D7A",
+    "laranja": "#ED8C00",
+    "vermelho": "#C20019",
+    "cinza_claro": "#D8D4D7",
+    "cinza_chumbo": "#545860",
+    "texto_escuro": "#23272D",
+    "fundo_app": "#F5F5F6",
+    "branco": "#FFFFFF",
+}
 
-LOGO_SIN = "s.i.n.-logo-rgb-colorido.png"
-
-CONTAS_RAZAO_PADRAO = {
-    "AMEX": "112023",
-    "AMERICAN EXPRESS": "112023",
-    "VISA": "112025",
-    "MASTER": "112026",
-    "MASTERCARD": "112026",
-    "ELO": "112028",
+LOGO_MAP_BRANDBOOK = {
+    "colorido": [
+        "s.i.n.-logo-rgb-colorido.png",
+        "s.i.n.-logo-rgb-colorido (1).png",
+        "s.i.n.-logo-rgb-azul (1).png",
+    ],
+    "branco": [
+        "s.i.n.-logo-rgb-branco.png",
+        "s.i.n.-logo-rgb-branco-vert.png",
+    ],
 }
 
 
-# ==============================================================================
-# LEITORES RESILIENTES E FUNÇÕES DE NORMALIZAÇÃO
-# ==============================================================================
-def ler_excel_resiliente(uploaded_file, sheet_name=0, header=0):
-    raw = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file
+@st.cache_data(show_spinner=False)
+def _get_repo_logo_data_uri(variante: str = "colorido") -> str:
+    preferred = LOGO_MAP_BRANDBOOK.get(variante, LOGO_MAP_BRANDBOOK["colorido"])
+    search_dirs = [".", "assets", "images", "img", "static", "pages"]
+    path = ""
+    for fname in preferred:
+        for d in search_dirs:
+            cand = os.path.join(d, fname) if d != "." else fname
+            if os.path.isfile(cand):
+                path = cand
+                break
+        if path:
+            break
+    if not path:
+        return ""
     try:
-        return pd.read_excel(io.BytesIO(raw), sheet_name=sheet_name, header=header, engine="openpyxl")
+        with open(path, "rb") as f:
+            raw = f.read()
+        ext = os.path.splitext(path)[1].lower()
+        mime = (
+            "image/svg+xml"
+            if ext == ".svg"
+            else ("image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}")
+        )
+        return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
     except Exception:
-        buf_out = io.BytesIO()
-        with zipfile.ZipFile(io.BytesIO(raw), "r") as zin, zipfile.ZipFile(
-            buf_out, "w", zipfile.ZIP_DEFLATED
-        ) as zout:
-            for item in zin.infolist():
-                if item.filename != "xl/styles.xml":
-                    zout.writestr(item, zin.read(item.filename))
-        buf_out.seek(0)
-        return pd.read_excel(buf_out, sheet_name=sheet_name, header=header, engine="openpyxl")
+        return ""
 
 
-def ler_csv_inteligente(uploaded_file, sep=None) -> pd.DataFrame:
-    raw = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file
-    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin1"):
+def _render_sin_header(titulo: str, subtitulo: str):
+    uri = _get_repo_logo_data_uri("colorido")
+    logo_html = (
+        f'<div class="sin-logo-wrap"><img src="{uri}" alt="S.I.N. Implant System"></div>'
+        if uri
+        else f'<div class="sin-logo-wrap"><span style="font-weight:800;font-size:18px;color:{SIN_COLORS["azul"]};letter-spacing:0.08em;">S. I. N.</span></div>'
+    )
+    html_card = (
+        f'<div class="sin-header-card">'
+        f'<div class="sin-header-top">'
+        f'<div class="sin-header-info">'
+        f'<div class="sin-badge">S.I.N. IMPLANT SYSTEM &bull; CONTAS A RECEBER</div>'
+        f'<h1 class="sin-title">{titulo}</h1>'
+        f'<p class="sin-subtitle">{subtitulo}</p>'
+        f'</div>'
+        f'{logo_html}'
+        f'</div>'
+        f'<div class="sin-acronym-bar">'
+        f'<div class="sin-acronym-text">'
+        f'Soluções <span class="plus">+</span> Inovações <span class="eq">=</span> Novos Sorrisos'
+        f'</div>'
+        f'<div>Portal Financeiro &bull; Uso Interno</div>'
+        f'</div>'
+        f'</div>'
+    )
+    st.markdown(html_card, unsafe_allow_html=True)
+
+
+# ==============================================================================
+# UTILITÁRIOS DE LEITURA E NORMALIZAÇÃO (EQUALS × XLSM × ADQUIRENTES)
+# ==============================================================================
+def _safe_str(v) -> str:
+    if v is None:
+        return ""
+    try:
+        if pd.isna(v):
+            return ""
+    except Exception:
+        pass
+    s = str(v).strip()
+    if s.lower() in ("nan", "none", "null", "<na>", "nat"):
+        return ""
+    return s
+
+
+def _norm_text(s) -> str:
+    raw = _safe_str(s)
+    if not raw:
+        return ""
+    txt = unicodedata.normalize("NFKD", raw).encode("ASCII", "ignore").decode("ASCII")
+    return re.sub(r"\s+", " ", txt).strip().upper()
+
+
+def _clean_digits(v) -> str:
+    s = _safe_str(v)
+    if not s:
+        return ""
+    s_sci = s.replace(",", ".")
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?[eE][+-]?\d+", s_sci):
         try:
-            txt = raw.decode(enc)
-            primeira_linha = txt.splitlines()[0] if txt.splitlines() else ""
-            det_sep = sep or (";" if primeira_linha.count(";") >= primeira_linha.count(",") else ",")
-            return pd.read_csv(io.StringIO(txt), sep=det_sep, dtype=str)
-        except Exception:
-            continue
-    raise ValueError(f"Não foi possível decodificar o arquivo CSV: {getattr(uploaded_file, 'name', 'arquivo')}")
-
-
-def norm_nsu(val) -> tuple[str, str]:
-    if pd.isna(val):
-        return "", ""
-    if isinstance(val, float) and val.is_integer():
-        txt = f"{int(val)}"
-    else:
-        txt = str(val).strip()
-    txt_sci = txt.replace(" ", "").replace(",", ".")
-    if re.match(r"^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$", txt_sci):
-        try:
-            txt = format(Decimal(txt_sci).quantize(Decimal("1")), "f")
+            s = f"{int(Decimal(s_sci))}"
         except Exception:
             pass
-    if re.match(r"^\d+\.0+$", txt):
-        txt = txt.split(".")[0]
-    limpo = re.sub(r"[^A-Z0-9]", "", txt.upper())
-    if not limpo:
-        return "", ""
-    return limpo, (limpo.lstrip("0") or "0")
+    elif s.endswith(".0") or s.endswith(",0"):
+        s = s[:-2]
+    return re.sub(r"\D", "", s)
 
 
-def norm_doc(val) -> str:
-    if pd.isna(val):
+def _clean_auth(v) -> str:
+    s = _safe_str(v)
+    if not s:
         return ""
-    txt = str(val).strip()
-    if re.match(r"^\d+\.0+$", txt):
-        txt = txt.split(".")[0]
-    dig = re.sub(r"\D", "", txt)
-    if not dig:
-        return ""
-    if len(dig) <= 11:
-        return dig.zfill(11)
-    if len(dig) <= 14:
-        return dig.zfill(14)
-    return dig
+    if s.endswith(".0"):
+        s = s[:-2]
+    return re.sub(r"\s+", "", s).upper()
 
 
-def norm_txt(val) -> str:
-    if pd.isna(val):
-        return ""
-    s = unicodedata.normalize("NFKD", str(val)).encode("ascii", "ignore").decode("ascii").upper().strip()
-    return re.sub(r"\s+", " ", s)
-
-
-def norm_bandeira(val) -> str:
-    b = norm_txt(val)
-    if "MASTER" in b:
-        return "MASTERCARD"
-    if "VISA" in b:
-        return "VISA"
-    if "ELO" in b:
-        return "ELO"
-    if "AMEX" in b or "AMERICAN" in b:
-        return "AMEX"
-    return b
-
-
-def to_dec(val) -> Decimal:
-    if pd.isna(val):
-        return Decimal("0.00")
-    if isinstance(val, Decimal):
-        return val
-    if isinstance(val, (int, float)):
-        return Decimal(str(val))
-    s = str(val).strip().replace("R$", "").replace(" ", "")
+def _parse_brl_float(v) -> float:
+    if v is None:
+        return 0.0
+    if isinstance(v, (int, float)):
+        val = float(v)
+        return 0.0 if (math.isnan(val) or math.isinf(val)) else val
+    s = _safe_str(v).replace("R$", "").replace(" ", "")
     if not s or s == "-":
-        return Decimal("0.00")
+        return 0.0
     if "," in s and "." in s:
         s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
     elif "," in s:
         s = s.replace(",", ".")
     try:
-        return Decimal(s)
+        val = float(s)
+        return 0.0 if (math.isnan(val) or math.isinf(val)) else val
     except Exception:
-        return Decimal("0.00")
+        return 0.0
 
 
-def fmt_brl_sap(val: Decimal) -> str:
-    q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    s = f"{q:,.2f}"
-    return s.replace(",", "X").replace(".", ",").replace("X", ".")
+def _parse_int_safe(v, default: int = 1) -> int:
+    if v is None:
+        return default
+    if isinstance(v, (int, float)):
+        val = float(v)
+        if math.isnan(val) or math.isinf(val):
+            return default
+        return max(1, int(val))
+    s = _safe_str(v)
+    if not s or s == "-":
+        return default
+    try:
+        val = float(s.replace(",", "."))
+        if math.isnan(val) or math.isinf(val):
+            return default
+        return max(1, int(val))
+    except Exception:
+        digits = re.sub(r"\D", "", s)
+        return max(1, int(digits)) if digits else default
 
 
-# ==============================================================================
-# PARSERS ESPECIALIZADOS DAS FONTES DE DADOS
-# ==============================================================================
-def indexar_base_sap(file_sap) -> tuple[dict, dict, dict]:
-    df = ler_excel_resiliente(file_sap, sheet_name=0, header=0)
-    by_doc, by_email, by_nome = {}, {}, {}
-    for _, r in df.iterrows():
-        sap_id = str(r.get("Cliente", "")).strip()
-        if re.match(r"^\d+\.0+$", sap_id):
-            sap_id = sap_id.split(".")[0]
-        if not sap_id or sap_id.lower() == "nan":
+def _format_date_br(v, default_str: str = "") -> str:
+    if v is None:
+        return default_str
+    if isinstance(v, (datetime.datetime, datetime.date, pd.Timestamp)):
+        return v.strftime("%d/%m/%Y")
+
+    s = _safe_str(v)
+    if not s:
+        return default_str
+
+    if re.fullmatch(r"\d{5}(?:\.\d+)?", s):
+        try:
+            serial_days = float(s)
+            if 30000 <= serial_days <= 80000:
+                dt = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=serial_days)
+                return dt.strftime("%d/%m/%Y")
+        except Exception:
+            pass
+
+    m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
+    if m_iso:
+        ano, mes, dia = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        if 1 <= mes <= 12 and 1 <= dia <= 31:
+            return f"{dia:02d}/{mes:02d}/{ano:04d}"
+
+    m_br = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", s)
+    if m_br:
+        dia, mes, ano = int(m_br.group(1)), int(m_br.group(2)), int(m_br.group(3))
+        if 1 <= mes <= 12 and 1 <= dia <= 31:
+            return f"{dia:02d}/{mes:02d}/{ano:04d}"
+
+    m_short = re.match(r"^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})(?:\s|T|$)", s)
+    if m_short:
+        dia, mes, ano2 = int(m_short.group(1)), int(m_short.group(2)), int(m_short.group(3))
+        if 1 <= mes <= 12 and 1 <= dia <= 31:
+            return f"{dia:02d}/{mes:02d}/{2000 + ano2:04d}"
+
+    try:
+        dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
+        if pd.notna(dt):
+            return dt.strftime("%d/%m/%Y")
+    except Exception:
+        pass
+    return default_str
+
+
+def _norm_brand(b) -> str:
+    bn = _norm_text(b)
+    if "MASTER" in bn:
+        return "Master"
+    if "VISA" in bn:
+        return "Visa"
+    if "ELO" in bn:
+        return "Elo"
+    if "AMEX" in bn or "AMERICAN" in bn:
+        return "Amex"
+    if "HIPER" in bn:
+        return "Hiper"
+    if "DINERS" in bn:
+        return "Diners"
+    raw = _safe_str(b)
+    return raw.title() if raw else "Outro"
+
+
+def _norm_adquirente(acq) -> str:
+    an = _norm_text(acq)
+    if not an:
+        return ""
+    if "GET" in an:
+        return "GetNet"
+    if "STONE" in an:
+        return "Stone"
+    if "PAGAR" in an:
+        return "Pagarme"
+    if "PAYGO" in an:
+        return "PayGo"
+    return _safe_str(acq).title()
+
+
+def _classify_status(raw_status) -> str:
+    st_norm = _norm_text(raw_status)
+    if not st_norm:
+        return "Confirmada"
+    if any(k in st_norm for k in ("NEGAD", "RECUS", "DECLIN", "PENDENT", "FALH", "ERRO")):
+        return ""
+    if any(k in st_norm for k in ("CANCEL", "REFUND", "ESTORN", "CHARGEBACK", "DESFEIT")):
+        return "Cancelada"
+    if any(k in st_norm for k in ("CONFIRM", "APROV", "TRANSACAO EXECUTADA COM SUCESSO", "PAID", "AUTHORIZ", "LIQUID", "CONCILI")):
+        return "Confirmada"
+    return "Confirmada"
+
+
+def _get_row_val(row, *candidates, contains_keywords=None) -> str:
+    for c in candidates:
+        if c in row.index:
+            val = _safe_str(row.get(c))
+            if val != "":
+                return val
+    norm_map = {_norm_text(col): col for col in row.index}
+    for c in candidates:
+        nc = _norm_text(c)
+        if nc in norm_map:
+            val = _safe_str(row.get(norm_map[nc]))
+            if val != "":
+                return val
+    if contains_keywords:
+        for norm_col, orig_col in norm_map.items():
+            if all(kw in norm_col for kw in contains_keywords):
+                val = _safe_str(row.get(orig_col))
+                if val != "":
+                    return val
+    return ""
+
+
+def _extract_card(row) -> str:
+    direct_card = _get_row_val(
+        row,
+        "CARTAO",
+        "CARTÃO",
+        "NÚMERO DO CARTÃO",
+        "NUMERO DO CARTAO",
+        "Nº DO CARTÃO",
+        "N DO CARTAO",
+        "Card_Number",
+        "Card Number",
+        "Masked_Card_Number",
+        "Numero Cartao",
+        contains_keywords=["CARTAO"],
+    )
+    if not direct_card:
+        direct_card = _get_row_val(row, contains_keywords=["CARD", "NUMBER"])
+    if not direct_card:
+        direct_card = _get_row_val(row, contains_keywords=["MASKED"])
+
+    p6 = _clean_digits(
+        _get_row_val(
+            row,
+            "Card_First_Six_Digits",
+            "First_Six_Digits",
+            "BIN",
+            "Primeiros 6 dígitos",
+            contains_keywords=["FIRST", "SIX"],
+        )
+    )
+    p4 = _clean_digits(
+        _get_row_val(
+            row,
+            "Card_Last_Four_Digits",
+            "Last_Four_Digits",
+            "Final do cartão",
+            "Últimos 4 dígitos",
+            contains_keywords=["LAST", "FOUR"],
+        )
+    )
+    if p6 and p4:
+        return f"{p6}******{p4}"
+    if direct_card:
+        dc = _safe_str(direct_card)
+        digs = _clean_digits(dc)
+        if "*" in dc or "X" in dc.upper():
+            return dc
+        if len(digs) == 4:
+            return f"{p6}******{digs}" if p6 else f"******{digs}"
+        if len(digs) >= 10:
+            return f"{digs[:6]}******{digs[-4:]}"
+        return dc
+    if p4:
+        return f"******{p4}"
+    return ""
+
+
+def _cards_match(card_a: str, card_b: str) -> bool:
+    """Valida compatibilidade de número de cartão mascarado (BIN e/ou últimos 4 dígitos)."""
+    da = _clean_digits(card_a)
+    db = _clean_digits(card_b)
+    if not da or not db:
+        return True
+    if da == db:
+        return True
+    if len(da) >= 4 and len(db) >= 4 and da[-4:] == db[-4:]:
+        if len(da) >= 8 and len(db) >= 8:
+            return da[:4] == db[:4]
+        return True
+    return False
+
+
+def _detect_csv_format(file_bytes: bytes):
+    """Detecta encoding e delimitador originais do CSV da Equals para preservar 100% do layout na compilação."""
+    for enc in ("utf-8-sig", "cp1252", "latin1"):
+        try:
+            sample = file_bytes[:8192].decode(enc)
+            first_line = next((ln for ln in sample.splitlines() if ln.strip()), "")
+            sep = ";" if first_line.count(";") >= first_line.count(",") else ","
+            return enc, sep
+        except Exception:
             continue
-        info = {
-            "sap_id": sap_id,
-            "nome_sap": str(r.get("Nome 1", "")).strip(),
-            "blq": str(r.get("BlqE", "")).strip() if pd.notna(r.get("BlqE")) else "",
-        }
-        for col in ("CNPJ", "CPF/CNPJ"):
-            if col in df.columns:
-                d = norm_doc(r[col])
-                if d and d not in by_doc:
-                    by_doc[d] = info
-        if "Endereço de e-mail" in df.columns:
-            em = norm_txt(r["Endereço de e-mail"]).lower()
-            if em and "@" in em and em not in by_email:
-                by_email[em] = info
-        if "Nome 1" in df.columns:
-            nm = norm_txt(r["Nome 1"])
-            if nm and nm not in by_nome:
-                by_nome[nm] = info
-    return by_doc, by_email, by_nome
+    return "utf-8-sig", ";"
 
 
-def carregar_vendas_fundamentais(files_gn, files_st, files_pg) -> tuple[list[dict], list[dict]]:
-    vendas = []
-    pg_matriz = []
-
-    for f in files_gn or []:
-        df = ler_excel_resiliente(f, sheet_name="CARTÕES", header=7)
-        df = df[df["STATUS DA TRANSAÇÃO"].astype(str).str.strip().str.upper() == "APROVADA"].copy()
-        for _, r in df.iterrows():
-            _, nsu = norm_nsu(r["NÚMERO DO COMPROVANTE DE VENDAS (CV)"])
-            dt_str = str(r["DATA/HORA DA VENDA"]).strip()[:10]
-            parc = int(float(r["PARCELAS"])) if pd.notna(r["PARCELAS"]) else 1
-            vendas.append({
-                "origem": "GETNET",
-                "nsu": nsu,
-                "data_venda": dt_str,
-                "valor_bruto": to_dec(r["VALOR BRUTO"]).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
-                "parcelas": parc,
-                "bandeira": norm_bandeira(r["BANDEIRA"]),
-                "autorizacao": str(r["NÚMERO DE AUTORIZAÇÃO (AUT)"]).strip(),
-                "cliente_doc_direto": "",
-                "cliente_nome_direto": "",
-                "cliente_email_direto": "",
-            })
-
-    for f in files_st or []:
-        df = ler_excel_resiliente(f, sheet_name="Report", header=0)
-        df = df[df["ULTIMO STATUS"].astype(str).str.strip().str.upper() == "APROVADA"].copy()
-        for _, r in df.iterrows():
-            _, nsu = norm_nsu(r["STONE ID"])
-            dt_str = str(r["DATA DA VENDA"]).strip()[:10]
-            parc = int(float(r["N DE PARCELAS"])) if pd.notna(r["N DE PARCELAS"]) else 1
-            vendas.append({
-                "origem": "STONE",
-                "nsu": nsu,
-                "data_venda": dt_str,
-                "valor_bruto": to_dec(r["VALOR BRUTO"]).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
-                "parcelas": parc,
-                "bandeira": norm_bandeira(r["BANDEIRA"]),
-                "autorizacao": str(r["CÓDIGO DE AUTORIZAÇÃO"]).strip(),
-                "cliente_doc_direto": "",
-                "cliente_nome_direto": "",
-                "cliente_email_direto": "",
-            })
-
-    for f in files_pg or []:
-        df = ler_csv_inteligente(f)
-        df = df[df["Status"].astype(str).str.strip().str.lower() == "paid"].copy()
-        for _, r in df.iterrows():
-            _, nsu = norm_nsu(r.get("NSU", ""))
-            acq = norm_txt(r.get("Acquirer", ""))
-            meta = str(r.get("Metadata", ""))
-            dt_raw = str(r.get("Paid_Date") or r.get("Created_Date") or "").strip()[:10]
-            if "-" in dt_raw:
-                partes = dt_raw.split("-")
-                dt_str = f"{partes[2]}/{partes[1]}/{partes[0]}"
-            else:
-                dt_str = dt_raw
-            parc_raw = str(r.get("Installments", "")).strip()
-            parc = int(float(parc_raw)) if parc_raw and parc_raw.lower() != "nan" else 1
-            val = (to_dec(r.get("Amount_In_Cents", "0")) / Decimal("100")).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
-            doc = norm_doc(r.get("Customer_Document", ""))
-            nome = str(r.get("Customer_Name", "")).strip()
-            email = norm_txt(r.get("Customer_Email", "")).lower()
-
-            if acq == "PAGARME" or "codigos_pos" in meta or "centro" in meta:
-                vendas.append({
-                    "origem": "PAGARME_FILIAL",
-                    "nsu": nsu,
-                    "data_venda": dt_str,
-                    "valor_bruto": val,
-                    "parcelas": parc,
-                    "bandeira": norm_bandeira(r.get("Card_Brand", "")),
-                    "autorizacao": str(r.get("Acquirer_Authorization_Code", "")).strip(),
-                    "cliente_doc_direto": doc,
-                    "cliente_nome_direto": nome,
-                    "cliente_email_direto": email,
-                })
-            else:
-                pg_matriz.append({
-                    "nsu": nsu,
-                    "doc": doc,
-                    "nome": nome,
-                    "email": email,
-                    "charge_id": str(r.get("Charge_Id", "")).strip(),
-                })
-
-    return vendas, pg_matriz
-
-
-def carregar_auxiliares_cliente(pg_matriz: list[dict], files_cp, files_paygo):
-    pg_by_nsu = {item["nsu"]: item for item in pg_matriz if item["nsu"]}
-
-    cp_by_nsu = {}
-    cp_by_dvb = {}
-    for f in files_cp or []:
-        df = ler_excel_resiliente(f, sheet_name=0, header=0)
-        df = df[df["Data"].notna()].copy()
-        for _, r in df.iterrows():
-            _, nsu = norm_nsu(r.get("NSU/TID", ""))
-            cli = str(r.get("Cliente", "")) if pd.notna(r.get("Cliente")) else ""
-            m_doc = re.search(r"\(([\d.\-/]+)\)", cli)
-            doc = norm_doc(m_doc.group(1)) if m_doc else ""
-            nome = re.sub(r"\([^)]*\)", "", cli).strip()
-            dt_str = str(r.get("Data", "")).strip()[:10]
-            val_str = f"{to_dec(r.get('Valor Bruto', '0')):.2f}"
-            band = norm_bandeira(r.get("Bandeira", ""))[:4]
-            token = str(r.get("Token/ Referência", "")).strip() if pd.notna(r.get("Token/ Referência")) else ""
-            item = {"doc": doc, "nome": nome, "token": token}
-            if nsu:
-                cp_by_nsu[nsu] = item
-            cp_by_dvb.setdefault((dt_str, val_str, band), []).append(item)
-
-    paygo_by_nsu = {}
-    for f in files_paygo or []:
-        df = ler_csv_inteligente(f)
-        df = df[df["STATUS TRANSACAO"].astype(str).str.strip().str.upper() == "CONFIRMADA"].copy()
-        for _, r in df.iterrows():
-            _, nsu = norm_nsu(r.get("REF. HOST", ""))
-            if nsu:
-                paygo_by_nsu[nsu] = {
-                    "pedido": str(r.get("PEDIDO", "")).strip(),
-                    "nome": str(r.get("NOME CLIENTE", "")).strip(),
-                }
-
-    return pg_by_nsu, cp_by_nsu, cp_by_dvb, paygo_by_nsu
-
-
-def carregar_equals(files_eq) -> dict[str, list[dict]]:
-    parcelas_por_nsu = {}
-    for f in files_eq or []:
-        df = ler_csv_inteligente(f)
-        for _, r in df.iterrows():
-            _, nsu = norm_nsu(r.get("N° DO COMPROVANTE DE VENDAS", ""))
-            if not nsu:
+def _read_csv_preserve(file_bytes: bytes):
+    enc, sep = _detect_csv_format(file_bytes)
+    try:
+        df = pd.read_csv(io.BytesIO(file_bytes), sep=sep, dtype=str, keep_default_na=False, encoding=enc)
+        return df, enc, sep
+    except Exception:
+        for e_alt in ("utf-8-sig", "cp1252", "latin1"):
+            try:
+                df = pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python", dtype=str, keep_default_na=False, encoding=e_alt)
+                return df, e_alt, ";"
+            except Exception:
                 continue
-            parcelas_por_nsu.setdefault(nsu, []).append({
-                "parcela_num": int(float(r.get("PARCELA", 1))),
-                "total_parcelas": int(float(r.get("PARCELAS", 1))),
-                "previsao_pgto": str(r.get("PREVISÃO DE PAGAMENTO", "")).strip(),
-                "data_venda": str(r.get("DATA DA VENDA", "")).strip(),
-                "operadora": norm_txt(r.get("OPERADORA DO CARTÃO", "")).replace(".", ""),
-                "autorizacao": str(r.get("NÚMERO DE AUTORIZAÇÃO", "")).strip(),
-                "cod_conciliadora": str(r.get("CÓDIGO DE VENDA DA CONCILIADORA", "")).strip(),
-                "valor_bruto": to_dec(r.get("VALOR BRUTO", "0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
-                "status_equals": norm_txt(r.get("STATUS", "")),
+    return pd.DataFrame(), "utf-8-sig", ";"
+
+
+def _fast_read_excel_xml(
+    file_bytes: bytes,
+    sheet_name: str = None,
+    sheet_idx: int = 1,
+    header_row: int = 1,
+    auto_header_keywords: list = None,
+) -> pd.DataFrame:
+    with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as z:
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            with z.open("xl/sharedStrings.xml") as f:
+                ctx = ET.iterparse(f, events=("start", "end"))
+                _, root = next(ctx)
+                for ev, el in ctx:
+                    if ev == "end" and el.tag.endswith("}si"):
+                        shared.append("".join(t.text or "" for t in el.iter() if t.tag.endswith("}t")))
+                        root.clear()
+
+        sheet_target = f"xl/worksheets/sheet{sheet_idx}.xml"
+        if sheet_name:
+            wb_xml = ET.fromstring(z.read("xl/workbook.xml"))
+            rels_xml = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+            rid_map = {rel.attrib["Id"]: rel.attrib["Target"] for rel in rels_xml}
+            for el in wb_xml.iter():
+                if el.tag.endswith("}sheet") and _norm_text(el.attrib.get("name")) == _norm_text(sheet_name):
+                    rid = el.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+                    t = rid_map[rid].lstrip("/")
+                    sheet_target = t if t.startswith("xl/") else "xl/" + t
+                    break
+
+        all_rows = []
+        max_col = 0
+        with z.open(sheet_target) as f:
+            ctx = ET.iterparse(f, events=("start", "end"))
+            _, root = next(ctx)
+            cur_row = {}
+            seq_idx = 0
+            for ev, el in ctx:
+                if ev == "end" and el.tag.endswith("}c"):
+                    seq_idx += 1
+                    ref = el.attrib.get("r", "")
+                    col_str = "".join(ch for ch in ref if ch.isalpha())
+                    if col_str:
+                        col_idx = 0
+                        for ch in col_str:
+                            col_idx = col_idx * 26 + (ord(ch) - 64)
+                    else:
+                        col_idx = seq_idx
+                    if col_idx > max_col:
+                        max_col = col_idx
+                    t = el.attrib.get("t", "")
+                    v_el = next((ch for ch in el if ch.tag.endswith("}v")), None)
+                    is_el = next((ch for ch in el if ch.tag.endswith("}is")), None)
+                    val = None
+                    if t == "s" and v_el is not None and v_el.text is not None:
+                        val = shared[int(v_el.text)]
+                    elif t == "inlineStr" and is_el is not None:
+                        val = "".join(x.text or "" for x in is_el.iter() if x.tag.endswith("}t"))
+                    elif v_el is not None and v_el.text is not None:
+                        val = v_el.text
+                    elif is_el is not None:
+                        val = "".join(x.text or "" for x in is_el.iter() if x.tag.endswith("}t"))
+                    cur_row[col_idx] = val
+                elif ev == "end" and el.tag.endswith("}row"):
+                    r_num = _parse_int_safe(el.attrib.get("r"), len(all_rows) + 1)
+                    if cur_row:
+                        all_rows.append((r_num, dict(cur_row)))
+                    cur_row = {}
+                    seq_idx = 0
+                    root.clear()
+
+    if not all_rows:
+        return pd.DataFrame()
+
+    resolved_header_row = header_row
+    if auto_header_keywords:
+        for r_num, r_dict in all_rows[:35]:
+            row_joined = " | ".join(_norm_text(v) for v in r_dict.values() if _safe_str(v))
+            if any(kw in row_joined for kw in auto_header_keywords):
+                resolved_header_row = r_num
+                break
+
+    header_vals = None
+    records = []
+    for r_num, r_dict in all_rows:
+        if r_num < resolved_header_row:
+            continue
+        if r_num == resolved_header_row:
+            header_vals = [_safe_str(r_dict.get(c, None)) or f"col_{c - 1}" for c in range(1, max_col + 1)]
+            continue
+        if header_vals is not None:
+            records.append([r_dict.get(c, None) for c in range(1, max_col + 1)])
+
+    if header_vals is None or not records:
+        return pd.DataFrame()
+    return pd.DataFrame(records, columns=header_vals)
+
+
+# ==============================================================================
+# MOTOR DE EXTRAÇÃO E VALIDAÇÃO CRUZADA (EQUALS × XLSM × ADQUIRENTES)
+# ==============================================================================
+def _extrair_transacoes_equals(df_eq: pd.DataFrame, nome_arquivo: str) -> list:
+    itens = []
+    if df_eq is None or df_eq.empty:
+        return itens
+
+    for idx, r in df_eq.iterrows():
+        st_raw = _get_row_val(r, "STATUS", "SITUACAO", "SITUAÇÃO", "STATUS TRANSACAO", "STATUS DA TRANSACAO", contains_keywords=["STATUS"])
+        st_class = _classify_status(st_raw)
+        if not st_class:
+            continue
+
+        auth = _clean_auth(
+            _get_row_val(
+                r,
+                "CODIGO DE AUTORIZACAO",
+                "CÓDIGO DE AUTORIZAÇÃO",
+                "AUTORIZACAO",
+                "AUTORIZAÇÃO",
+                "COD AUTORIZACAO",
+                "COD. AUTORIZACAO",
+                "NUMERO DE AUTORIZACAO",
+                "NÚMERO DE AUTORIZAÇÃO",
+                "AUT",
+                contains_keywords=["AUTORIZ"],
+            )
+        )
+        nsu = _clean_digits(
+            _get_row_val(
+                r,
+                "NSU",
+                "NSU HOST",
+                "NSU/TID",
+                "CV",
+                "COMPROVANTE",
+                "COMPROVANTE DE VENDA",
+                "NUMERO DO COMPROVANTE",
+                contains_keywords=["NSU"],
+            )
+        )
+        if not nsu:
+            nsu = _clean_digits(_get_row_val(r, contains_keywords=["COMPROVANTE"]))
+
+        dt_venda = _format_date_br(
+            _get_row_val(
+                r,
+                "DATA DA VENDA",
+                "DATA VENDA",
+                "DATA TRANSACAO",
+                "DATA DA TRANSACAO",
+                "DATA/HORA DA VENDA",
+                "DATA",
+                contains_keywords=["DATA"],
+            ),
+            "",
+        )
+        valor = round(
+            abs(
+                _parse_brl_float(
+                    _get_row_val(
+                        r,
+                        "VALOR BRUTO",
+                        "VALOR",
+                        "VALOR VENDA",
+                        "VALOR DA VENDA",
+                        "VALOR TOTAL",
+                        contains_keywords=["VALOR"],
+                    )
+                )
+            ),
+            2,
+        )
+        bandeira = _norm_brand(
+            _get_row_val(r, "BANDEIRA", "PRODUTO", "ARRANJO", contains_keywords=["BANDEIRA"])
+        )
+        parcelas = _parse_int_safe(
+            _get_row_val(
+                r,
+                "PARCELAS",
+                "QTD PARCELAS",
+                "QTD. PARCELAS",
+                "TOTAL PARCELAS",
+                "NUMERO DE PARCELAS",
+                "N DE PARCELAS",
+                contains_keywords=["PARCELA"],
+            ),
+            default=1,
+        )
+        cartao = _extract_card(r)
+        adq = _norm_adquirente(
+            _get_row_val(r, "ADQUIRENTE", "OPERADORA", "REDE ADQUIRENTE", contains_keywords=["ADQUIRENTE"])
+            or _get_row_val(r, contains_keywords=["OPERADORA"])
+        )
+
+        if not auth and not nsu and valor <= 0:
+            continue
+
+        itens.append({
+            "origem_arquivo": nome_arquivo,
+            "linha": idx + 2,
+            "adquirente": adq,
+            "data_venda": dt_venda,
+            "auth": auth,
+            "nsu": nsu,
+            "bandeira": bandeira,
+            "parcelas": parcelas,
+            "valor": valor,
+            "cartao": cartao,
+            "status": st_class,
+        })
+    return itens
+
+
+def _extrair_transacoes_xlsm(df_xlsm: pd.DataFrame) -> list:
+    itens = []
+    if df_xlsm is None or df_xlsm.empty:
+        return itens
+
+    for idx, r in df_xlsm.iterrows():
+        auth = _clean_auth(_get_row_val(r, "PEDIDOS", "OBS", "CODIGO DE AUTORIZACAO", contains_keywords=["PEDIDO"]))
+        nsu1 = _clean_digits(_get_row_val(r, "REF. HOST", "REF HOST"))
+        nsu2 = _clean_digits(_get_row_val(r, "REF. HOST2", "REF HOST2"))
+        nsu = nsu1 or nsu2
+        dt_venda = _format_date_br(_get_row_val(r, "TRANSACAO", "DATA DA VENDA", contains_keywords=["TRANSACAO"]), "")
+        valor = round(abs(_parse_brl_float(_get_row_val(r, "VALOR", contains_keywords=["VALOR"]))), 2)
+        bandeira = _norm_brand(_get_row_val(r, "BANDEIRA", contains_keywords=["BANDEIRA"]))
+        parcelas = _parse_int_safe(_get_row_val(r, "PARCELAS", contains_keywords=["PARCELA"]), default=1)
+        cartao = _extract_card(r)
+        adq = _norm_adquirente(_get_row_val(r, "ADQUIRENTE", contains_keywords=["ADQUIRENTE"]))
+        st_raw = _get_row_val(r, "STATUS TRANSACAO", "STATUS")
+        st_class = _classify_status(st_raw) or "Confirmada"
+
+        if not auth and not nsu and valor <= 0:
+            continue
+
+        itens.append({
+            "linha": idx + 5,
+            "adquirente": adq,
+            "data_venda": dt_venda,
+            "auth": auth,
+            "nsu": nsu,
+            "nsu_alt": nsu2 if nsu2 != nsu else "",
+            "bandeira": bandeira,
+            "parcelas": parcelas,
+            "valor": valor,
+            "cartao": cartao,
+            "status": st_class,
+            "matched": False,
+        })
+    return itens
+
+
+def _extrair_transacoes_adquirentes(
+    df_getnet: pd.DataFrame,
+    pagarme_files: list,
+    df_stone: pd.DataFrame,
+) -> list:
+    itens = []
+
+    # 1. GetNet (CARTÕES)
+    if df_getnet is not None and not df_getnet.empty:
+        for idx, r in df_getnet.iterrows():
+            st_class = _classify_status(
+                _get_row_val(r, "STATUS DA TRANSAÇÃO", "STATUS DA TRANSACAO", "STATUS", contains_keywords=["STATUS"])
+            )
+            if not st_class:
+                continue
+            auth = _clean_auth(
+                _get_row_val(
+                    r,
+                    "NÚMERO DE AUTORIZAÇÃO (AUT)",
+                    "NUMERO DE AUTORIZACAO (AUT)",
+                    "NÚMERO DE AUTORIZAÇÃO",
+                    "AUTORIZAÇÃO",
+                    contains_keywords=["AUTORIZACAO"],
+                )
+            )
+            nsu = _clean_digits(
+                _get_row_val(
+                    r,
+                    "NÚMERO DO COMPROVANTE DE VENDAS (CV)",
+                    "NUMERO DO COMPROVANTE DE VENDAS (CV)",
+                    "COMPROVANTE DE VENDAS",
+                    "CV",
+                    "NSU",
+                    contains_keywords=["COMPROVANTE"],
+                )
+            )
+            dt_venda = _format_date_br(
+                _get_row_val(r, "DATA/HORA DA VENDA", "DATA DA VENDA", contains_keywords=["DATA", "VENDA"]),
+                "",
+            )
+            valor = round(
+                abs(_parse_brl_float(_get_row_val(r, "VALOR BRUTO", "VALOR", contains_keywords=["VALOR", "BRUTO"]))),
+                2,
+            )
+            bandeira = _norm_brand(_get_row_val(r, "BANDEIRA", contains_keywords=["BANDEIRA"]))
+            parcelas = _parse_int_safe(_get_row_val(r, "PARCELAS", contains_keywords=["PARCELA"]), default=1)
+            cartao = _extract_card(r)
+            if not auth and not nsu and valor <= 0:
+                continue
+            itens.append({
+                "adquirente": "GetNet",
+                "linha": idx + 2,
+                "data_venda": dt_venda,
+                "auth": auth,
+                "nsu": nsu,
+                "bandeira": bandeira,
+                "parcelas": parcelas,
+                "valor": valor,
+                "cartao": cartao,
+                "status": st_class,
+                "matched": False,
             })
-    for nsu in parcelas_por_nsu:
-        parcelas_por_nsu[nsu].sort(key=lambda x: x["parcela_num"])
-    return parcelas_por_nsu
 
+    # 2. Pagar.me Filiais (CSVs)
+    for fp in pagarme_files:
+        df_pm, _, _ = _read_csv_preserve(fp.getvalue())
+        if df_pm.empty:
+            continue
+        for idx, r in df_pm.iterrows():
+            st_class = _classify_status(_get_row_val(r, "Status", "STATUS", contains_keywords=["STATUS"]))
+            if not st_class:
+                continue
+            auth = _clean_auth(
+                _get_row_val(
+                    r,
+                    "Acquirer_Authorization_Code",
+                    "Authorization_Code",
+                    "Autorização",
+                    "Código de Autorização",
+                    contains_keywords=["AUTORIZ"],
+                )
+            )
+            nsu = _clean_digits(_get_row_val(r, "NSU", "TID", contains_keywords=["NSU"]))
+            dt_venda = _format_date_br(
+                _get_row_val(r, "Created_Date", "Data da Venda", "Data", contains_keywords=["DATE"]),
+                "",
+            )
+            if not dt_venda:
+                dt_venda = _format_date_br(_get_row_val(r, contains_keywords=["DATA"]), "")
 
-# ==============================================================================
-# MOTOR DE CONCILIAÇÃO MULTI-BASE
-# ==============================================================================
-def executar_conciliacao_multibase(
-    vendas: list[dict],
-    parcelas_equals: dict[str, list[dict]],
-    pg_by_nsu: dict,
-    cp_by_nsu: dict,
-    cp_by_dvb: dict,
-    paygo_by_nsu: dict,
-    sap_by_doc: dict,
-    sap_by_email: dict,
-    sap_by_nome: dict,
-    contas_razao: dict,
-    exigir_conciliado_equals: bool = False,
-):
-    conciliados = []
-    divergencias = []
-
-    for idx_v, v in enumerate(vendas, start=1):
-        nsu = v["nsu"]
-        val_str = f"{v['valor_bruto']:.2f}"
-        band4 = v["bandeira"][:4]
-        motivos = []
-
-        doc = v["cliente_doc_direto"]
-        nome = v["cliente_nome_direto"]
-        email = v["cliente_email_direto"]
-        fonte_cli = "Pagar.me Filial" if v["origem"] == "PAGARME_FILIAL" else ""
-        pedido = ""
-
-        if nsu in pg_by_nsu:
-            rm = pg_by_nsu[nsu]
-            doc = doc or rm["doc"]
-            nome = nome or rm["nome"]
-            email = email or rm["email"]
-            fonte_cli = "Pagar.me Matriz"
-        elif nsu in cp_by_nsu:
-            rc = cp_by_nsu[nsu]
-            doc = doc or rc["doc"]
-            nome = nome or rc["nome"]
-            fonte_cli = "ControlPay (NSU)"
-        elif len(cp_by_dvb.get((v["data_venda"], val_str, band4), [])) == 1:
-            rc = cp_by_dvb[(v["data_venda"], val_str, band4)][0]
-            doc = doc or rc["doc"]
-            nome = nome or rc["nome"]
-            fonte_cli = "ControlPay (Data+Valor)"
-
-        if nsu in paygo_by_nsu:
-            pedido = paygo_by_nsu[nsu]["pedido"]
-            if not fonte_cli:
-                fonte_cli = "PayGo (Sem CPF/CNPJ)"
-
-        sap_info = sap_by_doc.get(doc) if doc else None
-        if not sap_info and email and email in sap_by_email:
-            sap_info = sap_by_email[email]
-        if not sap_info and nome and norm_txt(nome) in sap_by_nome:
-            sap_info = sap_by_nome[norm_txt(nome)]
-
-        sap_id = sap_info["sap_id"] if sap_info else ""
-        nome_sap = sap_info["nome_sap"] if sap_info else nome
-        blq_sap = sap_info["blq"] if sap_info else ""
-
-        if not sap_id:
-            if doc or nome:
-                motivos.append(f"Cliente identificado ({nome} / {doc}), mas sem ID na Base SAP")
+            paid_cents = abs(_parse_brl_float(_get_row_val(r, "Paid_Amount_In_Cents")))
+            amt_cents = abs(_parse_brl_float(_get_row_val(r, "Amount_In_Cents")))
+            if paid_cents > 0:
+                valor = round(paid_cents / 100.0, 2)
+            elif amt_cents > 0:
+                valor = round(amt_cents / 100.0, 2)
             else:
-                motivos.append("Cliente sem CPF/CNPJ nas bases auxiliares (venda POS ou fora do corte)")
-        elif blq_sap:
-            motivos.append(f"Cliente SAP {sap_id} possui bloqueio BlqE='{blq_sap}'")
-
-        conta_razao = contas_razao.get(v["bandeira"], "")
-        if not conta_razao:
-            motivos.append(f"Bandeira '{v['bandeira']}' sem Conta do Razão mapeada")
-
-        parcs_eq = parcelas_equals.get(nsu, [])
-        if not parcs_eq:
-            motivos.append("NSU não localizado no extrato da conciliadora Equals")
-        else:
-            if len(parcs_eq) != v["parcelas"]:
-                motivos.append(
-                    f"Divergência de parcelas: Adquirente={v['parcelas']} vs. Equals={len(parcs_eq)}"
+                valor = round(
+                    abs(_parse_brl_float(_get_row_val(r, "Amount", "Valor", "Valor Bruto", contains_keywords=["VALOR"]))),
+                    2,
                 )
-            soma_eq = sum((p["valor_bruto"] for p in parcs_eq), Decimal("0.00"))
-            diff = (v["valor_bruto"] - soma_eq).copy_abs()
-            if diff > Decimal("0.05"):
-                motivos.append(
-                    f"Divergência de valor bruto: Adquirente=R$ {v['valor_bruto']:.2f} vs. Equals=R$ {soma_eq:.2f}"
-                )
-            elif diff > Decimal("0.00") and parcs_eq:
-                parcs_eq = [dict(x) for x in parcs_eq]
-                parcs_eq[-1]["valor_bruto"] += (v["valor_bruto"] - soma_eq)
 
-            if exigir_conciliado_equals:
-                nao_conc = [p for p in parcs_eq if p["status_equals"] != "CONCILIADO"]
-                if nao_conc:
-                    motivos.append(f"{len(nao_conc)} parcela(s) ainda EM ABERTO na Equals")
+            bandeira = _norm_brand(_get_row_val(r, "Card_Brand", "Bandeira", contains_keywords=["BRAND"]))
+            if bandeira == "Outro":
+                bandeira = _norm_brand(_get_row_val(r, contains_keywords=["BANDEIRA"]))
 
-        registro = {
-            "linha_origem": idx_v,
-            "Origem": v["origem"],
-            "Data Venda": v["data_venda"],
-            "NSU": nsu,
-            "Autorização": v["autorizacao"],
-            "Pedido": pedido or nsu,
-            "ID SAP": sap_id,
-            "Cliente": nome_sap,
-            "CPF/CNPJ": doc,
-            "Fonte Cliente": fonte_cli or "Não identificada",
-            "Bandeira": v["bandeira"],
-            "Conta Razão": conta_razao,
-            "Parcelas": v["parcelas"],
-            "Valor Bruto": float(v["valor_bruto"]),
-            "Status Equals": ", ".join(sorted({p["status_equals"] for p in parcs_eq})) if parcs_eq else "AUSENTE",
-            "itens_fb75": parcs_eq,
-        }
+            parcelas = _parse_int_safe(
+                _get_row_val(r, "Installments", "Parcelas", contains_keywords=["INSTALLMENT"]),
+                default=1,
+            )
+            if parcelas == 1:
+                parcelas = _parse_int_safe(_get_row_val(r, contains_keywords=["PARCELA"]), default=1)
 
-        if motivos:
-            registro["Motivo Bloqueio"] = " | ".join(motivos)
-            divergencias.append(registro)
-        else:
-            conciliados.append(registro)
+            cartao = _extract_card(r)
+            if not auth and not nsu and valor <= 0:
+                continue
+            itens.append({
+                "adquirente": "Pagarme",
+                "linha": idx + 2,
+                "data_venda": dt_venda,
+                "auth": auth,
+                "nsu": nsu,
+                "bandeira": bandeira,
+                "parcelas": parcelas,
+                "valor": valor,
+                "cartao": cartao,
+                "status": st_class,
+                "matched": False,
+            })
 
-    return conciliados, divergencias
+    # 3. Stone (Report)
+    if df_stone is not None and not df_stone.empty:
+        for idx, r in df_stone.iterrows():
+            st_class = _classify_status(_get_row_val(r, "ULTIMO STATUS", "STATUS", contains_keywords=["STATUS"]))
+            if not st_class:
+                continue
+            auth = _clean_auth(
+                _get_row_val(r, "CÓDIGO DE AUTORIZAÇÃO", "CODIGO DE AUTORIZACAO", "AUTORIZACAO", contains_keywords=["AUTORIZ"])
+            )
+            nsu = _clean_digits(_get_row_val(r, "STONE ID", "NSU", contains_keywords=["STONE"]))
+            if not nsu:
+                nsu = _clean_digits(_get_row_val(r, contains_keywords=["NSU"]))
+            dt_venda = _format_date_br(_get_row_val(r, "DATA DA VENDA", "DATA", contains_keywords=["DATA"]), "")
+            valor = round(abs(_parse_brl_float(_get_row_val(r, "VALOR BRUTO", "VALOR", contains_keywords=["VALOR"]))), 2)
+            bandeira = _norm_brand(_get_row_val(r, "BANDEIRA", contains_keywords=["BANDEIRA"]))
+            parcelas = _parse_int_safe(
+                _get_row_val(r, "N DE PARCELAS", "Nº DE PARCELAS", "PARCELAS", contains_keywords=["PARCELA"]),
+                default=1,
+            )
+            cartao = _extract_card(r)
+            if not auth and not nsu and valor <= 0:
+                continue
+            itens.append({
+                "adquirente": "Stone",
+                "linha": idx + 2,
+                "data_venda": dt_venda,
+                "auth": auth,
+                "nsu": nsu,
+                "bandeira": bandeira,
+                "parcelas": parcelas,
+                "valor": valor,
+                "cartao": cartao,
+                "status": st_class,
+                "matched": False,
+            })
+
+    return itens
 
 
-# ==============================================================================
-# GERADOR DE VBSCRIPT OFICIAL DA V2.0 (PRESERVADO 100%)
-# ==============================================================================
-def _vbs_esc(texto) -> str:
-    return str(texto or "").replace('"', '""').strip()
+def _buscar_par_registro(eq: dict, pool: list):
+    """
+    Localiza o registro correspondente no XLSM ou na Adquirente:
+      1) Prioridade: Código de Autorização + NSU idênticos;
+      2) Fallback obrigatório: se o NSU for diferente, valida pelo Código de Autorização;
+      3) Desempate por Valor, Data da Venda, Cartão e Bandeira.
+    """
+    if not pool:
+        return None, "Base não carregada"
+
+    auth_eq = eq["auth"]
+    auth_eq_nz = auth_eq.lstrip("0")
+    nsu_eq = eq["nsu"]
+    nsu_eq_nz = nsu_eq.lstrip("0")
+
+    def _auth_ok(cand):
+        ca = cand["auth"]
+        if not auth_eq or not ca:
+            return False
+        return ca == auth_eq or (auth_eq_nz != "" and ca.lstrip("0") == auth_eq_nz)
+
+    def _nsu_ok(cand):
+        cn = cand["nsu"]
+        cn_alt = cand.get("nsu_alt", "")
+        if not nsu_eq:
+            return False
+        for n_cand in (cn, cn_alt):
+            if not n_cand:
+                continue
+            if n_cand == nsu_eq or (nsu_eq_nz != "" and n_cand.lstrip("0") == nsu_eq_nz):
+                return True
+            if len(n_cand) >= 6 and len(nsu_eq) >= 6 and (n_cand.startswith(nsu_eq[:10]) or nsu_eq.startswith(n_cand[:10])):
+                return True
+        return False
+
+    cands_auth = [c for c in pool if not c["matched"] and _auth_ok(c)]
+    if cands_auth:
+        scored = []
+        for c in cands_auth:
+            nsu_rank = 0 if _nsu_ok(c) else 1
+            val_rank = 0 if abs(c["valor"] - eq["valor"]) <= 0.05 else 1
+            dt_rank = 0 if (not eq["data_venda"] or not c["data_venda"] or c["data_venda"] == eq["data_venda"]) else 1
+            card_rank = 0 if _cards_match(eq["cartao"], c["cartao"]) else 1
+            brand_rank = 0 if (eq["bandeira"] == "Outro" or c["bandeira"] == "Outro" or eq["bandeira"] == c["bandeira"]) else 1
+            scored.append((nsu_rank, val_rank, dt_rank, card_rank, brand_rank, c["linha"], c))
+        scored.sort(key=lambda x: x[:6])
+        best = scored[0][6]
+        best["matched"] = True
+        modo = "Autorização + NSU" if scored[0][0] == 0 else "Código de Autorização (NSU diferente)"
+        return best, modo
+
+    if nsu_eq:
+        cands_nsu = [c for c in pool if not c["matched"] and _nsu_ok(c)]
+        if cands_nsu:
+            scored = []
+            for c in cands_nsu:
+                val_rank = 0 if abs(c["valor"] - eq["valor"]) <= 0.05 else 1
+                dt_rank = 0 if (not eq["data_venda"] or not c["data_venda"] or c["data_venda"] == eq["data_venda"]) else 1
+                scored.append((val_rank, dt_rank, c["linha"], c))
+            scored.sort(key=lambda x: x[:3])
+            best = scored[0][3]
+            best["matched"] = True
+            return best, "NSU (Autorização divergente/vazia)"
+
+    return None, "Não localizado"
 
 
-def gerar_vbscript_fb75_homologado(
-    conciliados: list[dict],
-    empresa: str = "1000",
-    modo_execucao: str = "Pré-editar (Salvar Pré-editado)",
-) -> str:
-    modo_pre_editar = "Pré-editar" in modo_execucao
-    linhas = [
-        "' ==========================================================================",
-        "' ROBÔ SAP ECC FB75 — S.I.N. IMPLANT SYSTEM (NÚCLEO V2.0 HOMOLOGADO)",
-        f"' Gerado em: {datetime.now().strftime('%d/%m/%Y %H:%M:%S')} | Lote: {len(conciliados)} documentos",
-        "' ==========================================================================",
-        "Option Explicit",
-        "Dim SapGuiAuto, application, connection, session",
-        "Dim fso, logFile, logPath, ts, sepData, usuarioSap, sistemaSap, mandanteSap",
-        "",
-        "On Error Resume Next",
-        'Set SapGuiAuto = GetObject("SAPGUI")',
-        "If Err.Number <> 0 Or SapGuiAuto Is Nothing Then",
-        '    MsgBox "SAP Logon não encontrado. Abra o SAP e faça login antes de executar.", vbCritical, "Erro SAP GUI"',
-        "    WScript.Quit 1",
-        "End If",
-        "Set application = SapGuiAuto.GetScriptingEngine",
-        "Set connection = application.Children(0)",
-        "Set session = connection.Children(0)",
-        "On Error GoTo 0",
-        "",
-        "usuarioSap = session.Info.User",
-        "sistemaSap = session.Info.SystemName",
-        "mandanteSap = session.Info.Client",
-        "",
-        'Set fso = CreateObject("Scripting.FileSystemObject")',
-        'ts = Year(Now) & Right("0" & Month(Now), 2) & Right("0" & Day(Now), 2) & "_" & Right("0" & Hour(Now), 2) & Right("0" & Minute(Now), 2) & Right("0" & Second(Now), 2)',
-        'logPath = fso.GetParentFolderName(WScript.ScriptFullName) & "\\resultado_fb75_" & ts & ".txt"',
-        "Set logFile = fso.CreateTextFile(logPath, True)",
-        'logFile.WriteLine "Usuario_SAP;Ambiente_SAP;Linha_Excel;Cliente;Referencia_Pedido;Valor_Total;Parcelas;Numero_Documento_SAP;Status;Detalhe_SAP"',
-        "",
-        "Function FormatarDataSAP(dtStr, sep)",
-        "    Dim p",
-        '    p = Split(Replace(dtStr, ".", "/"), "/")',
-        "    If UBound(p) = 2 Then",
-        "        FormatarDataSAP = p(0) & sep & p(1) & sep & p(2)",
-        "    Else",
-        "        FormatarDataSAP = dtStr",
-        "    End If",
-        "End Function",
-        "",
-        "Sub ConfirmarAvisos()",
-        "    Dim i, msgType",
-        "    For i = 1 To 5",
-        "        On Error Resume Next",
-        "        If session.Children.Count > 1 Then",
-        '            session.findById("wnd[1]/tbar[0]/btn[0]").press',
-        "        End If",
-        '        msgType = session.findById("wnd[0]/sbar").MessageType',
-        '        If msgType = "W" Or msgType = "I" Then',
-        '            session.findById("wnd[0]").sendVKey 0',
-        "        Else",
-        "            Exit For",
-        "        End If",
-        "        On Error GoTo 0",
-        "    Next",
-        "End Sub",
-        "",
-        "Function SetCellDirect(tbl, visRow, colSuffix, valor)",
-        "    Dim c, cellObj, cellName",
-        "    SetCellDirect = False",
-        "    On Error Resume Next",
-        "    For c = 0 To tbl.Columns.Count - 1",
-        "        Set cellObj = tbl.GetCell(visRow, c)",
-        "        If Err.Number = 0 And Not cellObj Is Nothing Then",
-        "            cellName = UCase(cellObj.Name)",
-        '            If InStr(cellName, "VALUT") = 0 And InStr(cellName, "TXJCD") = 0 Then',
-        '                If Right(cellName, Len(colSuffix)) = UCase(colSuffix) Or InStr(cellName, "-" & UCase(colSuffix)) > 0 Then',
-        "                    cellObj.Text = valor",
-        "                    If Err.Number = 0 Then",
-        "                        SetCellDirect = True",
-        "                        Exit Function",
-        "                    End If",
-        "                End If",
-        "            End If",
-        "        End If",
-        "        Err.Clear",
-        "    Next",
-        "    On Error GoTo 0",
-        "End Function",
-        "",
-        "Function SetTextoItemCell(tbl, visRow, valor)",
-        "    Dim origH, maxH, stepH",
-        '    If SetCellDirect(tbl, visRow, "SGTXT", valor) Then',
-        "        SetTextoItemCell = True",
-        "        Exit Function",
-        "    End If",
-        "    On Error Resume Next",
-        "    origH = tbl.horizontalScrollbar.Position",
-        "    maxH = tbl.horizontalScrollbar.Maximum",
-        "    For stepH = 1 To maxH",
-        "        tbl.horizontalScrollbar.Position = stepH",
-        '        Set tbl = session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/tblSAPLFSKBTABLE")',
-        '        If SetCellDirect(tbl, visRow, "SGTXT", valor) Then',
-        "            tbl.horizontalScrollbar.Position = origH",
-        "            SetTextoItemCell = True",
-        "            Exit Function",
-        "        End If",
-        "    Next",
-        "    tbl.horizontalScrollbar.Position = origH",
-        "    On Error GoTo 0",
-        "    SetTextoItemCell = False",
-        "End Function",
-        "",
-    ]
+def _conferir_atributos(eq: dict, alvo: dict, nome_base: str) -> list:
+    diffs = []
+    if abs(eq["valor"] - alvo["valor"]) > 0.05:
+        diffs.append(f"{nome_base} Valor (Equals: {eq['valor']:.2f} vs {alvo['valor']:.2f})")
+    if eq["bandeira"] != "Outro" and alvo["bandeira"] != "Outro" and eq["bandeira"] != alvo["bandeira"]:
+        diffs.append(f"{nome_base} Bandeira (Equals: {eq['bandeira']} vs {alvo['bandeira']})")
+    if eq["parcelas"] != alvo["parcelas"]:
+        diffs.append(f"{nome_base} Parcelas (Equals: {eq['parcelas']}x vs {alvo['parcelas']}x)")
+    if eq["data_venda"] and alvo["data_venda"] and eq["data_venda"] != alvo["data_venda"]:
+        diffs.append(f"{nome_base} Data (Equals: {eq['data_venda']} vs {alvo['data_venda']})")
+    if not _cards_match(eq["cartao"], alvo["cartao"]):
+        diffs.append(f"{nome_base} Cartão (Equals: {eq['cartao'] or '-'} vs {alvo['cartao'] or '-'})")
+    if eq["auth"] and alvo["auth"] and eq["auth"].lstrip("0") != alvo["auth"].lstrip("0"):
+        diffs.append(f"{nome_base} Cod. Autorização (Equals: {eq['auth']} vs {alvo['auth']})")
+    return diffs
 
-    for idx, doc in enumerate(conciliados, start=1):
-        itens = doc["itens_fb75"]
-        vals = ", ".join(f'"{fmt_brl_sap(it["valor_bruto"])}"' for it in itens)
-        atrs = ", ".join(
-            f'"{_vbs_esc((doc["Bandeira"] + " " + it["previsao_pgto"])[:18])}"' for it in itens
-        )
-        opers = ", ".join(f'"{_vbs_esc(it["operadora"])}"' for it in itens)
-        mont_sap = fmt_brl_sap(Decimal(str(doc["Valor Bruto"])))
-        ref_sap = _vbs_esc(str(doc["Pedido"])[:16])
-        txt_cab = _vbs_esc(f"CRÉDITO {doc['Bandeira']}"[:50])
 
-        linhas.append(f"' Lançamento #{idx} — NSU {doc['NSU']} ({_vbs_esc(doc['Cliente'])})")
-        linhas.append(
-            f'ProcessarDocumentoFB75 "{doc["linha_origem"]}", "{_vbs_esc(doc["ID SAP"])}", '
-            f'"{_vbs_esc(doc["Data Venda"])}", "{ref_sap}", "{mont_sap}", '
-            f'"{txt_cab}", "{_vbs_esc(doc["Conta Razão"])}", Array({vals}), Array({atrs}), Array({opers})'
-        )
-
-    linhas += [
-        "",
-        "logFile.Close",
-        'MsgBox "Processamento FB75 concluído! Log salvo em:" & vbCrLf & logPath, vbInformation, "Automação SAP FB75"',
-        "WScript.Quit 0",
-        "",
-        "Sub ProcessarDocumentoFB75(linhaOrig, clienteSAP, dataVenda, referencia, montanteTotal, textoCab, contaRazao, arrValores, arrAtribuicoes, arrOperadoras)",
-        "    Dim i, tbl, visRows, rowSlot, ampelIcon, statusMsg, qtdParc",
-        "    qtdParc = UBound(arrValores) + 1",
-        "    On Error Resume Next",
-        '    session.findById("wnd[0]/tbar[0]/okcd").text = "/nFB75"',
-        '    session.findById("wnd[0]").sendVKey 0',
-        "    If session.Children.Count > 1 Then",
-        f'        session.findById("wnd[1]/usr/txtBKPF-BUKRS").text = "{_vbs_esc(empresa)}"',
-        '        session.findById("wnd[1]/tbar[0]/btn[0]").press',
-        "    End If",
-        '    If InStr(session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/ctxtINVFO-BUDAT").text, "/") > 0 Then',
-        '        sepData = "/"',
-        "    Else",
-        '        sepData = "."',
-        "    End If",
-        '    session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/ctxtINVFO-ACCNT").text = clienteSAP',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/ctxtINVFO-BLDAT").text = FormatarDataSAP(dataVenda, sepData)',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/ctxtINVFO-BUDAT").text = FormatarDataSAP(dataVenda, sepData)',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/txtINVFO-XBLNR").text = referencia',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/txtINVFO-WRBTR").text = montanteTotal',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/ctxtINVFO-WAERS").text = "BRL"',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/txtINVFO-SGTXT").text = textoCab',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/chkINVFO-XMWST").selected = False',
-        "    If Err.Number <> 0 Then",
-        '        logFile.WriteLine usuarioSap & ";" & sistemaSap & "-" & mandanteSap & ";" & linhaOrig & ";" & clienteSAP & ";" & referencia & ";" & montanteTotal & ";" & qtdParc & ";;ERRO_CABECALHO;" & Err.Description',
-        "        Err.Clear",
-        "        Exit Sub",
-        "    End If",
-        "",
-        '    Set tbl = session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/tblSAPLFSKBTABLE")',
-        "    visRows = tbl.VisibleRowCount",
-        "    For i = 0 To UBound(arrValores)",
-        "        If i >= visRows Then",
-        "            tbl.verticalScrollbar.Position = i - visRows + 1",
-        '            Set tbl = session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/tblSAPLFSKBTABLE")',
-        "            rowSlot = visRows - 1",
-        "        Else",
-        "            rowSlot = i",
-        "        End If",
-        '        Call SetCellDirect(tbl, rowSlot, "HKONT", contaRazao)',
-        '        Call SetCellDirect(tbl, rowSlot, "SHKZG", "S")',
-        '        Call SetCellDirect(tbl, rowSlot, "WRBTR", arrValores(i))',
-        '        Call SetCellDirect(tbl, rowSlot, "ZUONR", arrAtribuicoes(i))',
-        "        Call SetTextoItemCell(tbl, rowSlot, arrOperadoras(i))",
-        "    Next",
-        "",
-        '    session.findById("wnd[0]").sendVKey 0',
-        "    ConfirmarAvisos",
-        '    ampelIcon = session.findById("wnd[0]/usr/tabsTS/tabpMAIN/ssubPAGE:SAPLFDCB:0510/lblINVFO-AMPEL").IconName',
-        '    If InStr(UCase(ampelIcon), "S_TL_G") = 0 Then',
-        '        statusMsg = session.findById("wnd[0]/sbar").Text',
-        '        logFile.WriteLine usuarioSap & ";" & sistemaSap & "-" & mandanteSap & ";" & linhaOrig & ";" & clienteSAP & ";" & referencia & ";" & montanteTotal & ";" & qtdParc & ";;BLOQUEADO_SEMAFORO;" & statusMsg',
-        "        Exit Sub",
-        "    End If",
-        "",
-        '    session.findById("wnd[0]/usr/tabsTS/tabpPAYM").select',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpPAYM/ssubPAGE:SAPLFDCB:0520/ctxtINVFO-ZLSCH").text = "8"',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpDETAIL").select',
-        '    session.findById("wnd[0]/usr/tabsTS/tabpDETAIL/ssubPAGE:SAPLFDCB:0530/txtINVFO-ZUONR").text = "CONCILIAÇÃO CAR"',
-    ]
-
-    if modo_pre_editar:
-        linhas.append('    session.findById("wnd[0]/tbar[1]/btn[13]").press')
-    else:
-        linhas.append('    session.findById("wnd[0]").sendVKey 11')
-
-    linhas += [
-        "    ConfirmarAvisos",
-        '    statusMsg = session.findById("wnd[0]/sbar").Text',
-        '    If session.findById("wnd[0]/sbar").MessageType = "E" Or session.findById("wnd[0]/sbar").MessageType = "A" Then',
-        '        logFile.WriteLine usuarioSap & ";" & sistemaSap & "-" & mandanteSap & ";" & linhaOrig & ";" & clienteSAP & ";" & referencia & ";" & montanteTotal & ";" & qtdParc & ";;ERRO_AO_SALVAR;" & statusMsg',
-        "    Else",
-        '        logFile.WriteLine usuarioSap & ";" & sistemaSap & "-" & mandanteSap & ";" & linhaOrig & ";" & clienteSAP & ";" & referencia & ";" & montanteTotal & ";" & qtdParc & ";" & statusMsg & ";SUCESSO;" & statusMsg',
-        "    End If",
-        "    On Error GoTo 0",
-        "End Sub",
-    ]
-    return "\r\n".join(linhas)
+def _df_to_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Divergencias") -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name=sheet_name)
+    return buf.getvalue()
 
 
 # ==============================================================================
-# INTERFACE PRINCIPAL DA PÁGINA 2
+# RENDERIZAÇÃO DA PÁGINA — CONCILIAÇÃO MULTI-BASE (EQUALS × XLSM × ADQUIRENTES)
 # ==============================================================================
-def main():
-    aplicar_tema_sin()
-    if not verificar_autenticacao():
-        return
-
-    renderizar_cabecalho_sin(
-        titulo="Portal de Conciliação e Baixa SAP ECC — FB75",
-        subtitulo="Conciliação Automática Multi-Base (GetNet, Stone, Pagar.me) × Equals × Gateways × Base ID SAP",
+def render_pagina_conciliacao_multibase():
+    _render_sin_header(
+        titulo="Conciliação Multi-Base — Equals × XLSM × Adquirentes",
+        subtitulo="Validação cruzada (Bandeira, Parcelas, Valores, Data, Cartão, Autorização e NSU) e Compilação CSV Equals",
     )
 
-    with st.sidebar:
-        renderizar_logo_sidebar()
-        if st.session_state.get("usuario_logado"):
-            renderizar_controle_usuario_sidebar()
-            st.divider()
-
-        st.header("Parâmetros Contábeis")
-        empresa_sap = st.text_input("Empresa SAP", value="1000")
-        exigir_conc = st.checkbox(
-            "Exigir status 'CONCILIADO' na Equals",
-            value=False,
-            help="Se marcado, parcelas ainda 'EM ABERTO' na Equals ficam retidas na aba de pendências.",
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown('<div class="sin-col-heading">1. Arquivos Equals (Dias Avulsos)</div>', unsafe_allow_html=True)
+        f_equals_list = st.file_uploader(
+            "Extratos Equals (.csv)",
+            type=["csv"],
+            accept_multiple_files=True,
+            key="mb_equals_files",
         )
-        modo_execucao = st.selectbox(
-            "Modo de Finalização no SAP FB75",
-            ["Pré-editar (Salvar Pré-editado)", "Gravar definitivo (Ctrl+S)"],
+        f_xlsm_mb = st.file_uploader(
+            "Planilha Consolidada (.xlsm / .xlsx)",
+            type=["xlsm", "xlsx"],
+            key="mb_xlsm_file",
         )
-        with st.expander("Contas do Razão (FBL3N)"):
-            c_amex = st.text_input("AMEX", value="112023")
-            c_visa = st.text_input("VISA", value="112025")
-            c_master = st.text_input("MASTERCARD", value="112026")
-            c_elo = st.text_input("ELO", value="112028")
 
-    contas = {
-        "AMEX": c_amex.strip(),
-        "AMERICAN EXPRESS": c_amex.strip(),
-        "VISA": c_visa.strip(),
-        "MASTER": c_master.strip(),
-        "MASTERCARD": c_master.strip(),
-        "ELO": c_elo.strip(),
-    }
+    with c2:
+        st.markdown('<div class="sin-col-heading">2. Adquirentes — GetNet & Pagar.me</div>', unsafe_allow_html=True)
+        f_getnet_mb = st.file_uploader(
+            "Extrato GetNet (CARTÕES .xlsx)",
+            type=["xlsx"],
+            key="mb_getnet_file",
+        )
+        f_pagarme_mb = st.file_uploader(
+            "Extratos Pagar.me Filiais (.csv)",
+            type=["csv"],
+            accept_multiple_files=True,
+            key="mb_pagarme_files",
+        )
 
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.markdown("#### 1. Bases Fundamentais")
-        up_gn = st.file_uploader("GetNet (Vendas Detalhado .xlsx)", type=["xlsx", "xls"], accept_multiple_files=True)
-        up_st = st.file_uploader("Stone (Report .xlsx)", type=["xlsx", "xls"], accept_multiple_files=True)
-        up_pg = st.file_uploader("Pagar.me (Matriz + Filiais .csv)", type=["csv"], accept_multiple_files=True)
+    with c3:
+        st.markdown('<div class="sin-col-heading">3. Adquirente — Stone</div>', unsafe_allow_html=True)
+        f_stone_mb = st.file_uploader(
+            "Extrato Stone (Report .xlsx)",
+            type=["xlsx"],
+            key="mb_stone_file",
+        )
 
-    with col2:
-        st.markdown("#### 2. Conciliadora & Cadastro SAP")
-        up_eq = st.file_uploader("Equals (Extrato Conciliadora .csv)", type=["csv"], accept_multiple_files=True)
-        up_sap = st.file_uploader("Base ID SAP (.xlsx)", type=["xlsx", "xls"], accept_multiple_files=False)
-
-    with col3:
-        st.markdown("#### 3. Gateways Auxiliares (Clientes)")
-        up_cp = st.file_uploader("ControlPay (Vendas Analítico .xlsx)", type=["xlsx", "xls"], accept_multiple_files=True)
-        up_paygo = st.file_uploader("PayGo (export-vendas .csv)", type=["csv"], accept_multiple_files=True)
-
-    if st.button("Executar Conciliação Cruzada", type="primary", use_container_width=True):
-        if not (up_gn or up_st or up_pg) or not up_eq or not up_sap:
-            st.warning("Envie ao menos uma Base Fundamental (GetNet, Stone ou Pagar.me), o arquivo da Equals e a Base ID SAP.")
+    if st.button("Validar Bases e Compilar CSV Equals", type="primary", key="mb_btn_processar"):
+        if not f_equals_list:
+            st.error("Envie ao menos um arquivo CSV da Equals para iniciar a validação e compilação.")
+            return
+        if not f_xlsm_mb and not (f_getnet_mb or f_pagarme_mb or f_stone_mb):
+            st.error("Envie a planilha .xlsm e/ou os extratos das adquirentes (GetNet, Pagar.me Filiais, Stone) para validar.")
             return
 
-        with st.spinner("Processando bases, cruzando NSUs/TIDs e validando IDs SAP..."):
-            sap_doc, sap_email, sap_nome = indexar_base_sap(up_sap)
-            vendas, pg_mat = carregar_vendas_fundamentais(up_gn, up_st, up_pg)
-            pg_nsu, cp_nsu, cp_dvb, paygo_nsu = carregar_auxiliares_cliente(pg_mat, up_cp, up_paygo)
-            parcs_eq = carregar_equals(up_eq)
+        with st.spinner("Validando Equals × .XLSM × Adquirentes e compilando arquivos CSV da Equals..."):
+            # 1) Leitura e compilação fiel dos CSVs da Equals (sem alterar colunas ou valores)
+            dfs_equals_raw = []
+            colunas_referencia = None
+            enc_saida = "utf-8-sig"
+            sep_saida = ";"
+            erros_estrutura = []
+            transacoes_equals = []
 
-            conc, div = executar_conciliacao_multibase(
-                vendas,
-                parcs_eq,
-                pg_nsu,
-                cp_nsu,
-                cp_dvb,
-                paygo_nsu,
-                sap_doc,
-                sap_email,
-                sap_nome,
-                contas,
-                exigir_conciliado_equals=exigir_conc,
+            for idx_f, feq in enumerate(f_equals_list):
+                df_part, enc_f, sep_f = _read_csv_preserve(feq.getvalue())
+                if df_part.empty:
+                    erros_estrutura.append(f"Arquivo '{feq.name}' está vazio ou ilegível.")
+                    continue
+
+                if colunas_referencia is None:
+                    colunas_referencia = list(df_part.columns)
+                    enc_saida = enc_f
+                    sep_saida = sep_f
+                else:
+                    if list(df_part.columns) != colunas_referencia:
+                        if set(df_part.columns) == set(colunas_referencia):
+                            df_part = df_part[colunas_referencia]
+                        else:
+                            erros_estrutura.append(
+                                f"Arquivo '{feq.name}' possui colunas diferentes do padrão ({len(df_part.columns)} vs {len(colunas_referencia)} colunas)."
+                            )
+
+                dfs_equals_raw.append(df_part)
+                transacoes_equals.extend(_extrair_transacoes_equals(df_part, feq.name))
+
+            if erros_estrutura:
+                for err in erros_estrutura:
+                    st.error(err)
+                return
+
+            df_equals_compilado = pd.concat(dfs_equals_raw, ignore_index=True) if dfs_equals_raw else pd.DataFrame()
+            csv_compilado_bytes = df_equals_compilado.to_csv(
+                index=False,
+                sep=sep_saida,
+                lineterminator="\r\n",
+            ).encode(enc_saida, errors="replace")
+
+            # 2) Leitura do .XLSM (aba Dados_Adquirentes)
+            pool_xlsm = []
+            if f_xlsm_mb:
+                df_xlsm_raw = _fast_read_excel_xml(
+                    f_xlsm_mb.getvalue(),
+                    sheet_name="Dados_Adquirentes",
+                    sheet_idx=1,
+                    header_row=4,
+                    auto_header_keywords=["PLATAFORMA", "PEDIDOS", "ADQUIRENTE", "VALOR"],
+                )
+                if df_xlsm_raw is None or df_xlsm_raw.empty:
+                    df_xlsm_raw = _fast_read_excel_xml(f_xlsm_mb.getvalue(), sheet_idx=1, header_row=1)
+                pool_xlsm = _extrair_transacoes_xlsm(df_xlsm_raw)
+
+            # 3) Leitura das Adquirentes (GetNet, Pagar.me Filiais, Stone)
+            df_getnet_raw = (
+                _fast_read_excel_xml(
+                    f_getnet_mb.getvalue(),
+                    sheet_name="CARTÕES",
+                    sheet_idx=1,
+                    header_row=8,
+                    auto_header_keywords=["AUTORIZACAO", "COMPROVANTE DE VENDAS", "VALOR BRUTO"],
+                )
+                if f_getnet_mb
+                else pd.DataFrame()
+            )
+            df_stone_raw = (
+                _fast_read_excel_xml(
+                    f_stone_mb.getvalue(),
+                    sheet_name="Report",
+                    sheet_idx=1,
+                    header_row=1,
+                )
+                if f_stone_mb
+                else pd.DataFrame()
+            )
+            pool_adq = _extrair_transacoes_adquirentes(
+                df_getnet=df_getnet_raw,
+                pagarme_files=f_pagarme_mb or [],
+                df_stone=df_stone_raw,
             )
 
-        tot_vendas = len(vendas)
-        val_conc = sum(d["Valor Bruto"] for d in conc)
-        val_div = sum(d["Valor Bruto"] for d in div)
+            tem_xlsm = len(pool_xlsm) > 0
+            tem_adq = len(pool_adq) > 0
 
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Total Vendas Fundamentais", f"{tot_vendas}")
-        k2.metric("Prontas para FB75", f"{len(conc)}", f"R$ {val_conc:,.2f}")
-        k3.metric("Retidas / Pendências", f"{len(div)}", f"R$ {val_div:,.2f}", delta_color="inverse")
-        k4.metric("Taxa de Automação", f"{(len(conc)/tot_vendas*100 if tot_vendas else 0):.1f}%")
+            conciliados_rows = []
+            divergencias_rows = []
 
-        tab_ok, tab_err = st.tabs([f"Conciliados ({len(conc)})", f"Pendências / Auditoria ({len(div)})"])
-        with tab_ok:
-            if conc:
-                df_ok = pd.DataFrame(conc).drop(columns=["itens_fb75", "linha_origem"])
-                st.dataframe(df_ok, use_container_width=True, hide_index=True)
-                vbs_txt = gerar_vbscript_fb75_homologado(
-                    conc,
-                    empresa=empresa_sap,
-                    modo_execucao=modo_execucao,
+            for eq in transacoes_equals:
+                hit_xlsm, chave_xlsm = _buscar_par_registro(eq, pool_xlsm) if tem_xlsm else (None, "Não carregado")
+                hit_adq, chave_adq = _buscar_par_registro(eq, pool_adq) if tem_adq else (None, "Não carregado")
+
+                motivos = []
+                if tem_xlsm:
+                    if not hit_xlsm:
+                        motivos.append("Ausente no .XLSM (Dados_Adquirentes)")
+                    else:
+                        motivos.extend(_conferir_atributos(eq, hit_xlsm, "XLSM"))
+
+                if tem_adq:
+                    if not hit_adq:
+                        motivos.append("Ausente nas Adquirentes (GetNet / Pagar.me Filiais / Stone)")
+                    else:
+                        motivos.extend(_conferir_atributos(eq, hit_adq, f"Adquirente ({hit_adq['adquirente']})"))
+
+                adq_display = (
+                    (hit_adq["adquirente"] if hit_adq else "")
+                    or (hit_xlsm["adquirente"] if hit_xlsm else "")
+                    or eq["adquirente"]
+                    or "-"
                 )
-                st.download_button(
-                    "Baixar Robô SAP Pronto (executar_fb75.vbs)",
-                    data=vbs_txt.encode("cp1252", errors="replace"),
-                    file_name=f"executar_fb75_multibase_{datetime.now().strftime('%Y%m%d_%H%M')}.vbs",
-                    mime="text/plain",
+
+                base_info = {
+                    "Arquivo_Equals": eq["origem_arquivo"],
+                    "Adquirente": adq_display,
+                    "Data_Venda": eq["data_venda"],
+                    "Cod_Autorizacao": eq["auth"],
+                    "NSU_Equals": eq["nsu"],
+                    "NSU_Adquirente": hit_adq["nsu"] if hit_adq else (hit_xlsm["nsu"] if hit_xlsm else "-"),
+                    "Bandeira": eq["bandeira"],
+                    "Parcelas": eq["parcelas"],
+                    "Cartao": eq["cartao"],
+                    "Valor": eq["valor"],
+                    "Chave_XLSM": chave_xlsm,
+                    "Chave_Adquirente": chave_adq,
+                }
+
+                if motivos:
+                    base_info["Divergencias"] = "; ".join(motivos)
+                    divergencias_rows.append(base_info)
+                else:
+                    conciliados_rows.append(base_info)
+
+            # Sobras no .XLSM ou nas Adquirentes que não constam nos arquivos da Equals
+            if tem_xlsm:
+                for x_sobra in pool_xlsm:
+                    if not x_sobra["matched"]:
+                        divergencias_rows.append({
+                            "Arquivo_Equals": "-",
+                            "Adquirente": x_sobra["adquirente"] or "-",
+                            "Data_Venda": x_sobra["data_venda"],
+                            "Cod_Autorizacao": x_sobra["auth"],
+                            "NSU_Equals": "-",
+                            "NSU_Adquirente": x_sobra["nsu"],
+                            "Bandeira": x_sobra["bandeira"],
+                            "Parcelas": x_sobra["parcelas"],
+                            "Cartao": x_sobra["cartao"],
+                            "Valor": x_sobra["valor"],
+                            "Chave_XLSM": f"Linha {x_sobra['linha']}",
+                            "Chave_Adquirente": "-",
+                            "Divergencias": "Presente no .XLSM, mas ausente nos arquivos CSV da Equals",
+                        })
+
+            if tem_adq:
+                for a_sobra in pool_adq:
+                    if not a_sobra["matched"]:
+                        divergencias_rows.append({
+                            "Arquivo_Equals": "-",
+                            "Adquirente": a_sobra["adquirente"],
+                            "Data_Venda": a_sobra["data_venda"],
+                            "Cod_Autorizacao": a_sobra["auth"],
+                            "NSU_Equals": "-",
+                            "NSU_Adquirente": a_sobra["nsu"],
+                            "Bandeira": a_sobra["bandeira"],
+                            "Parcelas": a_sobra["parcelas"],
+                            "Cartao": a_sobra["cartao"],
+                            "Valor": a_sobra["valor"],
+                            "Chave_XLSM": "-",
+                            "Chave_Adquirente": f"Linha {a_sobra['linha']}",
+                            "Divergencias": f"Presente na Adquirente ({a_sobra['adquirente']}), mas ausente nos arquivos CSV da Equals",
+                        })
+
+            total_eq = len(transacoes_equals)
+            qtd_ok = len(conciliados_rows)
+            qtd_div = len(divergencias_rows)
+            val_total_eq = sum(item["valor"] for item in transacoes_equals)
+            perc_ok = (qtd_ok / total_eq * 100.0) if total_eq > 0 else 0.0
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Arquivos Equals Compilados", f"{len(dfs_equals_raw)} ({len(df_equals_compilado)} linhas)")
+            k2.metric("100% Conciliados", f"{qtd_ok} / {total_eq} ({perc_ok:.1f}%)")
+            k3.metric("Valor Total Equals", f"R$ {val_total_eq:,.2f}")
+            k4.metric("Divergências Encontradas", f"{qtd_div}")
+
+            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+
+            if qtd_div == 0 and total_eq > 0:
+                st.success(
+                    "✅ Validação 100% concluída! Todas as transações da Equals conversam perfeitamente com o .XLSM e as Adquirentes."
                 )
-            else:
-                st.info("Nenhum lançamento apto neste filtro.")
-
-        with tab_err:
-            if div:
-                df_err = pd.DataFrame(div).drop(columns=["itens_fb75", "linha_origem"])
-                st.dataframe(df_err, use_container_width=True, hide_index=True)
-                buf_xlsx = io.BytesIO()
-                with pd.ExcelWriter(buf_xlsx, engine="openpyxl") as writer:
-                    df_err.to_excel(writer, index=False, sheet_name="Pendencias_Conciliacao")
-                st.download_button(
-                    "Baixar Planilha de Pendências (.xlsx)",
-                    data=buf_xlsx.getvalue(),
-                    file_name=f"pendencias_conciliacao_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            elif qtd_div > 0:
+                st.warning(
+                    f"⚠️ Foram encontradas {qtd_div} divergência(s) entre Equals, .XLSM e Adquirentes. Confira a aba de Divergências abaixo."
                 )
-            else:
-                st.success("Zero pendências! 100% do lote conciliado.")
 
-    renderizar_rodape_sin()
+            st.download_button(
+                label=f"⬇️ Baixar Arquivo Equals Consolidado (.csv) — {len(df_equals_compilado)} registros",
+                data=csv_compilado_bytes,
+                file_name=f"Equals_Consolidado_{stamp}.csv",
+                mime="text/csv",
+                type="primary",
+                key="mb_dl_equals_csv",
+            )
+
+            tab_ok, tab_div = st.tabs([
+                f"✅ Transações Validadas ({qtd_ok})",
+                f"⚠️ Divergências ({qtd_div})",
+            ])
+
+            with tab_ok:
+                if conciliados_rows:
+                    st.dataframe(pd.DataFrame(conciliados_rows), use_container_width=True)
+                else:
+                    st.info("Nenhuma transação validada sem divergências.")
+
+            with tab_div:
+                if divergencias_rows:
+                    df_div_out = pd.DataFrame(divergencias_rows)
+                    st.dataframe(df_div_out, use_container_width=True)
+                    st.download_button(
+                        label="⬇️ Baixar Relatório de Divergências (.xlsx)",
+                        data=_df_to_xlsx_bytes(df_div_out, sheet_name="Divergencias_Equals"),
+                        file_name=f"Divergencias_Equals_{stamp}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="mb_dl_div_xlsx",
+                    )
+                else:
+                    st.success("Nenhuma divergência encontrada.")
 
 
-if __name__ == "__main__":
-    main()
+# ==============================================================================
+# AUTENTICAÇÃO E CONTROLE LATERAL (PADRÃO DO PORTAL)
+# ==============================================================================
+def _esta_autenticado() -> bool:
+    auth_ret = verificar_autenticacao()
+    if auth_ret is True:
+        return True
+    if auth_ret is False:
+        return False
+    auth_tokens = ("auth", "user", "usuario", "login", "logado", "token", "sessao", "session", "perfil")
+    return any(
+        bool(v)
+        for k, v in st.session_state.items()
+        if any(tok in k.lower() for tok in auth_tokens)
+    )
+
+
+if not _esta_autenticado():
+    st.stop()
+
+renderizar_controle_usuario_sidebar()
+render_pagina_conciliacao_multibase()
