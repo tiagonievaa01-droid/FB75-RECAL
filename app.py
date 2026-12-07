@@ -2464,7 +2464,7 @@ def build_fb75_lote_e_vbs(
         "ts = Year(Now) & Right(\"0\" & Month(Now), 2) & Right(\"0\" & Day(Now), 2) & \"_\" & Right(\"0\" & Hour(Now), 2) & Right(\"0\" & Minute(Now), 2) & Right(\"0\" & Second(Now), 2)",
         "logPath = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), \"resultado_fb75_\" & ts & \".txt\")",
         "Set logFile = fso.CreateTextFile(logPath, True, True)",
-        "logFile.WriteLine \"=== LOG EXECUÇÃO FB75 (" & _vbs_escape(modo_label) & ") - \" & Now() & \" ===\"",
+        f'logFile.WriteLine "=== LOG EXECUÇÃO FB75 ({_vbs_escape(modo_label)}) - " & Now() & " ==="',
         "",
         "docCount = 0 : okCount = 0 : errCount = 0",
         "",
