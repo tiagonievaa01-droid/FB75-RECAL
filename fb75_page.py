@@ -28,114 +28,14 @@ from tema_sin import (
 )
 
 aplicar_tema_sin()
-
-
-def encontrar_arquivo_logo() -> str | None:
-    """Procura o PNG oficial da S.I.N. em qualquer pasta do repositorio."""
-    prioridade = ("s.i.n.-logo-rgb-colorido.png", "s.i.n.-logo-rgb-azul.png")
-    for raiz, pastas, arquivos in os.walk("."):
-        pastas[:] = [p for p in pastas if not p.startswith(".")]
-        mapa_arq = {a.lower(): os.path.join(raiz, a) for a in arquivos}
-        for alvo in prioridade:
-            if alvo in mapa_arq:
-                return mapa_arq[alvo]
-        for nome_lower, caminho in mapa_arq.items():
-            if ("s.i.n" in nome_lower or "sin-logo" in nome_lower) and nome_lower.endswith(
-                (".png", ".jpg", ".jpeg", ".svg")
-            ):
-                return caminho
-    return None
-
-
-def obter_logo_html(altura_px: int = 58) -> str:
-    """Retorna HTML sem recuo da logo oficial S.I.N. (PNG do repo ou SVG vetorial fiel)."""
-    caminho_logo = encontrar_arquivo_logo()
-    if caminho_logo:
-        ext = os.path.splitext(caminho_logo)[1].lower().replace(".", "")
-        mime = "svg+xml" if ext == "svg" else ("jpeg" if ext in ("jpg", "jpeg") else "png")
-        with open(caminho_logo, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode("utf-8")
-        return (
-            f'<img src="data:image/{mime};base64,{b64}" '
-            f'alt="S.I.N. Implant System" '
-            f'style="height:{altura_px}px; width:auto; object-fit:contain; display:block;">'
-        )
-
-    largura_px = int(altura_px * 3.1)
-    return (
-        f'<svg width="{largura_px}" height="{altura_px}" viewBox="0 0 280 90" xmlns="http://www.w3.org/2000/svg" style="display:block;">'
-        '<path d="M50 8 L66 24 C72 30 72 40 66 46 L38 74 C26 74 16 64 16 52 C16 45 19 39 24 34 L50 8 Z" fill="#F39200"/>'
-        '<path d="M23 54 L38 69 L52 55 L64 67 C52 79 33 79 21 67 C18 63 20 57 23 54 Z" fill="#B86B0E"/>'
-        '<path d="M50 82 L34 66 C28 60 28 50 34 44 L62 16 C74 16 84 26 84 38 C84 45 81 51 76 56 L50 82 Z" fill="#C4161C"/>'
-        '<path d="M77 36 L62 21 L48 35 L36 23 C48 11 67 11 79 23 C82 27 80 33 77 36 Z" fill="#8B1116"/>'
-        '<rect x="41" y="36" width="18" height="18" transform="rotate(45 50 45)" fill="#FFFFFF"/>'
-        '<text x="102" y="61" font-family="Segoe UI, Arial, sans-serif" font-size="46" font-weight="800" fill="#005288" letter-spacing="1.5">S.I.N.</text>'
-        "</svg>"
-    )
-
-
-def injetar_css_base():
-    css = "\n".join(
-        [
-            "<style>",
-            ".stApp { background-color: #F4F6F9; }",
-            'section[data-testid="stSidebar"] { background: linear-gradient(180deg, #005288 0%, #003B63 65%, #002945 100%); border-right: 3px solid #F39200; }',
-            'section[data-testid="stSidebar"] * { color: #FFFFFF !important; }',
-            'section[data-testid="stSidebar"] div[data-baseweb="input"], section[data-testid="stSidebar"] div[data-baseweb="base-input"] { background-color: #FFFFFF !important; border: 1.5px solid #F39200 !important; border-radius: 8px !important; }',
-            'section[data-testid="stSidebar"] input { background-color: #FFFFFF !important; color: #003B63 !important; -webkit-text-fill-color: #003B63 !important; font-weight: 700 !important; }',
-            'section[data-testid="stSidebar"] code { background-color: #FFF4E5 !important; color: #005288 !important; font-weight: 800 !important; padding: 2px 8px !important; border-radius: 6px !important; border: 1px solid #F39200 !important; }',
-            'section[data-testid="stSidebar"] div[data-baseweb="radio"] label { background-color: rgba(255, 255, 255, 0.08); padding: 8px 12px; border-radius: 8px; margin-bottom: 6px; border: 1px solid rgba(255, 255, 255, 0.14); }',
-            'section[data-testid="stSidebar"] button { background-color: #C4161C !important; color: #FFFFFF !important; border: none !important; border-radius: 8px !important; font-weight: 700 !important; }',
-            ".sin-header-card { background: #FFFFFF; border-radius: 14px; padding: 22px 28px; margin-bottom: 20px; box-shadow: 0 4px 18px rgba(0, 82, 136, 0.08); border: 1px solid #DCE4EE; position: relative; overflow: hidden; }",
-            ".sin-tricolor-bar { position: absolute; top: 0; left: 0; right: 0; height: 6px; background: linear-gradient(90deg, #005288 0%, #005288 55%, #F39200 55%, #F39200 82%, #C4161C 82%, #C4161C 100%); }",
-            ".sin-header-flex { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }",
-            ".sin-badge { display: inline-block; background-color: #FFF4E5; color: #B86B00; border: 1px solid #F39200; font-size: 11px; font-weight: 700; letter-spacing: 0.8px; padding: 4px 10px; border-radius: 20px; text-transform: uppercase; margin-bottom: 6px; }",
-            ".sin-title { color: #005288; font-size: 26px; font-weight: 800; margin: 0; line-height: 1.2; }",
-            ".sin-subtitle { color: #526377; font-size: 14px; margin: 4px 0 0 0; }",
-            ".sin-login-box { background: #FFFFFF; border-radius: 14px; padding: 26px 28px 18px 28px; box-shadow: 0 8px 26px rgba(0, 82, 136, 0.12); border: 1px solid #DCE4EE; position: relative; overflow: hidden; margin-bottom: 12px; }",
-            ".sin-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin: 14px 0 20px 0; }",
-            ".sin-kpi { background: #FFFFFF; border-radius: 12px; padding: 16px 20px; border: 1px solid #DCE4EE; border-left: 5px solid #005288; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03); }",
-            ".sin-kpi.gold { border-left-color: #F39200; }",
-            ".sin-kpi.red { border-left-color: #C4161C; }",
-            ".sin-kpi.green { border-left-color: #1E8E3E; }",
-            ".sin-kpi-label { font-size: 12px; font-weight: 700; color: #5E6E82; text-transform: uppercase; letter-spacing: 0.5px; }",
-            ".sin-kpi-value { font-size: 22px; font-weight: 800; color: #005288; margin-top: 4px; }",
-            "div.stDownloadButton > button, div[data-testid='stFormSubmitButton'] > button { background: linear-gradient(90deg, #005288 0%, #006BB3 100%) !important; color: #FFFFFF !important; font-weight: 700 !important; font-size: 15px !important; padding: 11px 24px !important; border-radius: 10px !important; border: none !important; border-bottom: 3px solid #F39200 !important; box-shadow: 0 4px 12px rgba(0, 82, 136, 0.25) !important; width: 100%; }",
-            "div.stDownloadButton > button:hover, div[data-testid='stFormSubmitButton'] > button:hover { background: linear-gradient(90deg, #003E68 0%, #005288 100%) !important; }",
-            'section[data-testid="stFileUploader"] { background-color: #FFFFFF; border: 2px dashed #005288; border-radius: 12px; padding: 12px; }',
-            ".sin-footer { margin-top: 36px; padding-top: 14px; border-top: 1px solid #DCE4EE; text-align: center; color: #6B7B8F; font-size: 12px; }",
-            "</style>",
-        ]
-    )
-    st.markdown(css, unsafe_allow_html=True)
-
-
-injetar_css_base()
 if not verificar_autenticacao():
     st.stop()
 
-
-def renderizar_cabecalho_executivo():
-    logo_header = obter_logo_html(altura_px=60)
-    header_html = "\n".join(
-        [
-            '<div class="sin-header-card">',
-            '<div class="sin-tricolor-bar"></div>',
-            '<div class="sin-header-flex">',
-            "<div>",
-            '<span class="sin-badge">S.I.N. Implant System • Contas a Receber</span>',
-            '<h1 class="sin-title">Automação SAP ECC — Conciliação & Baixa de Cartões (FB75)</h1>',
-            '<p class="sin-subtitle">Cruzamento <strong>Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv)</strong> com atribuição por previsão de pagamento e trava de semáforo verde</p>',
-            "</div>",
-            f'<div style="background:#FFFFFF; padding:6px 10px; border-radius:10px;">{logo_header}</div>',
-            "</div>",
-            "</div>",
-        ]
-    )
-    st.markdown(header_html, unsafe_allow_html=True)
-
-
-renderizar_cabecalho_executivo()
+renderizar_cabecalho_sin(
+    titulo="Automação SAP ECC — Conciliação & Baixa de Cartões (FB75)",
+    subtitulo="Cruzamento <strong>Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv)</strong> com atribuição por previsão de pagamento e trava de semáforo verde",
+    badge="S.I.N. Implant System • Contas a Receber",
+)
 
 
 def remover_acentos(texto: str) -> str:
@@ -1045,12 +945,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
 
 # --- BARRA LATERAL ---
 with st.sidebar:
-    st.markdown(
-        '<div style="background:#FFFFFF; padding:10px 14px; border-radius:10px; margin-bottom:14px; display:flex; justify-content:center;">'
-        f"{obter_logo_html(altura_px=38)}"
-        "</div>",
-        unsafe_allow_html=True,
-    )
+    renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
 
     st.markdown("---")
@@ -1506,7 +1401,4 @@ if arquivo_xlsm and arquivo_csv:
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 )
 
-st.markdown(
-    '<div class="sin-footer">S.I.N. Implant System • Contas a Receber • Automação SAP ECC (FB75)</div>',
-    unsafe_allow_html=True,
-)
+renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Automação SAP ECC (FB75)")
