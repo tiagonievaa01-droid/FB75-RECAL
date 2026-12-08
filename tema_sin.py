@@ -539,16 +539,26 @@ html body [data-testid="stCheckbox"] label p {
     text-overflow: unset !important;
     line-height: 1.35 !important;
 }
+    /* Rodapé Institucional e Base das Páginas em Vermelho S.I.N. (#C20019) */
+html body .stApp,
+html body [data-testid="stAppViewContainer"] {
+    border-bottom: 5px solid #C20019 !important;
+}
 
-    /* Rodapé Institucional */
-    .sin-footer {
-        margin-top: 38px;
-        padding-top: 16px;
-        border-top: 1px solid #D8D4D7;
-        text-align: center;
-        color: #6E737D;
-        font-size: 12px;
+.sin-footer {
+    margin-top: 40px !important;
+    padding: 14px 22px !important;
+    background: linear-gradient(90deg, #C20019 0%, #9E0014 100%) !important;
+    border-top: 3px solid #8E0012 !important;
+    border-radius: 12px !important;
+    text-align: center !important;
+    color: #FFFFFF !important;
+    font-size: 12.5px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.4px !important;
+    box-shadow: 0 6px 18px rgba(194, 0, 25, 0.22) !important;
     }
+
 </style>
 """
 
