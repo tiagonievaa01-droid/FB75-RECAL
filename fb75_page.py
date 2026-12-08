@@ -277,7 +277,7 @@ def normalizar_bandeira(valor) -> str:
         return "AMEX"
     if "VISA" in b:
         return "VISA"
-    if "MASTER" in b:
+    if "MASTER" in b or "MAESTRO" in b:
         return "MASTER"
     if "ELO" in b:
         return "ELO"
@@ -1280,17 +1280,16 @@ if arquivo_xlsm and arquivo_csv:
             continue
 
         # 2. Conferencia Nº DO COMPROVANTE DE VENDAS (CSV) == REF. HOST2 (XLSM) (10 primeiros caracteres)
+        # Se não encontrar pela numeração longa, mantém a validação pelo Cód. de Autorização sem barrar o script FB75
         grupo_csv = grupo_auth.copy()
+        validado_por_auth = False
         if col_xlsm_ref_host2 and ref_host2_10:
             mask_comp = grupo_auth["_COMP_INFO"].apply(lambda d: comprovantes_batem(info_host2, d))
             sub_comp = grupo_auth[mask_comp].copy()
             if not sub_comp.empty:
                 grupo_csv = sub_comp
             else:
-                comp_csv_encontrados = ", ".join(sorted({c for c in grupo_auth["_COMP_10"] if c}))
-                motivos.append(
-                    f"Comprovante divergente nos 10 primeiros caracteres (REF. HOST2 XLSM: '{ref_host2_10}' vs CSV: '{comp_csv_encontrados or 'Vazio'}')"
-                )
+                validado_por_auth = True
 
         comp_csv_10_str = ", ".join(sorted({c for c in grupo_csv["_COMP_10"] if c}))
 
@@ -1416,7 +1415,7 @@ if arquivo_xlsm and arquivo_csv:
                 "textos_itens_lista": operadoras_itens_lista,
                 "frm_pgto": "8",
                 "atrib_detalhe": "CONCILIAÇÃO CAR",
-                "Status_Conciliacao": "OK - Batido",
+                "Status_Conciliacao": "OK - Validado por Autorização" if validado_por_auth else "OK - Batido",
             }
         )
 
