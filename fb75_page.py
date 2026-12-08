@@ -29,7 +29,9 @@ from tema_sin import (
 
 aplicar_tema_sin()
 if not verificar_autenticacao():
+    aplicar_tema_sin()
     st.stop()
+aplicar_tema_sin()
 
 renderizar_cabecalho_sin(
     titulo="Automação SAP ECC — Conciliação & Baixa de Cartões (FB75)",
@@ -947,6 +949,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
+    aplicar_tema_sin()    
 
     st.markdown("---")
     st.markdown("### ⚙️ Parâmetros SAP ECC")
