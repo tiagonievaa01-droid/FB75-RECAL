@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import requests
 import streamlit as st
-from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin
+from tema_sin import aplicar_tema_sin, obter_logo_sin_html
 
 LOGO_SIN = "s.i.n.-logo-rgb-colorido.png"
 
@@ -91,12 +91,228 @@ def salvar_senha_supabase(usuario: str, salt: str, senha_hash: str) -> None:
     resp.raise_for_status()
 
 
-def _renderizar_topo_login(subtitulo: str) -> None:
+def _injetar_estilo_portal_login() -> None:
     aplicar_tema_sin()
-    renderizar_cabecalho_sin(
-        titulo="Portal de Conciliação e Baixa SAP ECC — FB75",
-        subtitulo=subtitulo,
+    st.markdown(
+        """
+        <style>
+            /* Oculta a sidebar somente durante a tela de login */
+            html body section[data-testid="stSidebar"],
+            html body [data-testid="stSidebarCollapsedControl"] {
+                display: none !important;
+            }
+
+            html body .block-container {
+                max-width: 1180px !important;
+                padding-top: 2.2rem !important;
+                padding-bottom: 2rem !important;
+            }
+
+            /* Painel Institucional Esquerdo (Estilo S.I.N. Portal) */
+            .sin-portal-hero {
+                background: radial-gradient(circle at 22% 86%, rgba(237, 140, 0, 0.22) 0%, transparent 48%),
+                            radial-gradient(circle at 18% 14%, rgba(0, 98, 157, 0.34) 0%, transparent 52%),
+                            linear-gradient(160deg, #262B35 0%, #1B1E26 100%);
+                border-radius: 18px;
+                border-top: 4px solid #ED8C00;
+                border-left: 1px solid rgba(216, 212, 215, 0.14);
+                border-right: 1px solid rgba(216, 212, 215, 0.14);
+                border-bottom: 1px solid rgba(216, 212, 215, 0.14);
+                padding: 38px 36px 30px 36px;
+                color: #FFFFFF;
+                box-shadow: 0 14px 36px rgba(25, 28, 35, 0.18);
+                position: relative;
+                overflow: hidden;
+            }
+
+            .sin-portal-acronimo {
+                margin-top: 16px;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 2px;
+                color: #D8D4D7;
+                text-transform: uppercase;
+            }
+
+            .sin-portal-titulo {
+                margin: 26px 0 8px 0;
+                font-size: 30px;
+                font-weight: 800;
+                color: #FFFFFF !important;
+                line-height: 1.2;
+            }
+
+            .sin-portal-desc {
+                margin: 0 0 26px 0;
+                font-size: 14px;
+                color: #D8D4D7 !important;
+                line-height: 1.5;
+            }
+
+            .sin-portal-feature {
+                display: flex;
+                align-items: center;
+                gap: 14px;
+                background: rgba(255, 255, 255, 0.05);
+                border: 1px solid rgba(216, 212, 215, 0.14);
+                border-radius: 12px;
+                padding: 13px 16px;
+                margin-bottom: 12px;
+            }
+
+            .sin-portal-icon {
+                width: 38px;
+                height: 38px;
+                min-width: 38px;
+                border-radius: 10px;
+                background: rgba(237, 140, 0, 0.16);
+                border: 1px solid rgba(237, 140, 0, 0.42);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 17px;
+            }
+
+            .sin-portal-feat-title {
+                font-size: 14px;
+                font-weight: 700;
+                color: #FFFFFF !important;
+                margin: 0;
+            }
+
+            .sin-portal-feat-sub {
+                font-size: 12px;
+                color: #D8D4D7 !important;
+                margin: 2px 0 0 0;
+            }
+
+            .sin-portal-copy {
+                margin-top: 26px;
+                padding-top: 14px;
+                border-top: 1px solid rgba(216, 212, 215, 0.14);
+                font-size: 11px;
+                color: #9DA2AE !important;
+            }
+
+            /* Card Superior Direito (Estilo "Novo por aqui?" do S.I.N. Portal) */
+            .sin-portal-info-card {
+                background: #FFFFFF;
+                border-radius: 16px;
+                border: 1px solid #D8D4D7;
+                border-top: 4px solid #ED8C00;
+                padding: 18px 24px;
+                margin-bottom: 16px;
+                box-shadow: 0 8px 24px rgba(84, 88, 96, 0.07);
+                display: flex;
+                align-items: center;
+                gap: 14px;
+            }
+
+            .sin-portal-info-badge {
+                width: 42px;
+                height: 42px;
+                min-width: 42px;
+                border-radius: 50%;
+                background: rgba(237, 140, 0, 0.12);
+                border: 1px solid rgba(237, 140, 0, 0.35);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 18px;
+            }
+
+            .sin-portal-welcome {
+                text-align: center;
+                margin-bottom: 14px;
+            }
+
+            .sin-portal-welcome h2 {
+                margin: 0;
+                font-size: 24px;
+                font-weight: 800;
+                color: #545860 !important;
+            }
+
+            .sin-portal-welcome p {
+                margin: 4px 0 0 0;
+                font-size: 13px;
+                color: #6E737D !important;
+            }
+
+            /* Mini Stepper de Primeiro Acesso (Estilo image_36b2fe) */
+            .sin-mini-stepper {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                gap: 10px;
+                margin-bottom: 16px;
+            }
+            .sin-mini-step {
+                width: 28px;
+                height: 28px;
+                border-radius: 50%;
+                background: #00629D;
+                color: #FFFFFF !important;
+                font-weight: 800;
+                font-size: 12px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                box-shadow: 0 0 0 4px rgba(0, 98, 157, 0.14);
+            }
+            .sin-mini-step.inactive {
+                background: #D8D4D7;
+                color: #545860 !important;
+                box-shadow: none;
+            }
+            .sin-mini-line {
+                width: 36px;
+                height: 2px;
+                background: #D8D4D7;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
+
+
+def _renderizar_painel_esquerdo_portal() -> None:
+    logo_branco = obter_logo_sin_html(altura_px=52, variante="branco")
+    html = "\n".join(
+        [
+            '<div class="sin-portal-hero">',
+            f"{logo_branco}",
+            '<div class="sin-portal-acronimo">',
+            'SOLUÇÕES <span style="color:#ED8C00;">•</span> INOVAÇÕES <span style="color:#ED8C00;">•</span> NOVOS SORRISOS',
+            "</div>",
+            '<h1 class="sin-portal-titulo">S.I.N. Portal • CAR</h1>',
+            '<p class="sin-portal-desc">Conciliação de adquirentes, conferência de parcelas e geração de scripts SAP ECC num só lugar, com segurança.</p>',
+            '<div class="sin-portal-feature">',
+            '<div class="sin-portal-icon">🛡️</div>',
+            "<div>",
+            '<p class="sin-portal-feat-title">Acesso seguro</p>',
+            '<p class="sin-portal-feat-sub">Autenticação corporativa e senha criptografada via Supabase</p>',
+            "</div>",
+            "</div>",
+            '<div class="sin-portal-feature">',
+            '<div class="sin-portal-icon">💳</div>',
+            "<div>",
+            '<p class="sin-portal-feat-title">Conciliação e Baixas FB75</p>',
+            '<p class="sin-portal-feat-sub">Cruzamento Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv)</p>',
+            "</div>",
+            "</div>",
+            '<div class="sin-portal-feature">',
+            '<div class="sin-portal-icon">⚡</div>',
+            "<div>",
+            '<p class="sin-portal-feat-title">Automação SAP ECC (.VBS)</p>',
+            '<p class="sin-portal-feat-sub">Validação com trava de semáforo verde e log de auditoria</p>',
+            "</div>",
+            "</div>",
+            '<div class="sin-portal-copy">© 2026 S.I.N. Implant System • Departamento Financeiro / Contas a Receber</div>',
+            "</div>",
+        ]
+    )
+    st.markdown(html, unsafe_allow_html=True)
 
 
 def verificar_autenticacao() -> bool:
@@ -114,16 +330,49 @@ def verificar_autenticacao() -> bool:
 
     auth_map = {str(k).strip().lower(): str(v).strip() for k, v in st.secrets["auth"].items()}
 
-    _renderizar_topo_login("Acesso Restrito • Departamento Financeiro / Contas a Receber")
-    _, c_form, _ = st.columns([1.5, 2, 1.5])
+    _injetar_estilo_portal_login()
+    c_esq, c_dir = st.columns([1.15, 1.0], gap="large")
 
-    with c_form:
+    with c_esq:
+        _renderizar_painel_esquerdo_portal()
+
+    with c_dir:
         usuario_pendente = st.session_state.get("primeiro_acesso_usuario")
+
+        st.markdown(
+            """
+            <div class="sin-portal-info-card">
+                <div class="sin-portal-info-badge">👤</div>
+                <div>
+                    <div style="font-size:15px; font-weight:800; color:#545860;">Primeiro acesso ao portal?</div>
+                    <div style="font-size:12.5px; color:#6E737D; margin-top:2px;">
+                        Informe seu usuário autorizado com o campo <strong>Senha</strong> em branco para cadastrar sua senha permanente.
+                    </div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
         if usuario_pendente:
             with st.form("form_criar_senha_supabase"):
-                st.subheader("Primeiro Acesso • Criar Senha")
-                st.info(f"Usuário autorizado: **{usuario_pendente}**. Defina sua senha permanente:")
+                st.markdown(
+                    """
+                    <div class="sin-portal-welcome">
+                        <h2>Criar Senha</h2>
+                        <p>Defina sua senha permanente para acessar o Portal S.I.N.</p>
+                    </div>
+                    <div class="sin-mini-stepper">
+                        <div class="sin-mini-step">✓</div>
+                        <div class="sin-mini-line"></div>
+                        <div class="sin-mini-step">2</div>
+                        <div class="sin-mini-line"></div>
+                        <div class="sin-mini-step inactive">3</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                st.info(f"Usuário autorizado: **{usuario_pendente}**")
                 nova_senha = st.text_input("Nova senha (mínimo 6 caracteres)", type="password")
                 confirma_senha = st.text_input("Confirmar nova senha", type="password")
                 c1, c2 = st.columns(2)
@@ -155,10 +404,22 @@ def verificar_autenticacao() -> bool:
             return False
 
         with st.form("form_login_supabase"):
-            st.subheader("Autenticação Corporativa")
-            usuario = st.text_input("Usuário")
-            senha = st.text_input("Senha (deixe em branco no 1º acesso)", type="password")
-            entrar = st.form_submit_button("Acessar Painel SAP FB75", use_container_width=True)
+            st.markdown(
+                """
+                <div class="sin-portal-welcome">
+                    <h2>Bem-vindo</h2>
+                    <p>Entre com suas credenciais para acessar o portal</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            usuario = st.text_input("Usuário", placeholder="ex: tnieva")
+            senha = st.text_input(
+                "Senha",
+                type="password",
+                placeholder="Digite sua senha (vazio no 1º acesso)",
+            )
+            entrar = st.form_submit_button("Entrar no Portal SAP", use_container_width=True)
 
             if entrar:
                 u_lower = usuario.strip().lower()
