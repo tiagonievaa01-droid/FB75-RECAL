@@ -2,7 +2,7 @@ import os
 import io
 import re
 import math
-import base64
+import inspect
 import zipfile
 import unicodedata
 import datetime
@@ -11,10 +11,20 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
+from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar
+
+try:
+    st.set_page_config(
+        page_title="Conciliação Multi-Base — S.I.N.",
+        page_icon="🔷",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+except Exception:
+    pass
 
 # ==============================================================================
-# IDENTIDADE VISUAL OFICIAL — BRANDBOOK S.I.N. IMPLANT SYSTEM (PT-BR)
-# Mantém 100% do layout visual do portal sem alterar estilos existentes
+# IDENTIDADE VISUAL OFICIAL — BRANDBOOK S.I.N. IMPLANT SYSTEM (UNIFICADA)
 # ==============================================================================
 SIN_COLORS = {
     "azul": "#00629D",
@@ -24,78 +34,29 @@ SIN_COLORS = {
     "cinza_claro": "#D8D4D7",
     "cinza_chumbo": "#545860",
     "texto_escuro": "#23272D",
-    "fundo_app": "#F5F5F6",
+    "fundo_app": "#F3F5F8",
     "branco": "#FFFFFF",
 }
 
-LOGO_MAP_BRANDBOOK = {
-    "colorido": [
-        "s.i.n.-logo-rgb-colorido.png",
-        "s.i.n.-logo-rgb-colorido (1).png",
-        "s.i.n.-logo-rgb-azul (1).png",
-    ],
-    "branco": [
-        "s.i.n.-logo-rgb-branco.png",
-        "s.i.n.-logo-rgb-branco-vert.png",
-    ],
-}
-
-
-@st.cache_data(show_spinner=False)
-def _get_repo_logo_data_uri(variante: str = "colorido") -> str:
-    preferred = LOGO_MAP_BRANDBOOK.get(variante, LOGO_MAP_BRANDBOOK["colorido"])
-    search_dirs = [".", "assets", "images", "img", "static", "pages"]
-    path = ""
-    for fname in preferred:
-        for d in search_dirs:
-            cand = os.path.join(d, fname) if d != "." else fname
-            if os.path.isfile(cand):
-                path = cand
-                break
-        if path:
-            break
-    if not path:
-        return ""
-    try:
-        with open(path, "rb") as f:
-            raw = f.read()
-        ext = os.path.splitext(path)[1].lower()
-        mime = (
-            "image/svg+xml"
-            if ext == ".svg"
-            else ("image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext.lstrip('.')}")
-        )
-        return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
-    except Exception:
-        return ""
+SIN_EXTRA_CSS = f"""
+<style>
+.sin-col-heading {{
+    color: {SIN_COLORS["azul"]} !important;
+    font-size: 18px;
+    font-weight: 700;
+    margin: 4px 0 12px 0;
+    line-height: 1.25;
+}}
+</style>
+"""
 
 
 def _render_sin_header(titulo: str, subtitulo: str):
-    uri = _get_repo_logo_data_uri("colorido")
-    logo_html = (
-        f'<div class="sin-logo-wrap"><img src="{uri}" alt="S.I.N. Implant System"></div>'
-        if uri
-        else f'<div class="sin-logo-wrap"><span style="font-weight:800;font-size:18px;color:{SIN_COLORS["azul"]};letter-spacing:0.08em;">S. I. N.</span></div>'
+    renderizar_cabecalho_sin(
+        titulo=titulo,
+        subtitulo=subtitulo,
+        mostrar_stepper=False,
     )
-    html_card = (
-        f'<div class="sin-header-card">'
-        f'<div class="sin-header-top">'
-        f'<div class="sin-header-info">'
-        f'<div class="sin-badge">S.I.N. IMPLANT SYSTEM &bull; CONTAS A RECEBER</div>'
-        f'<h1 class="sin-title">{titulo}</h1>'
-        f'<p class="sin-subtitle">{subtitulo}</p>'
-        f'</div>'
-        f'{logo_html}'
-        f'</div>'
-        f'<div class="sin-acronym-bar">'
-        f'<div class="sin-acronym-text">'
-        f'Soluções <span class="plus">+</span> Inovações <span class="eq">=</span> Novos Sorrisos'
-        f'</div>'
-        f'<div>Portal Financeiro &bull; Uso Interno</div>'
-        f'</div>'
-        f'</div>'
-    )
-    st.markdown(html_card, unsafe_allow_html=True)
 
 
 # ==============================================================================
@@ -1305,7 +1266,7 @@ def render_pagina_conciliacao_multibase():
 
 
 # ==============================================================================
-# AUTENTICAÇÃO E CONTROLE LATERAL (PADRÃO DO PORTAL)
+# AUTENTICAÇÃO E CONTROLE LATERAL (PADRÃO UNIFICADO S.I.N. PORTAL)
 # ==============================================================================
 def _esta_autenticado() -> bool:
     auth_ret = verificar_autenticacao()
@@ -1324,5 +1285,13 @@ def _esta_autenticado() -> bool:
 if not _esta_autenticado():
     st.stop()
 
-renderizar_controle_usuario_sidebar()
+aplicar_tema_sin()
+st.markdown(SIN_EXTRA_CSS, unsafe_allow_html=True)
+
+_executado_via_app = any(os.path.basename(f.filename) == "app.py" for f in inspect.stack())
+if not _executado_via_app:
+    with st.sidebar:
+        renderizar_logo_sidebar(altura_px=44)
+    renderizar_controle_usuario_sidebar()
+
 render_pagina_conciliacao_multibase()

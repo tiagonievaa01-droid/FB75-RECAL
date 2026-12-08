@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import requests
 import streamlit as st
-from tema_sin import aplicar_tema_sin, obter_logo_sin_html
+from tema_sin import aplicar_tema_sin, obter_logo_sin_html, renderizar_logo_sidebar
 
 LOGO_SIN = "s.i.n.-logo-rgb-colorido.png"
 
@@ -96,7 +96,6 @@ def _injetar_estilo_portal_login() -> None:
     st.markdown(
         """
         <style>
-            /* Oculta a sidebar somente durante a tela de login */
             html body section[data-testid="stSidebar"],
             html body [data-testid="stSidebarCollapsedControl"] {
                 display: none !important;
@@ -108,7 +107,6 @@ def _injetar_estilo_portal_login() -> None:
                 padding-bottom: 2rem !important;
             }
 
-            /* Painel Institucional Esquerdo (Estilo S.I.N. Portal) */
             .sin-portal-hero {
                 background: radial-gradient(circle at 22% 86%, rgba(237, 140, 0, 0.22) 0%, transparent 48%),
                             radial-gradient(circle at 18% 14%, rgba(0, 98, 157, 0.34) 0%, transparent 52%),
@@ -194,7 +192,6 @@ def _injetar_estilo_portal_login() -> None:
                 color: #9DA2AE !important;
             }
 
-            /* Card Superior Direito (Estilo "Novo por aqui?" do S.I.N. Portal) */
             .sin-portal-info-card {
                 background: #FFFFFF;
                 border-radius: 16px;
@@ -239,7 +236,6 @@ def _injetar_estilo_portal_login() -> None:
                 color: #6E737D !important;
             }
 
-            /* Mini Stepper de Primeiro Acesso (Estilo image_36b2fe) */
             .sin-mini-stepper {
                 display: flex;
                 align-items: center;
@@ -318,14 +314,17 @@ def _renderizar_painel_esquerdo_portal() -> None:
 def verificar_autenticacao() -> bool:
     chaves_ok = ("autenticado", "authenticated", "logged_in", "logado", "auth_ok")
     if any(bool(st.session_state.get(k)) for k in chaves_ok):
+        aplicar_tema_sin()
         return True
 
     try:
         has_auth_dict = "auth" in st.secrets and hasattr(st.secrets["auth"], "items")
     except Exception:
+        aplicar_tema_sin()
         return True
 
     if not has_auth_dict:
+        aplicar_tema_sin()
         return True
 
     auth_map = {str(k).strip().lower(): str(v).strip() for k, v in st.secrets["auth"].items()}
@@ -470,24 +469,25 @@ def renderizar_controle_usuario_sidebar() -> None:
     if not u:
         return
 
-    st.markdown(f"**Usuário:** `{u}`")
-    with st.expander("Alterar minha senha"):
-        with st.form("form_alterar_senha_sidebar"):
-            nova = st.text_input("Nova senha", type="password", key="sb_nova_senha")
-            conf = st.text_input("Confirmar senha", type="password", key="sb_conf_senha")
-            if st.form_submit_button("Atualizar Senha", use_container_width=True):
-                if len(nova.strip()) < 6:
-                    st.error("Mínimo de 6 caracteres.")
-                elif not hmac.compare_digest(nova.strip(), conf.strip()):
-                    st.error("As senhas não conferem.")
-                else:
-                    try:
-                        salt, digest = _gerar_hash_senha(nova.strip())
-                        salvar_senha_supabase(u, salt, digest)
-                        st.success("Senha atualizada no Supabase!")
-                    except Exception as exc:
-                        st.error(f"Falha ao atualizar: {exc}")
+    with st.sidebar:
+        st.markdown(f"**Usuário:** `{u}`")
+        with st.expander("Alterar minha senha"):
+            with st.form("form_alterar_senha_sidebar"):
+                nova = st.text_input("Nova senha", type="password", key="sb_nova_senha")
+                conf = st.text_input("Confirmar senha", type="password", key="sb_conf_senha")
+                if st.form_submit_button("Atualizar Senha", use_container_width=True):
+                    if len(nova.strip()) < 6:
+                        st.error("Mínimo de 6 caracteres.")
+                    elif not hmac.compare_digest(nova.strip(), conf.strip()):
+                        st.error("As senhas não conferem.")
+                    else:
+                        try:
+                            salt, digest = _gerar_hash_senha(nova.strip())
+                            salvar_senha_supabase(u, salt, digest)
+                            st.success("Senha atualizada no Supabase!")
+                        except Exception as exc:
+                            st.error(f"Falha ao atualizar: {exc}")
 
-    if st.button("Sair / Limpar Sessão", use_container_width=True):
-        st.session_state.clear()
-        st.rerun()
+        if st.button("Sair / Limpar Sessão", use_container_width=True):
+            st.session_state.clear()
+            st.rerun()

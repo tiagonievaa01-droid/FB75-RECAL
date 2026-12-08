@@ -65,19 +65,33 @@ SIN_CSS = """
 <style>
     /* =========================================================================
        IDENTIDADE VISUAL OFICIAL S.I.N. IMPLANT SYSTEM (BRANDBOOK + S.I.N. PORTAL)
-       Paleta Oficial:
-       - Laranja S.I.N.:      #ED8C00 (Comunicação Interna & Ações Principais)
-       - Azul S.I.N.:         #00629D (Científico, Stepper & Indicadores)
-       - Vermelho S.I.N.:     #C20019 (Relacionamento & Alertas)
-       - Cinza Chumbo S.I.N.: #545860 (Tipografia & Estrutura Escura)
-       - Cinza Claro S.I.N.:  #D8D4D7 (Bordas, Divisores & Texto sobre Escuro)
        ========================================================================= */
 
-    html, body, [class*="css"], .stMarkdown, .stText, p, label, span, div {
+    /* Tipografia Oficial sem afetar os ícones Material Symbols do Streamlit */
+    html, body, .stApp, .stMarkdown, .stText, p, label, input, textarea, button,
+    h1, h2, h3, h4, h5, h6 {
         font-family: 'Aller', 'Trebuchet MS', 'Segoe UI', sans-serif !important;
     }
 
-    /* Fundo principal claro e limpo (estilo painel direito do S.I.N. Portal) */
+    /* Preserva 100% os ícones nativos do Streamlit (olho da senha, setas, upload) */
+    [data-testid="stIconMaterial"],
+    .material-symbols-rounded,
+    .material-symbols-outlined,
+    span[translate="no"] {
+        font-family: "Material Symbols Rounded", "Material Symbols Outlined", sans-serif !important;
+        font-weight: normal !important;
+        font-style: normal !important;
+        font-feature-settings: "liga" 1 !important;
+        -webkit-font-feature-settings: "liga" 1 !important;
+        letter-spacing: normal !important;
+        text-transform: none !important;
+        white-space: nowrap !important;
+        word-wrap: normal !important;
+        direction: ltr !important;
+        -webkit-font-smoothing: antialiased !important;
+    }
+
+    /* Fundo principal claro e limpo (estilo S.I.N. Portal) */
     html body .stApp,
     html body [data-testid="stAppViewContainer"],
     html body [data-testid="stMain"] {
@@ -87,15 +101,15 @@ SIN_CSS = """
         color: #545860 !important;
     }
 
-    /* Barra superior transparente com filete Laranja S.I.N. (#ED8C00) */
+    /* Barra superior com filete Laranja S.I.N. (#ED8C00) */
     html body header[data-testid="stHeader"] {
-        background-color: rgba(243, 245, 248, 0.85) !important;
+        background-color: rgba(243, 245, 248, 0.88) !important;
         backdrop-filter: blur(8px) !important;
         border-top: 4px solid #ED8C00 !important;
     }
 
     /* =========================================================================
-       SIDEBAR (ESTILO PAINEL ESQUERDO DO S.I.N. PORTAL)
+       SIDEBAR UNIFICADA (ESTILO PAINEL ESQUERDO DO S.I.N. PORTAL)
        ========================================================================= */
     html body section[data-testid="stSidebar"],
     html body section[data-testid="stSidebar"] > div:first-child,
@@ -107,8 +121,14 @@ SIN_CSS = """
         border-top: 4px solid #ED8C00 !important;
     }
 
-    html body section[data-testid="stSidebar"] * {
+    html body section[data-testid="stSidebar"] p,
+    html body section[data-testid="stSidebar"] label,
+    html body section[data-testid="stSidebar"] span:not([data-testid="stIconMaterial"]),
+    html body section[data-testid="stSidebar"] div:not([data-baseweb="input"]):not([data-baseweb="base-input"]) {
         color: #D8D4D7 !important;
+    }
+    html body section[data-testid="stSidebar"] [data-testid="stIconMaterial"] {
+        color: #ED8C00 !important;
     }
     html body section[data-testid="stSidebar"] h1,
     html body section[data-testid="stSidebar"] h2,
@@ -117,7 +137,7 @@ SIN_CSS = """
         color: #FFFFFF !important;
     }
 
-    /* Links de navegação na Sidebar (cards translúcidos estilo S.I.N. Portal) */
+    /* Links de navegação na Sidebar */
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"] {
         background-color: rgba(255, 255, 255, 0.04) !important;
         border: 1px solid rgba(216, 212, 215, 0.14) !important;
@@ -129,7 +149,6 @@ SIN_CSS = """
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]:hover {
         background-color: rgba(237, 140, 0, 0.14) !important;
         border-color: rgba(237, 140, 0, 0.55) !important;
-        transform: translateX(2px);
     }
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"][aria-current="page"] {
         background: linear-gradient(90deg, rgba(237, 140, 0, 0.22) 0%, rgba(237, 140, 0, 0.08) 100%) !important;
@@ -139,6 +158,20 @@ SIN_CSS = """
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"][aria-current="page"] span {
         color: #FFFFFF !important;
         font-weight: 700 !important;
+    }
+
+    /* Expanders na Sidebar (sem sobreposição de texto) */
+    html body section[data-testid="stSidebar"] details[data-testid="stExpander"] {
+        background-color: rgba(255, 255, 255, 0.05) !important;
+        border: 1px solid rgba(216, 212, 215, 0.18) !important;
+        border-radius: 10px !important;
+        margin-bottom: 10px !important;
+    }
+    html body section[data-testid="stSidebar"] details[data-testid="stExpander"] summary {
+        display: flex !important;
+        align-items: center !important;
+        gap: 8px !important;
+        padding: 8px 12px !important;
     }
 
     /* Inputs e Radios na Sidebar */
@@ -184,16 +217,17 @@ SIN_CSS = """
     }
 
     /* =========================================================================
-       CABEÇALHO EXECUTIVO COM PADRONAGEM GEOMÉTRICA S.I.N. (BRANDBOOK P. 54)
+       CABEÇALHO EXECUTIVO COM PADRONAGEM GEOMÉTRICA S.I.N.
        ========================================================================= */
     .sin-header-card {
-        background: #FFFFFF;
-        border-radius: 16px;
-        padding: 24px 30px;
-        margin-bottom: 18px;
-        box-shadow: 0 8px 28px rgba(84, 88, 96, 0.07);
-        border: 1px solid #D8D4D7;
-        border-top: 4px solid #ED8C00;
+        background: #FFFFFF !important;
+        border-radius: 16px !important;
+        padding: 22px 28px !important;
+        margin-bottom: 16px !important;
+        box-shadow: 0 8px 28px rgba(84, 88, 96, 0.07) !important;
+        border: 1px solid #D8D4D7 !important;
+        border-top: 4px solid #ED8C00 !important;
+        border-bottom: 1px solid #D8D4D7 !important;
         position: relative;
         overflow: hidden;
     }
@@ -211,10 +245,22 @@ SIN_CSS = """
         display: flex;
         align-items: center;
         justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 18px;
+        gap: 24px;
         position: relative;
         z-index: 1;
+    }
+    .sin-header-text {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .sin-header-logo {
+        flex-shrink: 0;
+        padding: 4px 6px;
+    }
+    @media (max-width: 768px) {
+        .sin-header-flex {
+            flex-wrap: wrap;
+        }
     }
     .sin-badge {
         display: inline-flex;
@@ -232,29 +278,28 @@ SIN_CSS = """
         margin-bottom: 10px;
     }
     .sin-title {
-        color: #545860;
-        font-size: 25px;
-        font-weight: 800;
-        margin: 0;
-        line-height: 1.25;
-        letter-spacing: -0.2px;
+        color: #545860 !important;
+        font-size: 24px !important;
+        font-weight: 800 !important;
+        margin: 0 !important;
+        line-height: 1.25 !important;
     }
     .sin-subtitle {
-        color: #6E737D;
-        font-size: 14px;
-        margin: 6px 0 0 0;
-        line-height: 1.45;
+        color: #6E737D !important;
+        font-size: 14px !important;
+        margin: 6px 0 0 0 !important;
+        line-height: 1.45 !important;
     }
 
     /* =========================================================================
-       STEPPER HORIZONTAL (ESTILO S.I.N. PORTAL — AZUL S.I.N. #00629D)
+       STEPPER HORIZONTAL (AZUL S.I.N. #00629D / LARANJA #ED8C00)
        ========================================================================= */
     .sin-stepper-card {
         background: #FFFFFF;
         border: 1px solid #D8D4D7;
         border-radius: 14px;
-        padding: 14px 24px;
-        margin-bottom: 20px;
+        padding: 13px 22px;
+        margin-bottom: 18px;
         box-shadow: 0 3px 12px rgba(84, 88, 96, 0.04);
         display: flex;
         align-items: center;
@@ -268,13 +313,13 @@ SIN_CSS = """
         gap: 10px;
     }
     .sin-step-circle {
-        width: 30px;
-        height: 30px;
+        width: 28px;
+        height: 28px;
         border-radius: 50%;
         background-color: #00629D;
-        color: #FFFFFF;
+        color: #FFFFFF !important;
         font-weight: 800;
-        font-size: 13px;
+        font-size: 12px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -294,19 +339,19 @@ SIN_CSS = """
     }
     .sin-step-line {
         flex: 1;
-        min-width: 24px;
+        min-width: 20px;
         height: 2px;
         background-color: #D8D4D7;
     }
 
     /* =========================================================================
-       CARDS DE LOGIN, FORMULÁRIOS E EXPANDERS (ESTILO S.I.N. PORTAL / CONECTA)
+       FORMULÁRIOS, INPUTS, EXPANDERS E UPLOADERS SEM SOBREPOSIÇÃO
        ========================================================================= */
     html body div[data-testid="stForm"],
     html body .sin-login-box {
         background: #FFFFFF !important;
         border-radius: 16px !important;
-        padding: 28px 30px 24px 30px !important;
+        padding: 26px 28px 22px 28px !important;
         box-shadow: 0 10px 30px rgba(84, 88, 96, 0.09) !important;
         border: 1px solid #D8D4D7 !important;
         border-top: 4px solid #ED8C00 !important;
@@ -316,11 +361,17 @@ SIN_CSS = """
     html body details[data-testid="stExpander"] {
         background-color: #FFFFFF !important;
         border: 1px solid #D8D4D7 !important;
-        border-radius: 14px !important;
+        border-radius: 12px !important;
         box-shadow: 0 3px 12px rgba(84, 88, 96, 0.04) !important;
     }
+    html body details[data-testid="stExpander"] summary {
+        display: flex !important;
+        align-items: center !important;
+        gap: 10px !important;
+        padding: 10px 14px !important;
+    }
 
-    /* Inputs da Área Principal */
+    /* Inputs e botão de visualizar senha (olho) */
     html body div[data-baseweb="input"],
     html body div[data-baseweb="base-input"],
     html body div[data-baseweb="select"] > div {
@@ -333,6 +384,17 @@ SIN_CSS = """
         border-color: #ED8C00 !important;
         background-color: #FFFFFF !important;
         box-shadow: 0 0 0 3px rgba(237, 140, 0, 0.16) !important;
+    }
+    html body div[data-baseweb="input"] button {
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        color: #545860 !important;
+        padding: 0 8px !important;
+        min-width: 34px !important;
+    }
+    html body div[data-baseweb="input"] button:hover {
+        color: #ED8C00 !important;
     }
 
     /* =========================================================================
@@ -351,10 +413,6 @@ SIN_CSS = """
         border: 1px solid #D8D4D7;
         border-top: 4px solid #00629D;
         box-shadow: 0 4px 16px rgba(84, 88, 96, 0.05);
-        transition: transform 0.15s ease;
-    }
-    .sin-kpi:hover {
-        transform: translateY(-2px);
     }
     .sin-kpi.gold  { border-top-color: #ED8C00; }
     .sin-kpi.red   { border-top-color: #C20019; }
@@ -375,7 +433,7 @@ SIN_CSS = """
     }
 
     /* =========================================================================
-       BOTÕES PRINCIPAIS EM LARANJA S.I.N. (#ED8C00) — ESTILO S.I.N. PORTAL
+       BOTÕES PRINCIPAIS EM LARANJA S.I.N. (#ED8C00)
        ========================================================================= */
     html body div.stDownloadButton > button,
     html body div[data-testid="stFormSubmitButton"] > button,
@@ -396,10 +454,9 @@ SIN_CSS = """
     html body div.stButton > button[kind="primary"]:hover {
         background: linear-gradient(180deg, #ED8C00 0%, #D47B00 100%) !important;
         box-shadow: 0 7px 20px rgba(237, 140, 0, 0.38) !important;
-        transform: translateY(-1px);
     }
 
-    /* Dropzone de Upload */
+    /* Dropzone de Upload (sem texto duplicado) */
     html body section[data-testid="stFileUploader"] {
         background-color: #FFFFFF !important;
         border: 1.5px dashed #D8D4D7 !important;
@@ -416,7 +473,7 @@ SIN_CSS = """
         font-weight: 700 !important;
     }
 
-    /* Abas (Tabs) com destaque Laranja S.I.N. (#ED8C00) */
+    /* Abas (Tabs) */
     html body button[data-baseweb="tab"][aria-selected="true"] {
         color: #545860 !important;
         font-weight: 800 !important;
@@ -426,7 +483,7 @@ SIN_CSS = """
         height: 3px !important;
     }
 
-    /* Tabelas (DataFrames) */
+    /* Tabelas */
     html body div[data-testid="stDataFrame"] {
         border: 1px solid #D8D4D7 !important;
         border-radius: 12px !important;
@@ -465,7 +522,6 @@ def renderizar_logo_sidebar(altura_px: int = 44):
 
 
 def renderizar_stepper_sin(etapas: list[str] | None = None, etapa_ativa: int = 1):
-    """Renderiza barra de etapas no estilo S.I.N. Portal (Azul S.I.N. #00629D / Laranja #ED8C00)."""
     if not etapas:
         etapas = [
             "1. Upload das Bases",
@@ -494,18 +550,18 @@ def renderizar_cabecalho_sin(
     badge: str = "S.I.N. Implant System • Contas a Receber",
     mostrar_stepper: bool = True,
 ):
-    logo_colorido = obter_logo_sin_html(altura_px=56, variante="colorido")
+    logo_colorido = obter_logo_sin_html(altura_px=54, variante="colorido")
     html = "\n".join(
         [
             '<div class="sin-header-card">',
             '<div class="sin-header-pattern"></div>',
             '<div class="sin-header-flex">',
-            "<div>",
+            '<div class="sin-header-text">',
             f'<span class="sin-badge">{badge}</span>',
             f'<h1 class="sin-title">{titulo}</h1>',
             f'<p class="sin-subtitle">{subtitulo}</p>',
             "</div>",
-            f'<div style="padding: 4px 8px;">{logo_colorido}</div>',
+            f'<div class="sin-header-logo">{logo_colorido}</div>',
             "</div>",
             "</div>",
         ]
