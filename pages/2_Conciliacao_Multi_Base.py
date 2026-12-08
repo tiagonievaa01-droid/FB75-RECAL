@@ -988,7 +988,7 @@ def render_pagina_conciliacao_multibase():
         subtitulo="Validação cruzada (Bandeira, Parcelas, Valores, Data, Cartão, Autorização e NSU) e Compilação CSV Equals",
     )
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3 = st.columns(3, gap="medium")
     with c1:
         st.markdown('<div class="sin-col-heading">1. Arquivos Equals (Dias Avulsos)</div>', unsafe_allow_html=True)
         f_equals_list = st.file_uploader(

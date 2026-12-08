@@ -2085,7 +2085,7 @@ def render_pagina_validacao_baixa():
         ])
         st.dataframe(df_regras, use_container_width=True, hide_index=True)
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3 = st.columns(3, gap="medium")
     with c1:
         st.markdown('<div class="sin-col-heading">1. Relatórios SAP (FBL3N e FBL5N)</div>', unsafe_allow_html=True)
         f_fbl3n = st.file_uploader(

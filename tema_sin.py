@@ -508,6 +508,38 @@ SIN_CSS = """
         background-color: #FFFFFF !important;
     }
 
+/* Corrige quebra de linha nos labels dos uploaders e checkboxes em colunas */
+html body [data-testid="column"],
+html body [data-testid="stColumn"] {
+    min-width: 0 !important;
+}
+html body [data-testid="stWidgetLabel"],
+html body [data-testid="stWidgetLabel"] p,
+html body [data-testid="stWidgetLabel"] label,
+html body section[data-testid="stFileUploader"] label {
+    white-space: normal !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    line-height: 1.35 !important;
+}
+
+/* Mantém os quadros de Upload alinhados mesmo quando um rótulo tem 2 linhas e o vizinho 1 */
+html body section[data-testid="stFileUploader"] [data-testid="stWidgetLabel"] {
+    min-height: 2.9em;
+    display: flex;
+    align-items: flex-end;
+}
+
+/* Evita corte com "..." no checkbox da Coluna 3 */
+html body [data-testid="stCheckbox"] label p {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+    line-height: 1.35 !important;
+}
+
     /* Rodapé Institucional */
     .sin-footer {
         margin-top: 38px;

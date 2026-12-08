@@ -1473,7 +1473,7 @@ def pagina_montar_dados_adquirentes():
     ])
 
     with aba1:
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3 = st.columns(3, gap="medium")
         with c1:
             st.markdown('<div class="sin-col-heading">1. Bases Fundamentais</div>', unsafe_allow_html=True)
             f_xlsm = st.file_uploader("Planilha Base (.xlsm)", type=["xlsm"])
