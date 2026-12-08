@@ -9,6 +9,9 @@ from decimal import Decimal
 import pandas as pd
 import streamlit as st
 
+# No topo do fb75_page.py (junto aos imports):
+from relatorio_fb75_sin import renderizar_central_relatorios_fb75
+
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 
 try:
@@ -1404,4 +1407,6 @@ if arquivo_xlsm and arquivo_csv:
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 )
 
+# No final da função/página fb75_page.py (após o botão de download do .vbs):
+renderizar_central_relatorios_fb75()
 renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Automação SAP ECC (FB75)")
