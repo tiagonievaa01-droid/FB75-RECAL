@@ -91,8 +91,42 @@ def salvar_senha_supabase(usuario: str, salt: str, senha_hash: str) -> None:
     resp.raise_for_status()
 
 
+def _blindar_icones_streamlit() -> None:
+    """Restaura a fonte Material Symbols dos ícones nativos do Streamlit (olho da senha, expanders, upload, sidebar)."""
+    st.markdown(
+        """
+        <style>
+            html body .stApp [data-testid="stIconMaterial"],
+            html body [data-testid="stSidebar"] [data-testid="stIconMaterial"],
+            html body [data-testid="stExpander"] [data-testid="stIconMaterial"],
+            html body [data-testid="stExpanderToggleIcon"] span,
+            html body [data-testid="stFileUploader"] [data-testid="stIconMaterial"],
+            html body [data-baseweb="input"] button span,
+            html body [data-baseweb="input"] [role="button"] span,
+            html body [data-testid="stSidebarCollapseButton"] span,
+            html body [data-testid="collapsedControl"] span,
+            html body .material-symbols-rounded,
+            html body .material-symbols-outlined,
+            html body .material-icons {
+                font-family: "Material Symbols Rounded", "Material Symbols Outlined", "Material Icons" !important;
+                font-weight: normal !important;
+                font-style: normal !important;
+                letter-spacing: normal !important;
+                text-transform: none !important;
+                white-space: nowrap !important;
+                font-feature-settings: "liga" 1 !important;
+                -webkit-font-feature-settings: "liga" 1 !important;
+                -webkit-font-smoothing: antialiased !important;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def _injetar_estilo_portal_login() -> None:
     aplicar_tema_sin()
+    _blindar_icones_streamlit()
     st.markdown(
         """
         <style>
@@ -315,16 +349,19 @@ def verificar_autenticacao() -> bool:
     chaves_ok = ("autenticado", "authenticated", "logged_in", "logado", "auth_ok")
     if any(bool(st.session_state.get(k)) for k in chaves_ok):
         aplicar_tema_sin()
+        _blindar_icones_streamlit()
         return True
 
     try:
         has_auth_dict = "auth" in st.secrets and hasattr(st.secrets["auth"], "items")
     except Exception:
         aplicar_tema_sin()
+        _blindar_icones_streamlit()
         return True
 
     if not has_auth_dict:
         aplicar_tema_sin()
+        _blindar_icones_streamlit()
         return True
 
     auth_map = {str(k).strip().lower(): str(v).strip() for k, v in st.secrets["auth"].items()}
@@ -469,6 +506,7 @@ def renderizar_controle_usuario_sidebar() -> None:
     if not u:
         return
 
+    _blindar_icones_streamlit()
     with st.sidebar:
         st.markdown(f"**Usuário:** `{u}`")
         with st.expander("Alterar minha senha"):

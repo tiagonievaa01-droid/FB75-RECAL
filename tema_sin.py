@@ -73,12 +73,28 @@ SIN_CSS = """
         font-family: 'Aller', 'Trebuchet MS', 'Segoe UI', sans-serif !important;
     }
 
-    /* Preserva 100% os ícones nativos do Streamlit (olho da senha, setas, upload) */
-    [data-testid="stIconMaterial"],
-    .material-symbols-rounded,
-    .material-symbols-outlined,
-    span[translate="no"] {
-        font-family: "Material Symbols Rounded", "Material Symbols Outlined", sans-serif !important;
+    /* Preserva 100% os ícones nativos do Streamlit (olho da senha, setas, upload, sidebar) */
+    html body [data-testid="stIconMaterial"],
+    html body [data-testid="stExpanderToggleIcon"],
+    html body [data-testid="stExpanderToggleIcon"] span,
+    html body details[data-testid="stExpander"] summary span[aria-hidden="true"],
+    html body details[data-testid="stExpander"] summary > span:first-child:not(:last-child),
+    html body details[data-testid="stExpander"] summary > span:first-child:not(:last-child) span,
+    html body [data-baseweb="input"] button span,
+    html body [data-baseweb="input"] [role="button"] span,
+    html body section[data-testid="stFileUploader"] button span[aria-hidden="true"],
+    html body section[data-testid="stFileUploader"] button > span:first-child:not(:last-child),
+    html body [data-testid="stFileUploaderDropzone"] button span[aria-hidden="true"],
+    html body button span[aria-hidden="true"],
+    html body span[aria-hidden="true"],
+    html body [data-testid="stSidebarCollapseButton"] span,
+    html body [data-testid="collapsedControl"] span,
+    html body [data-testid="stSidebarCollapsedControl"] span,
+    html body .material-symbols-rounded,
+    html body .material-symbols-outlined,
+    html body .material-icons,
+    html body span[translate="no"] {
+        font-family: "Material Symbols Rounded", "Material Symbols Outlined", "Material Icons", sans-serif !important;
         font-weight: normal !important;
         font-style: normal !important;
         font-feature-settings: "liga" 1 !important;
@@ -123,11 +139,12 @@ SIN_CSS = """
 
     html body section[data-testid="stSidebar"] p,
     html body section[data-testid="stSidebar"] label,
-    html body section[data-testid="stSidebar"] span:not([data-testid="stIconMaterial"]),
+    html body section[data-testid="stSidebar"] span:not([data-testid="stIconMaterial"]):not([aria-hidden="true"]):not(.material-symbols-rounded),
     html body section[data-testid="stSidebar"] div:not([data-baseweb="input"]):not([data-baseweb="base-input"]) {
         color: #D8D4D7 !important;
     }
-    html body section[data-testid="stSidebar"] [data-testid="stIconMaterial"] {
+    html body section[data-testid="stSidebar"] [data-testid="stIconMaterial"],
+    html body section[data-testid="stSidebar"] details[data-testid="stExpander"] summary span[aria-hidden="true"] {
         color: #ED8C00 !important;
     }
     html body section[data-testid="stSidebar"] h1,
