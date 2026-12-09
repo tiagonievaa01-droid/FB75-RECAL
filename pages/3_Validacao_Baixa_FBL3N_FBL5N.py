@@ -312,13 +312,38 @@ def _norm_adquirente(acq) -> str:
 
 
 def _classify_status(raw_status) -> str:
+    """
+    Regra estrita de status das adquirentes:
+    Considera APENAS:
+      - Aprovado / Aprovada -> 'Confirmada'
+      - Confirmada / Confirmado -> 'Confirmada'
+      - Transação executada com sucesso -> 'Confirmada'
+      - Cancelada / Cancelado -> 'Cancelada'
+    Qualquer outro status fora desses retorna '' (não considerar).
+    """
     st_norm = _norm_text(raw_status)
     if not st_norm:
         return ""
-    if any(k in st_norm for k in ("CANCEL", "ESTORN", "NEGAD", "RECUS", "FALH", "CHARGEBACK", "REJEIT", "DESFEIT")):
+
+    if st_norm in ("CANCELADO", "CANCELADA", "TRANSACAO CANCELADA", "VENDA CANCELADA"):
         return "Cancelada"
-    if any(k in st_norm for k in ("APROV", "CONFIRM", "PAGO", "PAID", "CAPTUR", "CONCLU", "EFETIV", "LIQUID")):
+
+    if (
+        st_norm in (
+            "APROVADO",
+            "APROVADA",
+            "TRANSACAO APROVADA",
+            "VENDA APROVADA",
+            "CONFIRMADO",
+            "CONFIRMADA",
+            "TRANSACAO CONFIRMADA",
+            "VENDA CONFIRMADA",
+            "TRANSACAO EXECUTADA COM SUCESSO",
+        )
+        or "TRANSACAO EXECUTADA COM SUCESSO" in st_norm
+    ):
         return "Confirmada"
+
     return ""
 
 
@@ -540,13 +565,23 @@ def _extrair_adquirentes(
     df_getnet: pd.DataFrame,
     df_stone: pd.DataFrame,
     pagarme_files: list,
-) -> tuple[list, int]:
+) -> tuple[list, dict]:
     """
-    Extrai transações confirmadas das adquirentes (GetNet, Stone, Pagar.me Filiais).
-    Retorna (lista_itens_confirmados, qtd_canceladas_ignoradas).
+    Extrai transações das adquirentes (GetNet, Stone, Pagar.me Filiais) considerando
+    ESTRITAMENTE os status:
+      - Aprovado / Aprovada
+      - Confirmada / Confirmado
+      - Transação executada com sucesso
+      - Cancelada / Cancelado
+    Qualquer registro fora desses status é desconsiderado.
+    Retorna (lista_itens_validos, stats_status).
     """
     itens = []
-    qtd_canceladas = 0
+    stats_status = {
+        "confirmadas": 0,
+        "canceladas": 0,
+        "ignoradas_outros_status": 0,
+    }
 
     # 1. GetNet (CARTÕES)
     if df_getnet is not None and not df_getnet.empty:
@@ -554,10 +589,8 @@ def _extrair_adquirentes(
             st_class = _classify_status(
                 _get_row_val(r, "STATUS DA TRANSAÇÃO", "STATUS DA TRANSACAO", "STATUS", contains_keywords=["STATUS"])
             )
-            if st_class == "Cancelada":
-                qtd_canceladas += 1
-                continue
-            if st_class != "Confirmada":
+            if not st_class:
+                stats_status["ignoradas_outros_status"] += 1
                 continue
 
             auth = _clean_auth(
@@ -589,6 +622,11 @@ def _extrair_adquirentes(
             if not auth and valor <= 0:
                 continue
 
+            if st_class == "Cancelada":
+                stats_status["canceladas"] += 1
+            else:
+                stats_status["confirmadas"] += 1
+
             itens.append({
                 "adquirente": "GetNet",
                 "linha": idx + 2,
@@ -597,16 +635,15 @@ def _extrair_adquirentes(
                 "data_venda": dt_venda,
                 "parcelas": parcelas,
                 "valor_bruto": valor,
+                "status_adq": st_class,
             })
 
     # 2. Stone (Report)
     if df_stone is not None and not df_stone.empty:
         for idx, r in df_stone.iterrows():
             st_class = _classify_status(_get_row_val(r, "ULTIMO STATUS", "STATUS", contains_keywords=["STATUS"]))
-            if st_class == "Cancelada":
-                qtd_canceladas += 1
-                continue
-            if st_class != "Confirmada":
+            if not st_class:
+                stats_status["ignoradas_outros_status"] += 1
                 continue
 
             auth = _clean_auth(
@@ -634,6 +671,11 @@ def _extrair_adquirentes(
             if not auth and valor <= 0:
                 continue
 
+            if st_class == "Cancelada":
+                stats_status["canceladas"] += 1
+            else:
+                stats_status["confirmadas"] += 1
+
             itens.append({
                 "adquirente": "Stone",
                 "linha": idx + 2,
@@ -642,6 +684,7 @@ def _extrair_adquirentes(
                 "data_venda": dt_venda,
                 "parcelas": parcelas,
                 "valor_bruto": valor,
+                "status_adq": st_class,
             })
 
     # 3. Pagar.me (Filiais .csv)
@@ -651,10 +694,8 @@ def _extrair_adquirentes(
             continue
         for idx, r in df_pm.iterrows():
             st_class = _classify_status(_get_row_val(r, "Status", "STATUS", contains_keywords=["STATUS"]))
-            if st_class == "Cancelada":
-                qtd_canceladas += 1
-                continue
-            if st_class != "Confirmada":
+            if not st_class:
+                stats_status["ignoradas_outros_status"] += 1
                 continue
 
             auth_acq = _clean_auth(_get_row_val(r, "Acquirer_Authorization_Code"))
@@ -703,6 +744,11 @@ def _extrair_adquirentes(
             if not auth and valor <= 0:
                 continue
 
+            if st_class == "Cancelada":
+                stats_status["canceladas"] += 1
+            else:
+                stats_status["confirmadas"] += 1
+
             itens.append({
                 "adquirente": "Pagarme",
                 "linha": idx + 2,
@@ -711,9 +757,10 @@ def _extrair_adquirentes(
                 "data_venda": dt_venda,
                 "parcelas": parcelas,
                 "valor_bruto": valor,
+                "status_adq": st_class,
             })
 
-    return itens, qtd_canceladas
+    return itens, stats_status
 
 
 def _extrair_fbl3n(df_fbl3n: pd.DataFrame) -> list:
@@ -893,7 +940,7 @@ def _extrair_fbl5n(df_fbl5n: pd.DataFrame) -> list:
 
 
 # ==============================================================================
-# MOTOR DE VALIDAÇÃO CRUZADA TRIPLA: ADQUIRENTES × FBL3N × FBL5N
+# MOTOR DE VALIDAÇÃO CRUZADA COMPLEMENTAR: ADQUIRENTES × (FBL3N ⊕ FBL5N)
 # ==============================================================================
 def _executar_validacao_baixa(
     itens_adq: list,
@@ -902,10 +949,13 @@ def _executar_validacao_baixa(
     tolerancia_centavos: float = 0.02,
 ) -> dict:
     """
-    Agrupa e cruza por (Bandeira, Cod_Autorizacao) comparando:
-      1) Adquirentes (GetNet, Stone, Pagar.me Filiais): Adquirente, Data Venda, Parcelas/Linhas, Valor Bruto
-      2) FBL3N: Conta Razão (Bandeira), Texto (Adquirente), Data do Documento, Linhas de Parcelas, Montante em MI
-      3) FBL5N: Cliente (Bandeira), Data Documento, Linhas de Parcelas, Montante em MI
+    Agrupa e cruza por (Bandeira, Cod_Autorizacao) aplicando a regra contábil S.I.N.:
+      - O que se acha na FBL5N NÃO estará na FBL3N, e o que se acha na FBL3N NÃO estará na FBL5N
+        (exclusão mútua / partição complementar entre FBL3N e FBL5N).
+      - Cada lançamento da Adquirente deve bater 100% (Bandeira, Cód. Autorização, Data,
+        Parcelas/Linhas e Valor Bruto/Montante) com a FBL3N OU com a FBL5N.
+      - Se aparecer em ambas (FBL3N e FBL5N) simultaneamente -> Divergência de Duplicidade SAP.
+      - Se não aparecer em nenhuma (nem FBL3N nem FBL5N) -> Divergência de Ausência no SAP.
     """
     grupos_adq = {}
     for idx, it in enumerate(itens_adq):
@@ -918,6 +968,7 @@ def _executar_validacao_baixa(
                 "bandeira": band,
                 "auth": auth,
                 "adquirentes": set(),
+                "status_adq": set(),
                 "datas_venda": set(),
                 "linhas_adq": 0,
                 "max_parcelas_col": 1,
@@ -926,6 +977,8 @@ def _executar_validacao_baixa(
         )
         if it["adquirente"]:
             g["adquirentes"].add(it["adquirente"])
+        if it.get("status_adq"):
+            g["status_adq"].add(it["status_adq"])
         if it["data_venda"]:
             g["datas_venda"].add(it["data_venda"])
         g["linhas_adq"] += 1
@@ -1016,9 +1069,10 @@ def _executar_validacao_baixa(
         )
 
         adq_str = ", ".join(sorted(ga["adquirentes"])) if ga and ga["adquirentes"] else "-"
+        st_adq_str = ", ".join(sorted(ga["status_adq"])) if ga and ga["status_adq"] else "-"
         texto_3n_str = ", ".join(sorted(g3["textos_raw"])) if g3 and g3["textos_raw"] else "-"
-        conta_3n_str = ", ".join(sorted(g3["contas"])) if g3 and g3["contas"] else CONTA_FBL3N_POR_BANDEIRA.get(band, "-")
-        cli_5n_str = ", ".join(sorted(g5["clientes"])) if g5 and g5["clientes"] else CLIENTE_FBL5N_POR_BANDEIRA.get(band, "-")
+        conta_3n_str = ", ".join(sorted(g3["contas"])) if g3 and g3["contas"] else "-"
+        cli_5n_str = ", ".join(sorted(g5["clientes"])) if g5 and g5["clientes"] else "-"
 
         dt_adq_str = ", ".join(sorted(ga["datas_venda"])) if ga and ga["datas_venda"] else "-"
         dt_3n_str = ", ".join(sorted(g3["datas_doc"])) if g3 and g3["datas_doc"] else "-"
@@ -1031,6 +1085,7 @@ def _executar_validacao_baixa(
         val_adq = round(ga["valor_adq"], 2) if ga else 0.0
         val_3n = round(g3["valor_fbl3n"], 2) if g3 else 0.0
         val_5n = round(g5["valor_fbl5n"], 2) if g5 else 0.0
+        val_sap = round(val_3n + val_5n, 2)
 
         motivos = []
 
@@ -1040,62 +1095,91 @@ def _executar_validacao_baixa(
         if band not in BANDEIRAS_ORDEM:
             motivos.append(f"Bandeira não mapeada ({band})")
 
-        if ga is None:
-            motivos.append("Ausente nos relatórios das Adquirentes (GetNet/Stone/Pagar.me)")
-        if g3 is None:
-            motivos.append("Ausente na FBL3N")
-        if g5 is None:
-            motivos.append("Ausente na FBL5N")
-
-        # 1. Conferência Texto FBL3N == Adquirente
-        if ga and g3:
-            if not g3["adqs_texto"]:
-                motivos.append(
-                    f"Coluna Texto da FBL3N ('{texto_3n_str}') não identifica a adquirente ({adq_str})"
-                )
-            elif g3["adqs_texto"] != ga["adquirentes"]:
-                motivos.append(
-                    f"Texto FBL3N divergente (FBL3N: '{texto_3n_str}' vs Adquirente: '{adq_str}')"
-                )
-
-        # 2. Conferência Datas (Data Venda Adq == Data Doc FBL3N == Data Doc FBL5N)
-        if ga and g3 and ga["datas_venda"] and g3["datas_doc"]:
-            if ga["datas_venda"] != g3["datas_doc"]:
-                motivos.append(f"Data divergente FBL3N ({dt_3n_str}) vs Adquirente ({dt_adq_str})")
-        if ga and g5 and ga["datas_venda"] and g5["datas_doc"]:
-            if ga["datas_venda"] != g5["datas_doc"]:
-                motivos.append(f"Data divergente FBL5N ({dt_5n_str}) vs Adquirente ({dt_adq_str})")
-        if g3 and g5 and g3["datas_doc"] and g5["datas_doc"]:
-            if g3["datas_doc"] != g5["datas_doc"]:
-                motivos.append(f"Data divergente FBL5N ({dt_5n_str}) vs FBL3N ({dt_3n_str})")
-
-        # 3. Conferência Parcelas / Quantidade de Linhas das Parcelas
-        if ga and g3 and parc_adq != parc_3n:
-            motivos.append(f"Parcelas/Linhas divergentes FBL3N ({parc_3n}) vs Adquirente ({parc_adq})")
-        if ga and g5 and parc_adq != parc_5n:
-            motivos.append(f"Parcelas/Linhas divergentes FBL5N ({parc_5n}) vs Adquirente ({parc_adq})")
-        if g3 and g5 and parc_3n != parc_5n:
-            motivos.append(f"Parcelas/Linhas divergentes FBL5N ({parc_5n}) vs FBL3N ({parc_3n})")
-
-        # 4. Conferência Montante em Moeda Interna vs Valor Bruto Adquirente
-        if ga and g3 and abs(val_3n - val_adq) > tolerancia_centavos:
+        # Regra de Exclusão Mútua FBL3N x FBL5N:
+        # O que se acha na FBL5N não estará na FBL3N, e o que achar na FBL3N não estará na FBL5N.
+        if g3 is not None and g5 is not None:
+            base_sap = "FBL3N + FBL5N (DUPLICADO)"
             motivos.append(
-                f"Valor divergente FBL3N (R$ {val_3n:,.2f}) vs Adquirente (R$ {val_adq:,.2f})"
+                "Duplicidade SAP: lançamento encontrado simultaneamente na FBL3N e na FBL5N (o que está na FBL3N não deve estar na FBL5N e vice-versa)"
             )
-        if ga and g5 and abs(val_5n - val_adq) > tolerancia_centavos:
-            motivos.append(
-                f"Valor divergente FBL5N (R$ {val_5n:,.2f}) vs Adquirente (R$ {val_adq:,.2f})"
-            )
-        if g3 and g5 and abs(val_5n - val_3n) > tolerancia_centavos:
-            motivos.append(
-                f"Valor divergente FBL5N (R$ {val_5n:,.2f}) vs FBL3N (R$ {val_3n:,.2f})"
-            )
+            if ga is None:
+                motivos.append("Ausente nos relatórios das Adquirentes (GetNet/Stone/Pagar.me)")
+            else:
+                if not g3["adqs_texto"]:
+                    motivos.append(
+                        f"Coluna Texto da FBL3N ('{texto_3n_str}') não identifica a adquirente ({adq_str})"
+                    )
+                elif g3["adqs_texto"] != ga["adquirentes"]:
+                    motivos.append(
+                        f"Texto FBL3N divergente (FBL3N: '{texto_3n_str}' vs Adquirente: '{adq_str}')"
+                    )
+                if ga["datas_venda"] and g3["datas_doc"] and ga["datas_venda"] != g3["datas_doc"]:
+                    motivos.append(f"Data divergente FBL3N ({dt_3n_str}) vs Adquirente ({dt_adq_str})")
+                if ga["datas_venda"] and g5["datas_doc"] and ga["datas_venda"] != g5["datas_doc"]:
+                    motivos.append(f"Data divergente FBL5N ({dt_5n_str}) vs Adquirente ({dt_adq_str})")
+                if parc_adq != parc_3n:
+                    motivos.append(f"Parcelas/Linhas divergentes FBL3N ({parc_3n}) vs Adquirente ({parc_adq})")
+                if parc_adq != parc_5n:
+                    motivos.append(f"Parcelas/Linhas divergentes FBL5N ({parc_5n}) vs Adquirente ({parc_adq})")
+                if abs(val_3n - val_adq) > tolerancia_centavos:
+                    motivos.append(
+                        f"Valor divergente FBL3N (R$ {val_3n:,.2f}) vs Adquirente (R$ {val_adq:,.2f})"
+                    )
+                if abs(val_5n - val_adq) > tolerancia_centavos:
+                    motivos.append(
+                        f"Valor divergente FBL5N (R$ {val_5n:,.2f}) vs Adquirente (R$ {val_adq:,.2f})"
+                    )
+
+        elif g3 is not None and g5 is None:
+            # Encontrado na FBL3N -> NÃO deve estar na FBL5N (conferir Adquirente x FBL3N)
+            base_sap = "FBL3N"
+            if ga is None:
+                motivos.append("Encontrado na FBL3N, mas ausente nos relatórios das Adquirentes (GetNet/Stone/Pagar.me)")
+            else:
+                if not g3["adqs_texto"]:
+                    motivos.append(
+                        f"Coluna Texto da FBL3N ('{texto_3n_str}') não identifica a adquirente ({adq_str})"
+                    )
+                elif g3["adqs_texto"] != ga["adquirentes"]:
+                    motivos.append(
+                        f"Texto FBL3N divergente (FBL3N: '{texto_3n_str}' vs Adquirente: '{adq_str}')"
+                    )
+                if ga["datas_venda"] and g3["datas_doc"] and ga["datas_venda"] != g3["datas_doc"]:
+                    motivos.append(f"Data divergente FBL3N ({dt_3n_str}) vs Adquirente ({dt_adq_str})")
+                if parc_adq != parc_3n:
+                    motivos.append(f"Parcelas/Linhas divergentes FBL3N ({parc_3n}) vs Adquirente ({parc_adq})")
+                if abs(val_3n - val_adq) > tolerancia_centavos:
+                    motivos.append(
+                        f"Valor divergente FBL3N (R$ {val_3n:,.2f}) vs Adquirente (R$ {val_adq:,.2f})"
+                    )
+
+        elif g5 is not None and g3 is None:
+            # Encontrado na FBL5N -> NÃO deve estar na FBL3N (conferir Adquirente x FBL5N)
+            base_sap = "FBL5N"
+            if ga is None:
+                motivos.append("Encontrado na FBL5N, mas ausente nos relatórios das Adquirentes (GetNet/Stone/Pagar.me)")
+            else:
+                if ga["datas_venda"] and g5["datas_doc"] and ga["datas_venda"] != g5["datas_doc"]:
+                    motivos.append(f"Data divergente FBL5N ({dt_5n_str}) vs Adquirente ({dt_adq_str})")
+                if parc_adq != parc_5n:
+                    motivos.append(f"Parcelas/Linhas divergentes FBL5N ({parc_5n}) vs Adquirente ({parc_adq})")
+                if abs(val_5n - val_adq) > tolerancia_centavos:
+                    motivos.append(
+                        f"Valor divergente FBL5N (R$ {val_5n:,.2f}) vs Adquirente (R$ {val_adq:,.2f})"
+                    )
+
+        else:
+            # g3 is None and g5 is None -> Presente nas Adquirentes, mas ausente em ambas no SAP
+            base_sap = "Ausente no SAP"
+            motivos.append("Ausente no SAP (não encontrado nem na FBL3N nem na FBL5N)")
 
         registro_base = {
             "Bandeira": band,
+            "Base_SAP": base_sap,
             "Conta_FBL3N": conta_3n_str,
             "Cliente_FBL5N": cli_5n_str,
             "Adquirente": adq_str,
+            "Status_Adq": st_adq_str,
             "Texto_FBL3N": texto_3n_str,
             "Cod_Autorizacao": auth_disp,
             "Data_Venda_Adq": dt_adq_str,
@@ -1107,13 +1191,12 @@ def _executar_validacao_baixa(
             "Valor_Adquirente": val_adq,
             "Montante_FBL3N": val_3n,
             "Montante_FBL5N": val_5n,
-            "Dif_FBL3N_Adq": round(val_3n - val_adq, 2),
-            "Dif_FBL5N_Adq": round(val_5n - val_adq, 2),
-            "Dif_FBL5N_FBL3N": round(val_5n - val_3n, 2),
+            "Total_SAP": val_sap,
+            "Dif_SAP_Adq": round(val_sap - val_adq, 2),
         }
 
         if not motivos:
-            conciliados.append({**registro_base, "Status": "100% CONCILIADO"})
+            conciliados.append({**registro_base, "Status": f"100% CONCILIADO ({base_sap})"})
         else:
             divergencias.append({
                 **registro_base,
@@ -1134,26 +1217,25 @@ def _executar_validacao_baixa(
         qtd_auth_adq = len(b_adq_grupos)
         qtd_auth_3n = len(b_3n_grupos)
         qtd_auth_5n = len(b_5n_grupos)
+        qtd_auth_sap = qtd_auth_3n + qtd_auth_5n
 
         tot_parc_adq = sum(g["parcelas_adq"] for g in b_adq_grupos)
         tot_parc_3n = sum(g["linhas_fbl3n"] for g in b_3n_grupos)
         tot_parc_5n = sum(g["linhas_fbl5n"] for g in b_5n_grupos)
+        tot_parc_sap = tot_parc_3n + tot_parc_5n
 
         tot_val_adq = round(sum(g["valor_adq"] for g in b_adq_grupos), 2)
         tot_val_3n = round(sum(g["valor_fbl3n"] for g in b_3n_grupos), 2)
         tot_val_5n = round(sum(g["valor_fbl5n"] for g in b_5n_grupos), 2)
+        tot_val_sap = round(tot_val_3n + tot_val_5n, 2)
 
-        dif_3n_adq = round(tot_val_3n - tot_val_adq, 2)
-        dif_5n_adq = round(tot_val_5n - tot_val_adq, 2)
-        dif_5n_3n = round(tot_val_5n - tot_val_3n, 2)
+        dif_sap_adq = round(tot_val_sap - tot_val_adq, 2)
 
         divs_bandeira = [d for d in divergencias if d["Bandeira"] == band]
         bate_100 = (
             len(divs_bandeira) == 0
-            and tot_parc_adq == tot_parc_3n == tot_parc_5n
-            and abs(dif_3n_adq) <= tolerancia_centavos
-            and abs(dif_5n_adq) <= tolerancia_centavos
-            and abs(dif_5n_3n) <= tolerancia_centavos
+            and tot_parc_adq == tot_parc_sap
+            and abs(dif_sap_adq) <= tolerancia_centavos
         )
 
         resumo_bandeiras.append({
@@ -1163,15 +1245,16 @@ def _executar_validacao_baixa(
             "Auth_Adq": qtd_auth_adq,
             "Auth_FBL3N": qtd_auth_3n,
             "Auth_FBL5N": qtd_auth_5n,
+            "Auth_SAP_Total": qtd_auth_sap,
             "Parcelas_Adq": tot_parc_adq,
             "Parcelas_FBL3N": tot_parc_3n,
             "Parcelas_FBL5N": tot_parc_5n,
+            "Parcelas_SAP_Total": tot_parc_sap,
             "Valor_Adquirentes": tot_val_adq,
             "Montante_FBL3N": tot_val_3n,
             "Montante_FBL5N": tot_val_5n,
-            "Dif_FBL3N_Adq": dif_3n_adq,
-            "Dif_FBL5N_Adq": dif_5n_adq,
-            "Dif_FBL5N_FBL3N": dif_5n_3n,
+            "Total_SAP": tot_val_sap,
+            "Dif_SAP_Adq": dif_sap_adq,
             "Status": "100% OK" if bate_100 else f"DIVERGENTE ({len(divs_bandeira)})",
         })
 
@@ -1179,23 +1262,24 @@ def _executar_validacao_baixa(
     tot_auth_adq = sum(r["Auth_Adq"] for r in resumo_bandeiras)
     tot_auth_3n = sum(r["Auth_FBL3N"] for r in resumo_bandeiras)
     tot_auth_5n = sum(r["Auth_FBL5N"] for r in resumo_bandeiras)
+    tot_auth_sap = sum(r["Auth_SAP_Total"] for r in resumo_bandeiras)
+
     tot_parc_adq = sum(r["Parcelas_Adq"] for r in resumo_bandeiras)
     tot_parc_3n = sum(r["Parcelas_FBL3N"] for r in resumo_bandeiras)
     tot_parc_5n = sum(r["Parcelas_FBL5N"] for r in resumo_bandeiras)
+    tot_parc_sap = sum(r["Parcelas_SAP_Total"] for r in resumo_bandeiras)
+
     tot_val_adq = round(sum(r["Valor_Adquirentes"] for r in resumo_bandeiras), 2)
     tot_val_3n = round(sum(r["Montante_FBL3N"] for r in resumo_bandeiras), 2)
     tot_val_5n = round(sum(r["Montante_FBL5N"] for r in resumo_bandeiras), 2)
-    tot_dif_3n_adq = round(tot_val_3n - tot_val_adq, 2)
-    tot_dif_5n_adq = round(tot_val_5n - tot_val_adq, 2)
-    tot_dif_5n_3n = round(tot_val_5n - tot_val_3n, 2)
+    tot_val_sap = round(tot_val_3n + tot_val_5n, 2)
+    tot_dif_sap_adq = round(tot_val_sap - tot_val_adq, 2)
 
     tudo_100_porcento = (
         len(divergencias) == 0
         and len(todas_chaves) > 0
-        and tot_parc_adq == tot_parc_3n == tot_parc_5n
-        and abs(tot_dif_3n_adq) <= tolerancia_centavos
-        and abs(tot_dif_5n_adq) <= tolerancia_centavos
-        and abs(tot_dif_5n_3n) <= tolerancia_centavos
+        and tot_parc_adq == tot_parc_sap
+        and abs(tot_dif_sap_adq) <= tolerancia_centavos
     )
 
     resumo_bandeiras.append({
@@ -1205,15 +1289,16 @@ def _executar_validacao_baixa(
         "Auth_Adq": tot_auth_adq,
         "Auth_FBL3N": tot_auth_3n,
         "Auth_FBL5N": tot_auth_5n,
+        "Auth_SAP_Total": tot_auth_sap,
         "Parcelas_Adq": tot_parc_adq,
         "Parcelas_FBL3N": tot_parc_3n,
         "Parcelas_FBL5N": tot_parc_5n,
+        "Parcelas_SAP_Total": tot_parc_sap,
         "Valor_Adquirentes": tot_val_adq,
         "Montante_FBL3N": tot_val_3n,
         "Montante_FBL5N": tot_val_5n,
-        "Dif_FBL3N_Adq": tot_dif_3n_adq,
-        "Dif_FBL5N_Adq": tot_dif_5n_adq,
-        "Dif_FBL5N_FBL3N": tot_dif_5n_3n,
+        "Total_SAP": tot_val_sap,
+        "Dif_SAP_Adq": tot_dif_sap_adq,
         "Status": "100% CONCILIADO" if tudo_100_porcento else f"PENDENTE ({len(divergencias)})",
     })
 
@@ -1225,11 +1310,13 @@ def _executar_validacao_baixa(
                 g for g in grupos_adq.values()
                 if g["bandeira"] == band and acq in g["adquirentes"]
             ]
+            auths_adq_set = {g["auth"] for g in sub_adq if g["auth"]}
             sub_3n = [
                 g for g in grupos_fbl3n.values()
-                if g["bandeira"] == band and acq in g["adqs_texto"]
+                if g["bandeira"] == band
+                and (acq in g["adqs_texto"] or (not g["adqs_texto"] and g["auth"] in auths_adq_set))
             ]
-            auths_set = {g["auth"] for g in sub_adq if g["auth"]} | {g["auth"] for g in sub_3n if g["auth"]}
+            auths_set = auths_adq_set | {g["auth"] for g in sub_3n if g["auth"]}
             sub_5n = [
                 g for g in grupos_fbl5n.values()
                 if g["bandeira"] == band and g["auth"] in auths_set
@@ -1240,15 +1327,16 @@ def _executar_validacao_baixa(
             p_adq = sum(g["parcelas_adq"] for g in sub_adq)
             p_3n = sum(g["linhas_fbl3n"] for g in sub_3n)
             p_5n = sum(g["linhas_fbl5n"] for g in sub_5n)
+            p_sap = p_3n + p_5n
 
             v_adq = round(sum(g["valor_adq"] for g in sub_adq), 2)
             v_3n = round(sum(g["valor_fbl3n"] for g in sub_3n), 2)
             v_5n = round(sum(g["valor_fbl5n"] for g in sub_5n), 2)
+            v_sap = round(v_3n + v_5n, 2)
 
             ok_sub = (
-                p_adq == p_3n == p_5n
-                and abs(v_3n - v_adq) <= tolerancia_centavos
-                and abs(v_5n - v_adq) <= tolerancia_centavos
+                p_adq == p_sap
+                and abs(v_sap - v_adq) <= tolerancia_centavos
             )
             resumo_adq_bandeira.append({
                 "Adquirente": acq,
@@ -1259,9 +1347,12 @@ def _executar_validacao_baixa(
                 "Parcelas_Adq": p_adq,
                 "Parcelas_FBL3N": p_3n,
                 "Parcelas_FBL5N": p_5n,
+                "Parcelas_SAP_Total": p_sap,
                 "Valor_Adquirente": v_adq,
                 "Montante_FBL3N": v_3n,
                 "Montante_FBL5N": v_5n,
+                "Total_SAP": v_sap,
+                "Dif_SAP_Adq": round(v_sap - v_adq, 2),
                 "Status": "100% OK" if ok_sub else "DIVERGENTE",
             })
 
@@ -1275,15 +1366,16 @@ def _executar_validacao_baixa(
             "auth_adq": tot_auth_adq,
             "auth_3n": tot_auth_3n,
             "auth_5n": tot_auth_5n,
+            "auth_sap": tot_auth_sap,
             "parc_adq": tot_parc_adq,
             "parc_3n": tot_parc_3n,
             "parc_5n": tot_parc_5n,
+            "parc_sap": tot_parc_sap,
             "val_adq": tot_val_adq,
             "val_3n": tot_val_3n,
             "val_5n": tot_val_5n,
-            "dif_3n_adq": tot_dif_3n_adq,
-            "dif_5n_adq": tot_dif_5n_adq,
-            "dif_5n_3n": tot_dif_5n_3n,
+            "val_sap": tot_val_sap,
+            "dif_sap_adq": tot_dif_sap_adq,
         },
     }
 
@@ -1303,7 +1395,7 @@ def _gerar_docx_validacao(
 ) -> bytes:
     agora_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")
     status_geral = (
-        "100% CONCILIADO (FBL3N × FBL5N × ADQUIRENTES)"
+        "100% CONCILIADO (ADQUIRENTES × [FBL3N ⊕ FBL5N])"
         if resultado["tudo_100_porcento"]
         else f"CONFERÊNCIA PARCIAL ({len(resultado['divergencias'])} DIVERGÊNCIA(S))"
     )
@@ -1388,10 +1480,10 @@ def _gerar_docx_validacao(
         fmt_r(p0.add_run("S.I.N. IMPLANT SYSTEM  •  CONTAS A RECEBER  •  AUDITORIA SAP ECC"), 8, True, RGBColor(0x93, 0xC5, 0xFD))
         p1 = c0.add_paragraph()
         p1.paragraph_format.space_after = Pt(2)
-        fmt_r(p1.add_run("Relatório de Validação de Baixa — FBL3N × FBL5N × Adquirentes"), 14, True, WHITE)
+        fmt_r(p1.add_run("Relatório de Validação de Baixa — Adquirentes × (FBL3N ⊕ FBL5N)"), 14, True, WHITE)
         p2 = c0.add_paragraph()
         p2.paragraph_format.space_after = Pt(0)
-        fmt_r(p2.add_run("Conferência por Bandeira (AMEX, VISA, MASTER, ELO), Adquirente (GetNet, Stone, Pagar.me Filiais), Parcelas e Montante"), 8.5, False, RGBColor(0xE2, 0xE8, 0xF0))
+        fmt_r(p2.add_run("Regra Complementar FBL3N × FBL5N por Bandeira (AMEX, VISA, MASTER, ELO), Adquirente, Parcelas e Montante"), 8.5, False, RGBColor(0xE2, 0xE8, 0xF0))
 
         pr0 = c1.paragraphs[0]
         pr0.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -1422,18 +1514,18 @@ def _gerar_docx_validacao(
         set_tbl_borders(kpi_tbl, "CBD5E1")
         k_widths = [2.15, 2.15, 2.16, 2.16, 2.17]
         k_headers = [
-            "Autorizações (Adq / 3N / 5N)",
-            "Parcelas/Linhas (Adq / 3N / 5N)",
+            "Autorizações (Adq / 3N+5N)",
+            "Parcelas (Adq / 3N+5N)",
             "Total Bruto Adquirentes",
-            "Total Montante FBL3N",
-            "Total Montante FBL5N",
+            "Montante FBL3N / FBL5N",
+            "Total SAP (3N + 5N)",
         ]
         k_vals = [
-            f"{tot['auth_adq']} / {tot['auth_3n']} / {tot['auth_5n']}",
-            f"{tot['parc_adq']} / {tot['parc_3n']} / {tot['parc_5n']}",
+            f"{tot['auth_adq']} / {tot['auth_sap']} ({tot['auth_3n']}+{tot['auth_5n']})",
+            f"{tot['parc_adq']} / {tot['parc_sap']} ({tot['parc_3n']}+{tot['parc_5n']})",
             _fmt_brl(tot["val_adq"]),
-            _fmt_brl(tot["val_3n"]),
-            _fmt_brl(tot["val_5n"]),
+            f"{_fmt_brl(tot['val_3n'])} / {_fmt_brl(tot['val_5n'])}",
+            _fmt_brl(tot["val_sap"]),
         ]
         for i in range(5):
             ch = kpi_tbl.rows[0].cells[i]
@@ -1448,10 +1540,11 @@ def _gerar_docx_validacao(
             ph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             ph.paragraph_format.space_after = Pt(0)
             fmt_r(ph.add_run(k_headers[i]), 8, True, TEXT_MUTED)
+
             pv = cv.paragraphs[0]
             pv.alignment = WD_ALIGN_PARAGRAPH.CENTER
             pv.paragraph_format.space_after = Pt(0)
-            fmt_r(pv.add_run(k_vals[i]), 10.5, True, ROYAL)
+            fmt_r(pv.add_run(k_vals[i]), 9.5, True, ROYAL)
 
         def add_section_title(txt):
             p = doc.add_paragraph()
@@ -1483,7 +1576,7 @@ def _gerar_docx_validacao(
                     WD_ALIGN_PARAGRAPH.RIGHT if ci in right_cols
                     else (WD_ALIGN_PARAGRAPH.CENTER if ci in center_cols else WD_ALIGN_PARAGRAPH.LEFT)
                 )
-                fmt_r(p.add_run(htxt), 7.8, True, WHITE)
+                fmt_r(p.add_run(htxt), 7.5, True, WHITE)
 
             for ri, rvals in enumerate(rows):
                 row = tbl.rows[ri + 1]
@@ -1508,32 +1601,33 @@ def _gerar_docx_validacao(
                         col_rgb = GREEN
                     elif "DIVERGENTE" in sval or "PENDENTE" in sval:
                         col_rgb = RED
-                    fmt_r(p.add_run(sval), 7.8, bold=(ci == 0 or is_total or "100%" in sval or "DIVERG" in sval), color=col_rgb)
+                    fmt_r(p.add_run(sval), 7.5, bold=(ci == 0 or is_total or "100%" in sval or "DIVERG" in sval), color=col_rgb)
 
         # Tabela 1: Consolidação por Bandeira
-        add_section_title("1. Fechamento Consolidado por Bandeira (Adquirentes × FBL3N × FBL5N)")
+        add_section_title("1. Fechamento Consolidado por Bandeira (Adquirentes × [FBL3N ⊕ FBL5N])")
         t1_headers = [
             "Bandeira", "Conta 3N", "Cliente 5N",
-            "Auth (Adq/3N/5N)", "Parc. Adq", "Linhas 3N", "Linhas 5N",
-            "Valor Adq.", "Montante FBL3N", "Montante FBL5N", "Status",
+            "Auth (Adq/3N+5N)", "Parc. Adq", "Linhas 3N", "Linhas 5N",
+            "Valor Adq.", "Mont. FBL3N", "Mont. FBL5N", "Total SAP", "Status",
         ]
-        t1_widths = [0.92, 0.72, 0.75, 1.05, 0.72, 0.72, 0.72, 1.25, 1.25, 1.25, 1.44]
+        t1_widths = [0.85, 0.65, 0.68, 0.95, 0.66, 0.66, 0.66, 1.12, 1.12, 1.12, 1.12, 1.20]
         t1_rows = []
         for r in resultado["resumo_bandeiras"]:
             t1_rows.append([
                 r["Bandeira"],
                 r["Conta_FBL3N"],
                 r["Cliente_FBL5N"],
-                f"{r['Auth_Adq']} / {r['Auth_FBL3N']} / {r['Auth_FBL5N']}",
+                f"{r['Auth_Adq']} / {r['Auth_SAP_Total']}",
                 r["Parcelas_Adq"],
                 r["Parcelas_FBL3N"],
                 r["Parcelas_FBL5N"],
                 _fmt_brl(r["Valor_Adquirentes"]),
                 _fmt_brl(r["Montante_FBL3N"]),
                 _fmt_brl(r["Montante_FBL5N"]),
+                _fmt_brl(r["Total_SAP"]),
                 r["Status"],
             ])
-        build_styled_table(t1_headers, t1_rows, t1_widths, right_cols={7, 8, 9}, center_cols={1, 2, 3, 4, 5, 6, 10})
+        build_styled_table(t1_headers, t1_rows, t1_widths, right_cols={7, 8, 9, 10}, center_cols={1, 2, 3, 4, 5, 6, 11})
 
         # Tabela 2: Adquirente x Bandeira
         if resultado["resumo_adq_bandeira"]:
@@ -1541,9 +1635,9 @@ def _gerar_docx_validacao(
             t2_headers = [
                 "Adquirente", "Bandeira", "Conta 3N", "Cliente 5N",
                 "Parc. Adq", "Linhas 3N", "Linhas 5N",
-                "Valor Adq.", "Montante FBL3N", "Montante FBL5N", "Status",
+                "Valor Adq.", "Mont. FBL3N", "Mont. FBL5N", "Total SAP", "Status",
             ]
-            t2_widths = [1.05, 0.85, 0.75, 0.78, 0.75, 0.75, 0.75, 1.28, 1.28, 1.28, 1.27]
+            t2_widths = [0.95, 0.78, 0.66, 0.70, 0.68, 0.68, 0.68, 1.12, 1.12, 1.12, 1.12, 1.18]
             t2_rows = []
             for r in resultado["resumo_adq_bandeira"]:
                 t2_rows.append([
@@ -1557,58 +1651,59 @@ def _gerar_docx_validacao(
                     _fmt_brl(r["Valor_Adquirente"]),
                     _fmt_brl(r["Montante_FBL3N"]),
                     _fmt_brl(r["Montante_FBL5N"]),
+                    _fmt_brl(r["Total_SAP"]),
                     r["Status"],
                 ])
-            build_styled_table(t2_headers, t2_rows, t2_widths, right_cols={7, 8, 9}, center_cols={2, 3, 4, 5, 6, 10})
+            build_styled_table(t2_headers, t2_rows, t2_widths, right_cols={7, 8, 9, 10}, center_cols={2, 3, 4, 5, 6, 11})
 
         # Tabela 3: Analítico por Código de Autorização
         add_section_title("3. Conferência Analítica por Código de Autorização")
         t3_headers = [
-            "Bandeira", "Adquirente", "Texto 3N", "Cód. Auth",
-            "Dt. Venda", "Dt. 3N", "Dt. 5N",
-            "Parc (A/3/5)", "Valor Adq.", "Mont. 3N", "Mont. 5N", "Status",
+            "Bandeira", "Base SAP", "Adquirente", "Texto 3N", "Cód. Auth",
+            "Dt. Venda", "Dt. SAP",
+            "Parc (A/3/5)", "Valor Adq.", "Total SAP", "Status",
         ]
-        t3_widths = [0.72, 0.82, 0.82, 0.88, 0.78, 0.78, 0.78, 0.78, 1.05, 1.05, 1.05, 1.28]
+        t3_widths = [0.72, 0.85, 0.82, 0.82, 0.90, 0.80, 0.80, 0.85, 1.12, 1.12, 1.79]
         t3_rows = []
         for r in resultado["conciliados"]:
+            dt_sap = r["Data_Doc_FBL3N"] if r["Base_SAP"] == "FBL3N" else r["Data_Doc_FBL5N"]
             t3_rows.append([
                 r["Bandeira"],
+                r["Base_SAP"],
                 r["Adquirente"],
                 r["Texto_FBL3N"],
                 r["Cod_Autorizacao"],
                 r["Data_Venda_Adq"],
-                r["Data_Doc_FBL3N"],
-                r["Data_Doc_FBL5N"],
+                dt_sap,
                 f"{r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']}",
                 _fmt_brl(r["Valor_Adquirente"]),
-                _fmt_brl(r["Montante_FBL3N"]),
-                _fmt_brl(r["Montante_FBL5N"]),
+                _fmt_brl(r["Total_SAP"]),
                 "100% OK",
             ])
         for r in resultado["divergencias"]:
+            dt_sap = r["Data_Doc_FBL3N"] if r["Data_Doc_FBL3N"] != "-" else r["Data_Doc_FBL5N"]
             t3_rows.append([
                 r["Bandeira"],
+                r["Base_SAP"],
                 r["Adquirente"],
                 r["Texto_FBL3N"],
                 r["Cod_Autorizacao"],
                 r["Data_Venda_Adq"],
-                r["Data_Doc_FBL3N"],
-                r["Data_Doc_FBL5N"],
+                dt_sap,
                 f"{r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']}",
                 _fmt_brl(r["Valor_Adquirente"]),
-                _fmt_brl(r["Montante_FBL3N"]),
-                _fmt_brl(r["Montante_FBL5N"]),
+                _fmt_brl(r["Total_SAP"]),
                 "DIVERGENTE",
             ])
         if t3_rows:
-            build_styled_table(t3_headers, t3_rows, t3_widths, right_cols={8, 9, 10}, center_cols={4, 5, 6, 7, 11})
+            build_styled_table(t3_headers, t3_rows, t3_widths, right_cols={8, 9}, center_cols={1, 4, 5, 6, 7, 10})
 
         # Rodapé de trilha de auditoria
         p_foot = doc.add_paragraph()
         p_foot.paragraph_format.space_before = Pt(10)
         arq_desc = " | ".join(f"{k}: {v}" for k, v in arquivos_info.items() if v)
         fmt_r(
-            p_foot.add_run(f"Arquivos validados: {arq_desc}\nS.I.N. Implant System — Contas a Receber (Validação SAP FBL3N × FBL5N)"),
+            p_foot.add_run(f"Arquivos validados: {arq_desc}\nS.I.N. Implant System — Contas a Receber (Validação SAP FBL3N ⊕ FBL5N)"),
             7.8,
             False,
             TEXT_MUTED,
@@ -1619,7 +1714,6 @@ def _gerar_docx_validacao(
         return buf.getvalue()
 
     except ImportError:
-        # Fallback OOXML nativo puro-Python (sem dependências externas)
         return _gerar_docx_fallback_nativo(resultado, usuario, agora_str, status_geral, arquivos_info)
 
 
@@ -1667,27 +1761,27 @@ def _gerar_docx_fallback_nativo(
         return "".join(parts)
 
     body_parts = [
-        p_xml("S.I.N. IMPLANT SYSTEM — VALIDAÇÃO DE BAIXA (FBL3N × FBL5N × ADQUIRENTES)", bold=True, color="0F294A", size_half_pt=26),
+        p_xml("S.I.N. IMPLANT SYSTEM — VALIDAÇÃO DE BAIXA (ADQUIRENTES × [FBL3N ⊕ FBL5N])", bold=True, color="0F294A", size_half_pt=26),
         p_xml(f"Status: {status_geral} | Emitido em: {agora_str} | Usuário: {usuario}", bold=True, color="00629D", size_half_pt=18),
         p_xml("1. Fechamento Consolidado por Bandeira", bold=True, color="0F294A", size_half_pt=20),
     ]
-    t1_h = ["Bandeira", "Conta 3N", "Cliente 5N", "Parc. Adq", "Linhas 3N", "Linhas 5N", "Valor Adq.", "Mont. FBL3N", "Mont. FBL5N", "Status"]
+    t1_h = ["Bandeira", "Conta 3N", "Cliente 5N", "Parc. Adq", "Linhas 3N", "Linhas 5N", "Valor Adq.", "Mont. FBL3N", "Mont. FBL5N", "Total SAP", "Status"]
     t1_r = [
         [
             r["Bandeira"], r["Conta_FBL3N"], r["Cliente_FBL5N"],
             r["Parcelas_Adq"], r["Parcelas_FBL3N"], r["Parcelas_FBL5N"],
-            _fmt_brl(r["Valor_Adquirentes"]), _fmt_brl(r["Montante_FBL3N"]), _fmt_brl(r["Montante_FBL5N"]), r["Status"],
+            _fmt_brl(r["Valor_Adquirentes"]), _fmt_brl(r["Montante_FBL3N"]), _fmt_brl(r["Montante_FBL5N"]), _fmt_brl(r["Total_SAP"]), r["Status"],
         ]
         for r in resultado["resumo_bandeiras"]
     ]
     body_parts.append(tbl_xml(t1_h, t1_r))
     body_parts.append(p_xml("2. Detalhamento por Código de Autorização", bold=True, color="0F294A", size_half_pt=20))
-    t2_h = ["Bandeira", "Adquirente", "Texto 3N", "Cód. Auth", "Dt. Venda", "Parc (A/3/5)", "Valor Adq.", "Mont. 3N", "Mont. 5N", "Status"]
+    t2_h = ["Bandeira", "Base SAP", "Adquirente", "Texto 3N", "Cód. Auth", "Dt. Venda", "Parc (A/3/5)", "Valor Adq.", "Total SAP", "Status"]
     t2_r = [
         [
-            r["Bandeira"], r["Adquirente"], r["Texto_FBL3N"], r["Cod_Autorizacao"], r["Data_Venda_Adq"],
+            r["Bandeira"], r["Base_SAP"], r["Adquirente"], r["Texto_FBL3N"], r["Cod_Autorizacao"], r["Data_Venda_Adq"],
             f"{r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']}",
-            _fmt_brl(r["Valor_Adquirente"]), _fmt_brl(r["Montante_FBL3N"]), _fmt_brl(r["Montante_FBL5N"]), r["Status"],
+            _fmt_brl(r["Valor_Adquirente"]), _fmt_brl(r["Total_SAP"]), r["Status"],
         ]
         for r in (resultado["conciliados"] + resultado["divergencias"])
     ]
@@ -1701,7 +1795,7 @@ def _gerar_docx_fallback_nativo(
     ct_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
         "</Types>"
@@ -1721,7 +1815,7 @@ def _gerar_docx_fallback_nativo(
 
 
 # ==============================================================================
-# GERADOR DE RELATÓRIO EXECUTIVO PDF (REPORTLAB / FPDF / FALLBACK NATIVO PDF 1.4)
+# GERADOR DE RELATÓRIO EXECUTIVO PDF (REPORTLAB / FALLBACK NATIVO PDF 1.4)
 # ==============================================================================
 def _gerar_pdf_validacao(
     resultado: dict,
@@ -1730,7 +1824,7 @@ def _gerar_pdf_validacao(
 ) -> bytes:
     agora_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")
     status_geral = (
-        "100% CONCILIADO (FBL3N x FBL5N x ADQUIRENTES)"
+        "100% CONCILIADO (ADQUIRENTES x [FBL3N + FBL5N])"
         if resultado["tudo_100_porcento"]
         else f"CONFERENCIA PARCIAL ({len(resultado['divergencias'])} DIVERGENCIA(S))"
     )
@@ -1790,10 +1884,10 @@ def _gerar_pdf_validacao(
 
         story = []
         banner_data = [[
-            Paragraph("S.I.N. IMPLANT SYSTEM — Validação de Baixa (FBL3N × FBL5N × Adquirentes)", st_title),
+            Paragraph("S.I.N. IMPLANT SYSTEM — Validação de Baixa (Adquirentes × [FBL3N ⊕ FBL5N])", st_title),
             Paragraph("<b>S.I.N.</b><br/><font size='8' color='#ED8C00'>Contas a Receber</font>", st_title),
         ], [
-            Paragraph("Conferência por Bandeira (AMEX, VISA, MASTER, ELO), Adquirente (GetNet, Stone, Pagar.me Filiais), Parcelas e Montante SAP", st_sub),
+            Paragraph("Conferência Complementar FBL3N × FBL5N por Bandeira (AMEX, VISA, MASTER, ELO), Adquirente, Parcelas e Montante SAP", st_sub),
             "",
         ]]
         banner_tbl = Table(banner_data, colWidths=[225 * mm, 48 * mm])
@@ -1818,13 +1912,13 @@ def _gerar_pdf_validacao(
         ))
 
         kpi_data = [
-            ["Autorizações (Adq/3N/5N)", "Parcelas/Linhas (Adq/3N/5N)", "Total Bruto Adquirentes", "Total Montante FBL3N", "Total Montante FBL5N"],
+            ["Autorizações (Adq / 3N+5N)", "Parcelas (Adq / 3N+5N)", "Total Bruto Adquirentes", "FBL3N / FBL5N", "Total SAP (3N + 5N)"],
             [
-                f"{tot['auth_adq']} / {tot['auth_3n']} / {tot['auth_5n']}",
-                f"{tot['parc_adq']} / {tot['parc_3n']} / {tot['parc_5n']}",
+                f"{tot['auth_adq']} / {tot['auth_sap']}",
+                f"{tot['parc_adq']} / {tot['parc_sap']}",
                 _fmt_brl(tot["val_adq"]),
-                _fmt_brl(tot["val_3n"]),
-                _fmt_brl(tot["val_5n"]),
+                f"{_fmt_brl(tot['val_3n'])} / {_fmt_brl(tot['val_5n'])}",
+                _fmt_brl(tot["val_sap"]),
             ],
         ]
         kpi_tbl = Table(kpi_data, colWidths=[54.6 * mm] * 5)
@@ -1834,7 +1928,7 @@ def _gerar_pdf_validacao(
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
             ("FONTSIZE", (0, 0), (-1, 0), 7.8),
             ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
-            ("FONTSIZE", (0, 1), (-1, 1), 10),
+            ("FONTSIZE", (0, 1), (-1, 1), 9.2),
             ("TEXTCOLOR", (0, 1), (-1, 1), colors.HexColor("#00629D")),
             ("ALIGN", (0, 0), (-1, -1), "CENTER"),
             ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
@@ -1849,15 +1943,15 @@ def _gerar_pdf_validacao(
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#00629D")),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, 0), 7.5),
+                ("FONTSIZE", (0, 0), (-1, 0), 7.2),
                 ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
-                ("FONTSIZE", (0, 1), (-1, -1), 7.4),
+                ("FONTSIZE", (0, 1), (-1, -1), 7.1),
                 ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("TOPPADDING", (0, 0), (-1, -1), 4),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                ("LEFTPADDING", (0, 0), (-1, -1), 4),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 3.5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
             ]
             for rc in right_cols:
                 ts.append(("ALIGN", (rc, 0), (rc, -1), "RIGHT"))
@@ -1871,63 +1965,64 @@ def _gerar_pdf_validacao(
             return tbl
 
         # Tabela 1
-        story.append(Paragraph("1. Fechamento Consolidado por Bandeira (Adquirentes × FBL3N × FBL5N)", st_sec))
+        story.append(Paragraph("1. Fechamento Consolidado por Bandeira (Adquirentes × [FBL3N ⊕ FBL5N])", st_sec))
         t1 = [[
-            "Bandeira", "Conta 3N", "Cliente 5N", "Auth (A/3/5)",
-            "Parc. Adq", "Linhas 3N", "Linhas 5N", "Valor Adq.", "Mont. FBL3N", "Mont. FBL5N", "Status",
+            "Bandeira", "Conta 3N", "Cli. 5N", "Auth (A/SAP)",
+            "Parc. Adq", "Lin. 3N", "Lin. 5N", "Valor Adq.", "Mont. 3N", "Mont. 5N", "Total SAP", "Status",
         ]]
         for r in resultado["resumo_bandeiras"]:
             t1.append([
                 r["Bandeira"], r["Conta_FBL3N"], r["Cliente_FBL5N"],
-                f"{r['Auth_Adq']}/{r['Auth_FBL3N']}/{r['Auth_FBL5N']}",
+                f"{r['Auth_Adq']}/{r['Auth_SAP_Total']}",
                 str(r["Parcelas_Adq"]), str(r["Parcelas_FBL3N"]), str(r["Parcelas_FBL5N"]),
                 _fmt_brl(r["Valor_Adquirentes"]), _fmt_brl(r["Montante_FBL3N"]), _fmt_brl(r["Montante_FBL5N"]),
-                r["Status"],
+                _fmt_brl(r["Total_SAP"]), r["Status"],
             ])
         story.append(make_pdf_table(
             t1,
-            [24 * mm, 18 * mm, 19 * mm, 24 * mm, 18 * mm, 18 * mm, 18 * mm, 32 * mm, 32 * mm, 32 * mm, 38 * mm],
-            right_cols=[7, 8, 9],
+            [22 * mm, 16 * mm, 16 * mm, 21 * mm, 16 * mm, 15 * mm, 15 * mm, 28 * mm, 28 * mm, 28 * mm, 28 * mm, 40 * mm],
+            right_cols=[7, 8, 9, 10],
         ))
 
         # Tabela 2
         if resultado["resumo_adq_bandeira"]:
             story.append(Paragraph("2. Detalhamento por Adquirente × Bandeira", st_sec))
             t2 = [[
-                "Adquirente", "Bandeira", "Conta 3N", "Cliente 5N",
-                "Parc. Adq", "Linhas 3N", "Linhas 5N", "Valor Adq.", "Mont. FBL3N", "Mont. FBL5N", "Status",
+                "Adquirente", "Bandeira", "Conta 3N", "Cli. 5N",
+                "Parc. Adq", "Lin. 3N", "Lin. 5N", "Valor Adq.", "Mont. 3N", "Mont. 5N", "Total SAP", "Status",
             ]]
             for r in resultado["resumo_adq_bandeira"]:
                 t2.append([
                     r["Adquirente"], r["Bandeira"], r["Conta_FBL3N"], r["Cliente_FBL5N"],
                     str(r["Parcelas_Adq"]), str(r["Parcelas_FBL3N"]), str(r["Parcelas_FBL5N"]),
                     _fmt_brl(r["Valor_Adquirente"]), _fmt_brl(r["Montante_FBL3N"]), _fmt_brl(r["Montante_FBL5N"]),
-                    r["Status"],
+                    _fmt_brl(r["Total_SAP"]), r["Status"],
                 ])
             story.append(make_pdf_table(
                 t2,
-                [26 * mm, 22 * mm, 19 * mm, 20 * mm, 19 * mm, 19 * mm, 19 * mm, 33 * mm, 33 * mm, 33 * mm, 30 * mm],
-                right_cols=[7, 8, 9],
+                [24 * mm, 20 * mm, 17 * mm, 17 * mm, 17 * mm, 16 * mm, 16 * mm, 29 * mm, 29 * mm, 29 * mm, 29 * mm, 30 * mm],
+                right_cols=[7, 8, 9, 10],
             ))
 
         # Tabela 3
         story.append(Paragraph("3. Conferência Analítica por Código de Autorização", st_sec))
         t3 = [[
-            "Bandeira", "Adquirente", "Texto 3N", "Cód. Auth", "Dt. Venda", "Dt. 3N", "Dt. 5N",
-            "Parc (A/3/5)", "Valor Adq.", "Mont. 3N", "Mont. 5N", "Status",
+            "Bandeira", "Base SAP", "Adquirente", "Texto 3N", "Cód. Auth", "Dt. Venda", "Dt. SAP",
+            "Parc (A/3/5)", "Valor Adq.", "Total SAP", "Status",
         ]]
         for r in (resultado["conciliados"] + resultado["divergencias"]):
+            dt_sap = r["Data_Doc_FBL3N"] if r["Data_Doc_FBL3N"] != "-" else r["Data_Doc_FBL5N"]
             t3.append([
-                r["Bandeira"], r["Adquirente"], r["Texto_FBL3N"], r["Cod_Autorizacao"],
-                r["Data_Venda_Adq"], r["Data_Doc_FBL3N"], r["Data_Doc_FBL5N"],
+                r["Bandeira"], r["Base_SAP"], r["Adquirente"], r["Texto_FBL3N"], r["Cod_Autorizacao"],
+                r["Data_Venda_Adq"], dt_sap,
                 f"{r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']}",
-                _fmt_brl(r["Valor_Adquirente"]), _fmt_brl(r["Montante_FBL3N"]), _fmt_brl(r["Montante_FBL5N"]),
-                "100% OK" if r["Status"] == "100% CONCILIADO" else "DIVERGENTE",
+                _fmt_brl(r["Valor_Adquirente"]), _fmt_brl(r["Total_SAP"]),
+                "100% OK" if r["Status"].startswith("100%") else "DIVERGENTE",
             ])
         story.append(make_pdf_table(
             t3,
-            [18 * mm, 21 * mm, 21 * mm, 23 * mm, 20 * mm, 20 * mm, 20 * mm, 20 * mm, 27 * mm, 27 * mm, 27 * mm, 29 * mm],
-            right_cols=[8, 9, 10],
+            [18 * mm, 22 * mm, 21 * mm, 21 * mm, 24 * mm, 21 * mm, 21 * mm, 21 * mm, 30 * mm, 30 * mm, 44 * mm],
+            right_cols=[8, 9],
         ))
 
         story.append(Spacer(1, 6 * mm))
@@ -1956,40 +2051,38 @@ def _gerar_pdf_fallback_nativo(
         return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
     linhas = [
-        ("B", "S.I.N. IMPLANT SYSTEM — VALIDACAO DE BAIXA (FBL3N x FBL5N x ADQUIRENTES)"),
+        ("B", "S.I.N. IMPLANT SYSTEM — VALIDACAO DE BAIXA (ADQUIRENTES x [FBL3N + FBL5N])"),
         ("N", f"Status: {status_geral}  |  Emitido em: {agora_str}  |  Usuario: {usuario}"),
         ("N", "-" * 118),
         ("B", "1. FECHAMENTO CONSOLIDADO POR BANDEIRA"),
-        ("B", f"{'Bandeira':<13} {'Conta3N':<8} {'Cli5N':<8} {'Parc(A/3/5)':<13} {'Valor Adq.':>16} {'Mont. FBL3N':>16} {'Mont. FBL5N':>16}  {'Status'}"),
+        ("B", f"{'Bandeira':<12} {'Conta3N':<8} {'Cli5N':<7} {'Parc(A/3/5)':<12} {'Valor Adq.':>15} {'Mont. 3N':>15} {'Mont. 5N':>15} {'Total SAP':>15}  {'Status'}"),
     ]
     for r in resultado["resumo_bandeiras"]:
         linhas.append((
             "B" if r["Bandeira"] == "TOTAL GERAL" else "N",
-            f"{r['Bandeira']:<13} {r['Conta_FBL3N']:<8} {r['Cliente_FBL5N']:<8} "
-            f"{str(r['Parcelas_Adq'])+'/'+str(r['Parcelas_FBL3N'])+'/'+str(r['Parcelas_FBL5N']):<13} "
-            f"{_fmt_brl(r['Valor_Adquirentes']):>16} {_fmt_brl(r['Montante_FBL3N']):>16} {_fmt_brl(r['Montante_FBL5N']):>16}  {r['Status']}",
+            f"{r['Bandeira']:<12} {r['Conta_FBL3N']:<8} {r['Cliente_FBL5N']:<7} "
+            f"{str(r['Parcelas_Adq'])+'/'+str(r['Parcelas_FBL3N'])+'/'+str(r['Parcelas_FBL5N']):<12} "
+            f"{_fmt_brl(r['Valor_Adquirentes']):>15} {_fmt_brl(r['Montante_FBL3N']):>15} {_fmt_brl(r['Montante_FBL5N']):>15} {_fmt_brl(r['Total_SAP']):>15}  {r['Status']}",
         ))
 
     linhas.append(("N", ""))
     linhas.append(("B", "2. CONFERENCIA ANALITICA POR CODIGO DE AUTORIZACAO"))
-    linhas.append(("B", f"{'Band.':<7} {'Adq.':<9} {'Texto3N':<10} {'Cod.Auth':<12} {'Dt.Venda':<11} {'Parc':<8} {'Valor Adq.':>14} {'Mont. 3N':>14} {'Mont. 5N':>14}  {'Status'}"))
+    linhas.append(("B", f"{'Band.':<7} {'BaseSAP':<9} {'Adq.':<9} {'Cod.Auth':<12} {'Dt.Venda':<11} {'Parc':<8} {'Valor Adq.':>15} {'Total SAP':>15}  {'Status'}"))
     for r in (resultado["conciliados"] + resultado["divergencias"]):
         linhas.append((
             "N",
-            f"{r['Bandeira']:<7} {r['Adquirente']:<9} {r['Texto_FBL3N'][:9]:<10} {r['Cod_Autorizacao'][:11]:<12} "
+            f"{r['Bandeira']:<7} {r['Base_SAP'][:8]:<9} {r['Adquirente']:<9} {r['Cod_Autorizacao'][:11]:<12} "
             f"{r['Data_Venda_Adq']:<11} {str(r['Parcelas_Adq'])+'/'+str(r['Linhas_FBL3N'])+'/'+str(r['Linhas_FBL5N']):<8} "
-            f"{_fmt_brl(r['Valor_Adquirente']):>14} {_fmt_brl(r['Montante_FBL3N']):>14} {_fmt_brl(r['Montante_FBL5N']):>14}  "
-            f"{'100% OK' if r['Status'] == '100% CONCILIADO' else 'DIVERG.'}",
+            f"{_fmt_brl(r['Valor_Adquirente']):>15} {_fmt_brl(r['Total_SAP']):>15}  "
+            f"{'100% OK' if r['Status'].startswith('100%') else 'DIVERG.'}",
         ))
 
-    # Paginação A4 Paisagem (842 x 595 pt)
     per_page = 40
     pages_chunks = [linhas[i:i + per_page] for i in range(0, len(linhas), per_page)] or [[]]
 
     objects = []
-    # 1: Catalog, 2: Pages, 3: Font Regular (Courier), 4: Font Bold (Courier-Bold)
     objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
-    objects.append(b"")  # placeholder Pages
+    objects.append(b"")
     objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>")
     objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>")
 
@@ -2048,44 +2141,48 @@ def _gerar_pdf_fallback_nativo(
 # ==============================================================================
 def render_pagina_validacao_baixa():
     _render_sin_header(
-        titulo="Validação de Baixa — FBL3N × FBL5N × Adquirentes",
-        subtitulo="Conferência 100% entre <strong>SAP FBL3N</strong> (Contas Razão), <strong>SAP FBL5N</strong> (Clientes Bandeira) e <strong>Adquirentes</strong> (GetNet, Stone e Pagar.me Filiais)",
+        titulo="Validação de Baixa — Adquirentes × (FBL3N ⊕ FBL5N)",
+        subtitulo="Conferência 100% complementar entre <strong>Adquirentes</strong> (GetNet, Stone, Pagar.me Filiais) e <strong>SAP FBL3N / FBL5N</strong> (o que está na FBL5N não estará na FBL3N e vice-versa)",
     )
 
-    with st.expander("📋 Regras de Parametrização Contábil (Bandeiras × FBL3N × FBL5N × Adquirentes)", expanded=False):
+    with st.expander("📋 Regras de Parametrização Contábil e Filtro de Status", expanded=False):
         df_regras = pd.DataFrame([
             {
                 "Bandeira": "AMEX",
                 "Conta FBL3N (Razão)": "112023",
                 "Coluna Texto FBL3N": "Getnet / Stone / Pagarme",
                 "Cliente FBL5N": "123323",
-                "Chaves de Batimento 100%": "Bandeira + Cód. Autorização + Data Venda/Doc + Qtd. Parcelas/Linhas + Valor Bruto/Montante",
+                "Regra FBL3N × FBL5N": "Exclusão Mútua (FBL3N ⊕ FBL5N): cada autorização consta na FBL3N OU na FBL5N",
             },
             {
                 "Bandeira": "VISA",
                 "Conta FBL3N (Razão)": "112025",
                 "Coluna Texto FBL3N": "Getnet / Stone / Pagarme",
                 "Cliente FBL5N": "123324",
-                "Chaves de Batimento 100%": "Bandeira + Cód. Autorização + Data Venda/Doc + Qtd. Parcelas/Linhas + Valor Bruto/Montante",
+                "Regra FBL3N × FBL5N": "Exclusão Mútua (FBL3N ⊕ FBL5N): cada autorização consta na FBL3N OU na FBL5N",
             },
             {
                 "Bandeira": "MASTER",
                 "Conta FBL3N (Razão)": "112026",
                 "Coluna Texto FBL3N": "Getnet / Stone / Pagarme",
                 "Cliente FBL5N": "123321",
-                "Chaves de Batimento 100%": "Bandeira + Cód. Autorização + Data Venda/Doc + Qtd. Parcelas/Linhas + Valor Bruto/Montante",
+                "Regra FBL3N × FBL5N": "Exclusão Mútua (FBL3N ⊕ FBL5N): cada autorização consta na FBL3N OU na FBL5N",
             },
             {
                 "Bandeira": "ELO",
                 "Conta FBL3N (Razão)": "112028",
                 "Coluna Texto FBL3N": "Getnet / Stone / Pagarme",
                 "Cliente FBL5N": "123326",
-                "Chaves de Batimento 100%": "Bandeira + Cód. Autorização + Data Venda/Doc + Qtd. Parcelas/Linhas + Valor Bruto/Montante",
+                "Regra FBL3N × FBL5N": "Exclusão Mútua (FBL3N ⊕ FBL5N): cada autorização consta na FBL3N OU na FBL5N",
             },
         ])
         st.dataframe(df_regras, use_container_width=True, hide_index=True)
+        st.caption(
+            "**Filtro de Status nas Adquirentes:** São consideradas apenas transações com status **Aprovado/Aprovada**, "
+            "**Confirmada/Confirmado**, **Transação executada com sucesso** e **Cancelada/Cancelado**. Demais status são desconsiderados."
+        )
 
-    c1, c2, c3 = st.columns(3, gap="medium")
+    c1, c2, c3 = st.columns(3)
     with c1:
         st.markdown('<div class="sin-col-heading">1. Relatórios SAP (FBL3N e FBL5N)</div>', unsafe_allow_html=True)
         f_fbl3n = st.file_uploader(
@@ -2126,7 +2223,7 @@ def render_pagina_validacao_baixa():
             key="vb_chk_parcial",
         )
 
-    if st.button("Validar Baixa (FBL3N × FBL5N × Adquirentes)", type="primary", key="vb_btn_validar"):
+    if st.button("Validar Baixa (Adquirentes × [FBL3N ⊕ FBL5N])", type="primary", key="vb_btn_validar"):
         if not f_fbl3n or not f_fbl5n:
             st.error("Envie os dois relatórios do SAP: **FBL3N** e **FBL5N**.")
             return
@@ -2168,7 +2265,7 @@ def render_pagina_validacao_baixa():
                 else pd.DataFrame()
             )
 
-            itens_adq, qtd_canceladas = _extrair_adquirentes(
+            itens_adq, stats_status = _extrair_adquirentes(
                 df_getnet=df_getnet_raw,
                 df_stone=df_stone_raw,
                 pagarme_files=f_pagarme or [],
@@ -2177,13 +2274,16 @@ def render_pagina_validacao_baixa():
             itens_5n = _extrair_fbl5n(df_fbl5n_raw)
 
             if not itens_adq:
-                st.error("Nenhuma transação confirmada encontrada nos arquivos das adquirentes enviados.")
+                st.error(
+                    "Nenhuma transação válida (Aprovado, Confirmada, Transação executada com sucesso ou Cancelada) "
+                    "foi encontrada nos arquivos das adquirentes enviados."
+                )
                 return
-            if not itens_3n:
-                st.error("Nenhum lançamento encontrado na FBL3N para as contas 112023, 112025, 112026 ou 112028.")
-                return
-            if not itens_5n:
-                st.error("Nenhuma partida encontrada na FBL5N para os clientes 123323, 123324, 123321 ou 123326.")
+            if not itens_3n and not itens_5n:
+                st.error(
+                    "Nenhum lançamento encontrado na FBL3N (contas 112023, 112025, 112026, 112028) "
+                    "nem na FBL5N (clientes 123323, 123324, 123321, 123326)."
+                )
                 return
 
             resultado = _executar_validacao_baixa(
@@ -2192,7 +2292,7 @@ def render_pagina_validacao_baixa():
                 itens_fbl5n=itens_5n,
             )
             st.session_state["vb_ultimo_resultado"] = resultado
-            st.session_state["vb_qtd_canceladas"] = qtd_canceladas
+            st.session_state["vb_stats_status"] = stats_status
             st.session_state["vb_arquivos_info"] = {
                 "FBL3N": f_fbl3n.name,
                 "FBL5N": f_fbl5n.name,
@@ -2204,15 +2304,15 @@ def render_pagina_validacao_baixa():
     resultado = st.session_state.get("vb_ultimo_resultado")
     if resultado:
         tot = resultado["totais"]
-        qtd_canc = st.session_state.get("vb_qtd_canceladas", 0)
+        stats_status = st.session_state.get("vb_stats_status", {})
         arquivos_info = st.session_state.get("vb_arquivos_info", {})
         usuario_atual = st.session_state.get("usuario_logado", "analista.cr")
 
         if resultado["tudo_100_porcento"]:
             st.markdown(
                 '<div class="sin-status-ok">'
-                "<h3>✅ VALIDAÇÃO DE BAIXA 100% CONCILIADA (FBL3N × FBL5N × ADQUIRENTES)</h3>"
-                "<p>Todas as bandeiras, códigos de autorização, datas de venda/documento, quantidades de parcelas/linhas e montantes bateram em 100%.</p>"
+                "<h3>✅ VALIDAÇÃO DE BAIXA 100% CONCILIADA (ADQUIRENTES × [FBL3N ⊕ FBL5N])</h3>"
+                "<p>Todas as bandeiras, códigos de autorização, datas de venda/documento, quantidades de parcelas/linhas e montantes bateram em 100% entre Adquirentes e SAP (FBL3N + FBL5N).</p>"
                 "</div>",
                 unsafe_allow_html=True,
             )
@@ -2220,20 +2320,46 @@ def render_pagina_validacao_baixa():
             st.markdown(
                 f'<div class="sin-status-warn">'
                 f"<h3>⚠️ ATENÇÃO: {len(resultado['divergencias'])} DIVERGÊNCIA(S) ENCONTRADA(S) NA VALIDAÇÃO</h3>"
-                f"<p>Revise os itens divergentes abaixo antes de concluir a baixa. Diferença FBL3N × Adq: {_fmt_brl(tot['dif_3n_adq'])} | Diferença FBL5N × Adq: {_fmt_brl(tot['dif_5n_adq'])}.</p>"
+                f"<p>Revise os itens divergentes abaixo antes de concluir a baixa. Diferença Total SAP (FBL3N + FBL5N) × Adquirentes: {_fmt_brl(tot['dif_sap_adq'])}.</p>"
                 f"</div>",
                 unsafe_allow_html=True,
             )
 
-        if qtd_canc > 0:
-            st.info(f"ℹ️ {qtd_canc} transação(ões) com status Cancelada/Estornada nas adquirentes foram desconsideradas automaticamente.")
+        if stats_status:
+            q_conf = stats_status.get("confirmadas", 0)
+            q_canc = stats_status.get("canceladas", 0)
+            q_ign = stats_status.get("ignoradas_outros_status", 0)
+            st.info(
+                f"ℹ️ Filtro de Status Adquirentes: **{q_conf}** Aprovadas/Confirmadas/Executadas com sucesso + "
+                f"**{q_canc}** Canceladas consideradas na validação"
+                + (f" ({q_ign} linha(s) fora desses status foram desconsideradas)." if q_ign > 0 else ".")
+            )
 
         m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Autorizações (Adq / 3N / 5N)", f"{tot['auth_adq']} / {tot['auth_3n']} / {tot['auth_5n']}")
-        m2.metric("Parcelas/Linhas (Adq / 3N / 5N)", f"{tot['parc_adq']} / {tot['parc_3n']} / {tot['parc_5n']}")
+        m1.metric(
+            "Autorizações (Adq / SAP)",
+            f"{tot['auth_adq']} / {tot['auth_sap']}",
+            delta=f"3N: {tot['auth_3n']} | 5N: {tot['auth_5n']}",
+            delta_color="off",
+        )
+        m2.metric(
+            "Parcelas (Adq / SAP)",
+            f"{tot['parc_adq']} / {tot['parc_sap']}",
+            delta=f"3N: {tot['parc_3n']} | 5N: {tot['parc_5n']}",
+            delta_color="off",
+        )
         m3.metric("Total Bruto Adquirentes", _fmt_brl(tot["val_adq"]))
-        m4.metric("Total Montante FBL3N", _fmt_brl(tot["val_3n"]), delta=_fmt_brl(tot["dif_3n_adq"]) if tot["dif_3n_adq"] else "0,00")
-        m5.metric("Total Montante FBL5N", _fmt_brl(tot["val_5n"]), delta=_fmt_brl(tot["dif_5n_adq"]) if tot["dif_5n_adq"] else "0,00")
+        m4.metric(
+            "FBL3N + FBL5N (Separados)",
+            f"{_fmt_brl(tot['val_3n'])}",
+            delta=f"FBL5N: {_fmt_brl(tot['val_5n'])}",
+            delta_color="off",
+        )
+        m5.metric(
+            "Total SAP (3N + 5N)",
+            _fmt_brl(tot["val_sap"]),
+            delta=_fmt_brl(tot["dif_sap_adq"]) if tot["dif_sap_adq"] else "0,00",
+        )
 
         # Exportação PDF e DOCX quando 100% conciliado (ou quando habilitado manualmente)
         if resultado["tudo_100_porcento"] or permitir_export_parcial:
@@ -2271,7 +2397,7 @@ def render_pagina_validacao_baixa():
         ])
 
         with tab_resumo:
-            st.markdown("#### Fechamento Total por Bandeira (Adquirentes × FBL3N × FBL5N)")
+            st.markdown("#### Fechamento Total por Bandeira (Adquirentes × [FBL3N ⊕ FBL5N])")
             df_res_band = pd.DataFrame(resultado["resumo_bandeiras"])
             st.dataframe(df_res_band, use_container_width=True, hide_index=True)
 
@@ -2284,7 +2410,7 @@ def render_pagina_validacao_baixa():
             if resultado["conciliados"]:
                 st.dataframe(pd.DataFrame(resultado["conciliados"]), use_container_width=True, hide_index=True)
             else:
-                st.info("Nenhum código de autorização 100% conciliado nas três bases ainda.")
+                st.info("Nenhum código de autorização 100% conciliado ainda.")
 
         with tab_div:
             if resultado["divergencias"]:
