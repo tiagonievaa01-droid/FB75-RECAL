@@ -96,6 +96,42 @@ SIN_EXTRA_CSS = f"""
     font-size: 13.5px;
     color: #B45309;
 }}
+div[data-testid="stMetric"] {{
+    background-color: {SIN_COLORS["branco"]} !important;
+    border: 1px solid {SIN_COLORS["cinza_claro"]} !important;
+    border-top: 3px solid {SIN_COLORS["azul"]} !important;
+    border-radius: 10px !important;
+    padding: 12px 12px !important;
+    box-shadow: 0 1px 3px rgba(15, 41, 74, 0.06) !important;
+}}
+div[data-testid="stMetricLabel"],
+div[data-testid="stMetricLabel"] > div,
+div[data-testid="stMetricLabel"] p,
+label[data-testid="stMetricLabel"] {{
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    color: {SIN_COLORS["cinza_chumbo"]} !important;
+    line-height: 1.25 !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+}}
+div[data-testid="stMetricValue"],
+div[data-testid="stMetricValue"] > div {{
+    font-size: clamp(14.5px, 1.15vw, 17.5px) !important;
+    font-weight: 700 !important;
+    color: {SIN_COLORS["azul_escuro"]} !important;
+    line-height: 1.25 !important;
+    white-space: nowrap !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+}}
+div[data-testid="stMetricDelta"],
+div[data-testid="stMetricDelta"] > div {{
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+    line-height: 1.2 !important;
+}}
 </style>
 """
 
@@ -2574,7 +2610,7 @@ def render_pagina_validacao_baixa():
                 + (f" ({q_ign} linha(s) fora desses status foram desconsideradas)." if q_ign > 0 else ".")
             )
 
-        m1, m2, m3, m4, m5 = st.columns(5)
+        m1, m2, m3, m4, m5 = st.columns(5, gap="small")
         m1.metric(
             "Autorizações (Adq / SAP)",
             f"{tot['auth_adq']} / {tot['auth_sap']}",
