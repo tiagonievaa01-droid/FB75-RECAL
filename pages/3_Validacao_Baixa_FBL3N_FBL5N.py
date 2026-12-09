@@ -380,21 +380,18 @@ def _classify_status(raw_status) -> str:
     ):
         return "Cancelada"
 
-    if (
-        st_compact in (
-            "APROVADO",
-            "APROVADA",
-            "TRANSACAO APROVADA",
-            "VENDA APROVADA",
-            "TRANSACAO APROVADA COM SUCESSO",
-            "CONFIRMADO",
-            "CONFIRMADA",
-            "TRANSACAO CONFIRMADA",
-            "VENDA CONFIRMADA",
-            "TRANSACAO EXECUTADA COM SUCESSO",
-        )
-        or "TRANSACAO APROVADA COM SUCESSO" in st_compact
-        or "TRANSACAO EXECUTADA COM SUCESSO" in st_compact
+    if st_compact in (
+        "APROVADO",
+        "APROVADA",
+        "PAID",
+        "PAGO",
+        "PAGA",
+        "AUTHORIZED",
+        "CAPTURED",
+        "TRANSACAO APROVADA COM SUCESSO",
+        "CONFIRMADO",
+        "CONFIRMADA",
+        "TRANSACAO EXECUTADA COM SUCESSO",
     ):
         return "Confirmada"
 
@@ -825,16 +822,24 @@ def _extrair_adquirentes(
                 parcelas = _parse_int_safe(installments_raw, default=1)
                 dt_venda = dt_paid or dt_created
 
-            # Regra Pagar.me: coluna acquirer_message é o código de autorização (Geral/Numérico)
-            auth_msg = _clean_auth(
-                _get_row_val(r, "acquirer_message", "Acquirer_Message", contains_keywords=["ACQUIRER", "MESSAGE"])
+            auth_acq = _clean_auth(
+                _get_row_val(
+                    r,
+                    "Acquirer_Authorization_Code",
+                    "acquirer_authorization_code",
+                    contains_keywords=["AUTHORIZATION", "CODE"],
+                )
             )
-            auth_acq = _clean_auth(_get_row_val(r, "Acquirer_Authorization_Code", "acquirer_authorization_code"))
             auth_gen = _clean_auth(_get_row_val(r, "Authorization_Code", "authorization_code"))
             auth_pt = _clean_auth(
                 _get_row_val(r, "Autorização", "Código de Autorização", contains_keywords=["AUTORIZ"])
             )
-            auth = auth_msg or auth_acq or auth_gen or auth_pt
+            raw_msg = _get_row_val(r, "acquirer_message", "Acquirer_Message", contains_keywords=["ACQUIRER", "MESSAGE"])
+            auth_msg = ""
+            if raw_msg and "APROVAD" not in _norm_text(raw_msg) and "SUCESSO" not in _norm_text(raw_msg):
+                auth_msg = _clean_auth(raw_msg)
+
+            auth = auth_acq or auth_gen or auth_pt or auth_msg
 
             paid_cents = abs(_parse_sap_float(_get_row_val(r, "Paid_Amount_In_Cents", "paid_amount_in_cents")))
             amt_cents = abs(_parse_sap_float(_get_row_val(r, "Amount_In_Cents", "amount_in_cents")))
@@ -956,8 +961,8 @@ def _extrair_fbl3n(df_fbl3n: pd.DataFrame) -> list:
             _get_row_val(r, "Nº documento", "N° documento", "Numero documento", "Document Number", contains_keywords=["DOCUMENTO"])
         )
 
-        # Ignora linhas de subtotal/total geradas pela exportação ALV do SAP
-        if not auth and not dt_doc and not num_doc:
+        # Ignora linhas de subtotal/total geradas pela exportação ALV do SAP (sem documento e sem data)
+        if not dt_doc and not num_doc:
             continue
 
         itens.append({
@@ -1046,8 +1051,8 @@ def _extrair_fbl5n(df_fbl5n: pd.DataFrame) -> list:
             _get_row_val(r, "Nº documento", "N° documento", "Numero documento", "Document Number", contains_keywords=["DOCUMENTO"])
         )
 
-        # Ignora linhas de subtotal/total geradas pela exportação ALV do SAP
-        if not auth and not dt_doc and not num_doc:
+        # Ignora linhas de subtotal/total geradas pela exportação ALV do SAP (sem documento e sem data)
+        if not dt_doc and not num_doc:
             continue
 
         itens.append({
