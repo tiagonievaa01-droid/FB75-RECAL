@@ -157,6 +157,10 @@ def _norm_text(s) -> str:
 
 
 def _clean_digits(v) -> str:
+    """
+    Extrai identificadores numéricos SAP (Conta FBL3N / Cliente FBL5N) como valor geral/numérico:
+      - Remove decimais zerados (.0 / ,0 / .00), notação científica e zeros à esquerda do SAP.
+    """
     s = _safe_str(v)
     if not s:
         return ""
@@ -166,17 +170,20 @@ def _clean_digits(v) -> str:
             s = f"{int(Decimal(s_sci))}"
         except Exception:
             pass
-    elif s.endswith(".0") or s.endswith(",0"):
-        s = s[:-2]
-    return re.sub(r"\D", "", s)
+    s = re.sub(r"[.,]0+$", "", s)
+    digits = re.sub(r"\D", "", s)
+    if not digits:
+        return ""
+    return digits.lstrip("0") or "0"
 
 
 def _clean_auth(v) -> str:
     """
-    Normaliza código de autorização para o padrão de 6 dígitos com zero à esquerda:
+    Normaliza código de autorização como tipo GERAL / NUMÉRICO para evitar erros de tipagem:
       - Remove espaços, decimais zerados (.0 / ,0 / .00) e notação científica.
-      - Se o código numérico tiver menos de 6 caracteres (ex.: perdeu zero à esquerda
-        ao ser convertido para número no Excel/SAP), completa com zeros à esquerda até 6 dígitos.
+      - Quando puramente numérico, trata como número inteiro (removendo zeros à esquerda,
+        ex.: '012345', 12345 e '12345.0' convergem todos para '12345', igual ao formato Geral do Excel/SAP).
+      - Quando alfanumérico, mantém letras e dígitos limpos em caixa alta.
       - Códigos zerados ('0', '000000') retornam '' (ausente/inválido).
     """
     s = _safe_str(v)
@@ -192,8 +199,8 @@ def _clean_auth(v) -> str:
     s = re.sub(r"\s+", "", s).upper()
     if not s or set(s) == {"0"}:
         return ""
-    if s.isdigit() and len(s) < 6:
-        s = s.zfill(6)
+    if s.isdigit():
+        return str(int(s))
     return s
 
 
@@ -252,7 +259,7 @@ def _parse_int_safe(v, default: int = 1) -> int:
     if not s:
         return default
     sn = _norm_text(s)
-    if sn in ("A VISTA", "AVISTA", "DEBITO"):
+    if sn in ("A VISTA", "AVISTA", "DEBITO", "DEBIT", "DEBIT_CARD"):
         return 1
     s = re.sub(r"[.,]0+$", "", s.strip())
     m = re.search(r"\d+", s)
@@ -617,12 +624,12 @@ def _extrair_adquirentes(
     Extrai transações das adquirentes (GetNet, Stone, Pagar.me Filiais) aplicando
     as regras específicas de cada operadora:
       - GetNet: Status 'Aprovada' ou 'Cancelada/Estornada', Valor Bruto, Parcelas,
-        Data/Hora da Venda (somente data) e Cód. Autorização (6 dígitos).
-      - Stone: Último Status, Código de Autorização (6 dígitos), Valor Bruto (conversão numérica),
+        Data/Hora da Venda (somente data) e Cód. Autorização (Geral/Numérico).
+      - Stone: Último Status, Código de Autorização (Geral/Numérico), Valor Bruto (conversão numérica),
         N de Parcelas e Data da Venda (somente data).
       - Pagar.me: Status 'Transação aprovada com sucesso' (e aprovadas/canceladas),
-        acquirer_message como Cód. Autorização (6 dígitos), installments vazio = débito
-        (considerar somente se houver data em paid_date, assumindo 1 parcela e data sem horas).
+        acquirer_message como Cód. Autorização (Geral/Numérico), payment_method de débito
+        com installments nulo/vazio ou zero ('0') assume automaticamente 1 parcela.
     """
     itens = []
     stats_status = {
@@ -748,9 +755,25 @@ def _extrair_adquirentes(
                 stats_status["ignoradas_outros_status"] += 1
                 continue
 
-            # Regra Pagar.me: installments vazio indica venda de débito.
-            # Quando installments vier vazio, considerar apenas registros com data válida
-            # na coluna paid_date (data da venda sem horas) e considerar como 1 parcela.
+            # Regra Pagar.me: transações com payment_method de débito e installments
+            # nulo/vazio ou igual a 0 são consideradas automaticamente como 1 parcela.
+            payment_method_raw = _get_row_val(
+                r,
+                "payment_method",
+                "Payment_Method",
+                "payment_type",
+                "Payment_Type",
+                "Método de Pagamento",
+                "Metodo de Pagamento",
+                "Forma de Pagamento",
+                "Tipo de Pagamento",
+                contains_keywords=["PAYMENT", "METHOD"],
+            )
+            if not payment_method_raw:
+                payment_method_raw = _get_row_val(r, contains_keywords=["PAGAMENTO"])
+            pm_norm = _norm_text(payment_method_raw)
+            is_debito = any(tok in pm_norm for tok in ("DEBIT", "DEBITO"))
+
             installments_raw = _get_row_val(
                 r,
                 "installments",
@@ -761,6 +784,10 @@ def _extrair_adquirentes(
             if not installments_raw:
                 installments_raw = _get_row_val(r, contains_keywords=["PARCELA"])
 
+            inst_clean = _safe_str(installments_raw)
+            inst_num_str = re.sub(r"[.,]0+$", "", inst_clean)
+            is_inst_nulo_ou_zero = (not inst_clean) or (inst_num_str in ("0", "-"))
+
             paid_date_raw = _get_row_val(
                 r,
                 "paid_date",
@@ -770,33 +797,35 @@ def _extrair_adquirentes(
                 contains_keywords=["PAID", "DATE"],
             )
             dt_paid = _format_date_br(paid_date_raw, "")
+            dt_created = _format_date_br(
+                _get_row_val(
+                    r,
+                    "Created_Date",
+                    "created_date",
+                    "date_created",
+                    "Data da Venda",
+                    "Data",
+                    contains_keywords=["CREATED"],
+                ),
+                "",
+            )
+            if not dt_created:
+                dt_created = _format_date_br(_get_row_val(r, contains_keywords=["DATA"]), "")
 
-            if not _safe_str(installments_raw):
-                if not dt_paid:
+            if is_debito and is_inst_nulo_ou_zero:
+                parcelas = 1
+                dt_venda = dt_paid or dt_created
+            elif is_inst_nulo_ou_zero:
+                if not dt_paid and not dt_created:
                     stats_status["ignoradas_outros_status"] += 1
                     continue
                 parcelas = 1
-                dt_venda = dt_paid
+                dt_venda = dt_paid or dt_created
             else:
                 parcelas = _parse_int_safe(installments_raw, default=1)
-                dt_venda = dt_paid
-                if not dt_venda:
-                    dt_venda = _format_date_br(
-                        _get_row_val(
-                            r,
-                            "Created_Date",
-                            "created_date",
-                            "date_created",
-                            "Data da Venda",
-                            "Data",
-                            contains_keywords=["CREATED"],
-                        ),
-                        "",
-                    )
-                if not dt_venda:
-                    dt_venda = _format_date_br(_get_row_val(r, contains_keywords=["DATA"]), "")
+                dt_venda = dt_paid or dt_created
 
-            # Regra Pagar.me: coluna acquirer_message é o código de autorização
+            # Regra Pagar.me: coluna acquirer_message é o código de autorização (Geral/Numérico)
             auth_msg = _clean_auth(
                 _get_row_val(r, "acquirer_message", "Acquirer_Message", contains_keywords=["ACQUIRER", "MESSAGE"])
             )
@@ -865,7 +894,7 @@ def _extrair_fbl3n(df_fbl3n: pd.DataFrame) -> list:
       - Coluna Texto -> Adquirente (Getnet, Stone, Pagarme)
       - Coluna Montante em moeda interna -> Valor da parcela
       - Coluna Data do documento -> Data da venda (sem horas)
-      - Coluna Referência -> Cód. de Autorização (normalizado para 6 dígitos)
+      - Coluna Referência -> Cód. de Autorização (Geral/Numérico)
     """
     itens = []
     if df_fbl3n is None or df_fbl3n.empty:
@@ -889,7 +918,7 @@ def _extrair_fbl3n(df_fbl3n: pd.DataFrame) -> list:
         texto_raw = _get_row_val(r, "Texto", "Text", contains_keywords=["TEXTO"])
         adq_texto = _norm_adquirente(texto_raw)
 
-        # Regra FBL3N: coluna Referência equivale ao código de autorização
+        # Regra FBL3N: coluna Referência equivale ao código de autorização (Geral/Numérico)
         ref_raw = _get_row_val(
             r,
             "Referência",
@@ -951,7 +980,7 @@ def _extrair_fbl5n(df_fbl5n: pd.DataFrame) -> list:
       - Coluna Cliente (ou Conta) -> Bandeira
       - Coluna Montante em moeda interna -> Valor da parcela
       - Coluna Data do documento -> Data da venda (sem horas)
-      - Coluna Nº Autorização -> Cód. de Autorização (normalizado para 6 dígitos)
+      - Coluna Nº Autorização -> Cód. de Autorização (Geral/Numérico)
     """
     itens = []
     if df_fbl5n is None or df_fbl5n.empty:
@@ -973,7 +1002,7 @@ def _extrair_fbl5n(df_fbl5n: pd.DataFrame) -> list:
             continue
 
         bandeira = BANDEIRA_POR_CLIENTE_FBL5N[cliente]
-        # Regra FBL5N: coluna Nº Autorização equivale ao código de autorização
+        # Regra FBL5N: coluna Nº Autorização equivale ao código de autorização (Geral/Numérico)
         auth_raw = _get_row_val(
             r,
             "Nº Autorização",
@@ -1142,7 +1171,7 @@ def _executar_validacao_baixa(
         set(grupos_adq.keys()) | set(grupos_fbl3n.keys()) | set(grupos_fbl5n.keys()),
         key=lambda x: (
             BANDEIRAS_ORDEM.index(x[0]) if x[0] in BANDEIRAS_ORDEM else 99,
-            x[1],
+            (0, int(x[1])) if x[1].isdigit() else (1, str(x[1])),
         ),
     )
 
@@ -2272,8 +2301,10 @@ def render_pagina_validacao_baixa():
         ])
         st.dataframe(df_regras, use_container_width=True, hide_index=True)
         st.caption(
-            "**Filtro de Status nas Adquirentes:** São consideradas apenas transações com status **Aprovado/Aprovada**, "
-            "**Confirmada/Confirmado**, **Transação executada com sucesso** e **Cancelada/Cancelado**. Demais status são desconsiderados."
+            "**Regras Aplicadas:** (1) **Status:** Considera apenas **Aprovado/Aprovada**, **Confirmada/Confirmado**, "
+            "**Transação executada com sucesso** e **Cancelada/Cancelado**. "
+            "(2) **Pagar.me Débito:** Transações com `payment_method` de débito e `installments` nulo/vazio ou `0` são consideradas automaticamente como **1 parcela**. "
+            "(3) **Cód. Autorização:** Tratado como **Geral/Numérico** (eliminando divergências de tipagem e zeros à esquerda)."
         )
 
     c1, c2, c3 = st.columns(3)
