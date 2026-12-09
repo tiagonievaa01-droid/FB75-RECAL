@@ -172,25 +172,39 @@ def _clean_digits(v) -> str:
 
 
 def _clean_auth(v) -> str:
-    """Normaliza código de autorização removendo espaços, .0 e zeros à esquerda."""
+    """
+    Normaliza código de autorização para o padrão de 6 dígitos com zero à esquerda:
+      - Remove espaços, decimais zerados (.0 / ,0 / .00) e notação científica.
+      - Se o código numérico tiver menos de 6 caracteres (ex.: perdeu zero à esquerda
+        ao ser convertido para número no Excel/SAP), completa com zeros à esquerda até 6 dígitos.
+      - Códigos zerados ('0', '000000') retornam '' (ausente/inválido).
+    """
     s = _safe_str(v)
     if not s:
         return ""
-    if s.endswith(".0") or s.endswith(",0"):
-        s = s[:-2]
+    s_sci = s.replace(",", ".")
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?[eE][+-]?\d+", s_sci):
+        try:
+            s = f"{int(Decimal(s_sci))}"
+        except Exception:
+            pass
+    s = re.sub(r"[.,]0+$", "", s)
     s = re.sub(r"\s+", "", s).upper()
-    stripped = s.lstrip("0")
-    return stripped if stripped else "0"
+    if not s or set(s) == {"0"}:
+        return ""
+    if s.isdigit() and len(s) < 6:
+        s = s.zfill(6)
+    return s
 
 
 def _parse_sap_float(v) -> float:
-    """Converte valores numéricos SAP e adquirentes (inclui sinal negativo à direita ex.: 1.250,00-)."""
+    """Converte valores numéricos SAP e adquirentes em qualquer formatação (BR, US, moeda, negativo à direita)."""
     if v is None:
         return 0.0
     if isinstance(v, (int, float)):
         val = float(v)
         return 0.0 if (math.isnan(val) or math.isinf(val)) else val
-    s = _safe_str(v).replace("R$", "").replace("BRL", "").strip()
+    s = _safe_str(v).replace("\xa0", " ").replace("R$", "").replace("BRL", "").strip()
     if not s:
         return 0.0
     neg = False
@@ -203,6 +217,13 @@ def _parse_sap_float(v) -> float:
     if s.startswith("(") and s.endswith(")"):
         neg = True
         s = s[1:-1].strip()
+    s_sci = s.replace(",", ".")
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?[eE][+-]?\d+", s_sci):
+        try:
+            num = float(s_sci)
+            return -abs(num) if neg else num
+        except Exception:
+            pass
     s = re.sub(r"[^0-9.,]", "", s)
     if not s:
         return 0.0
@@ -212,7 +233,13 @@ def _parse_sap_float(v) -> float:
         else:
             s = s.replace(",", "")
     elif "," in s:
-        s = s.replace(".", "").replace(",", ".")
+        if s.count(",") > 1:
+            s = s.replace(",", "")
+        else:
+            s = s.replace(",", ".")
+    elif "." in s:
+        if s.count(".") > 1:
+            s = s.replace(".", "")
     try:
         num = float(s)
         return -num if neg else num
@@ -224,6 +251,10 @@ def _parse_int_safe(v, default: int = 1) -> int:
     s = _safe_str(v)
     if not s:
         return default
+    sn = _norm_text(s)
+    if sn in ("A VISTA", "AVISTA", "DEBITO"):
+        return 1
+    s = re.sub(r"[.,]0+$", "", s.strip())
     m = re.search(r"\d+", s)
     if not m:
         return default
@@ -259,7 +290,7 @@ def _format_date_br(v, default_str: str = "") -> str:
             pass
 
     token = s.split(" ")[0].split("T")[0].strip()
-    m_br = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$", token)
+    m_br = re.match(r"^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$", token)
     if m_br:
         d, m, y = int(m_br.group(1)), int(m_br.group(2)), int(m_br.group(3))
         if y < 100:
@@ -269,7 +300,7 @@ def _format_date_br(v, default_str: str = "") -> str:
         except Exception:
             return default_str
 
-    m_iso = re.match(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$", token)
+    m_iso = re.match(r"^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$", token)
     if m_iso:
         y, m, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
         try:
@@ -302,7 +333,7 @@ def _norm_adquirente(acq) -> str:
     an = _norm_text(acq)
     if not an:
         return ""
-    if "GETNET" in an:
+    if "GETNET" in an or "GET NET" in an:
         return "GetNet"
     if "STONE" in an:
         return "Stone"
@@ -315,32 +346,48 @@ def _classify_status(raw_status) -> str:
     """
     Regra estrita de status das adquirentes:
     Considera APENAS:
-      - Aprovado / Aprovada -> 'Confirmada'
-      - Confirmada / Confirmado -> 'Confirmada'
-      - Transação executada com sucesso -> 'Confirmada'
-      - Cancelada / Cancelado -> 'Cancelada'
+      - Aprovado / Aprovada / Transação aprovada com sucesso / Confirmada /
+        Transação executada com sucesso -> 'Confirmada'
+      - Cancelada / Cancelado / Estornada / Estornado / Cancelada/Estornada -> 'Cancelada'
     Qualquer outro status fora desses retorna '' (não considerar).
     """
     st_norm = _norm_text(raw_status)
     if not st_norm:
         return ""
 
-    if st_norm in ("CANCELADO", "CANCELADA", "TRANSACAO CANCELADA", "VENDA CANCELADA"):
+    st_compact = re.sub(r"\s*/\s*", "/", st_norm)
+
+    if st_compact in (
+        "CANCELADO",
+        "CANCELADA",
+        "ESTORNADO",
+        "ESTORNADA",
+        "CANCELADA/ESTORNADA",
+        "CANCELADO/ESTORNADO",
+        "ESTORNADA/CANCELADA",
+        "ESTORNADO/CANCELADO",
+        "TRANSACAO CANCELADA",
+        "VENDA CANCELADA",
+        "TRANSACAO ESTORNADA",
+        "VENDA ESTORNADA",
+    ):
         return "Cancelada"
 
     if (
-        st_norm in (
+        st_compact in (
             "APROVADO",
             "APROVADA",
             "TRANSACAO APROVADA",
             "VENDA APROVADA",
+            "TRANSACAO APROVADA COM SUCESSO",
             "CONFIRMADO",
             "CONFIRMADA",
             "TRANSACAO CONFIRMADA",
             "VENDA CONFIRMADA",
             "TRANSACAO EXECUTADA COM SUCESSO",
         )
-        or "TRANSACAO EXECUTADA COM SUCESSO" in st_norm
+        or "TRANSACAO APROVADA COM SUCESSO" in st_compact
+        or "TRANSACAO EXECUTADA COM SUCESSO" in st_compact
     ):
         return "Confirmada"
 
@@ -567,14 +614,15 @@ def _extrair_adquirentes(
     pagarme_files: list,
 ) -> tuple[list, dict]:
     """
-    Extrai transações das adquirentes (GetNet, Stone, Pagar.me Filiais) considerando
-    ESTRITAMENTE os status:
-      - Aprovado / Aprovada
-      - Confirmada / Confirmado
-      - Transação executada com sucesso
-      - Cancelada / Cancelado
-    Qualquer registro fora desses status é desconsiderado.
-    Retorna (lista_itens_validos, stats_status).
+    Extrai transações das adquirentes (GetNet, Stone, Pagar.me Filiais) aplicando
+    as regras específicas de cada operadora:
+      - GetNet: Status 'Aprovada' ou 'Cancelada/Estornada', Valor Bruto, Parcelas,
+        Data/Hora da Venda (somente data) e Cód. Autorização (6 dígitos).
+      - Stone: Último Status, Código de Autorização (6 dígitos), Valor Bruto (conversão numérica),
+        N de Parcelas e Data da Venda (somente data).
+      - Pagar.me: Status 'Transação aprovada com sucesso' (e aprovadas/canceladas),
+        acquirer_message como Cód. Autorização (6 dígitos), installments vazio = débito
+        (considerar somente se houver data em paid_date, assumindo 1 parcela e data sem horas).
     """
     itens = []
     stats_status = {
@@ -641,7 +689,9 @@ def _extrair_adquirentes(
     # 2. Stone (Report)
     if df_stone is not None and not df_stone.empty:
         for idx, r in df_stone.iterrows():
-            st_class = _classify_status(_get_row_val(r, "ULTIMO STATUS", "STATUS", contains_keywords=["STATUS"]))
+            st_class = _classify_status(
+                _get_row_val(r, "ULTIMO STATUS", "ÚLTIMO STATUS", "STATUS DA TRANSAÇÃO", "STATUS", contains_keywords=["STATUS"])
+            )
             if not st_class:
                 stats_status["ignoradas_outros_status"] += 1
                 continue
@@ -665,7 +715,7 @@ def _extrair_adquirentes(
             )
             bandeira = _norm_brand(_get_row_val(r, "BANDEIRA", contains_keywords=["BANDEIRA"]))
             parcelas = _parse_int_safe(
-                _get_row_val(r, "N DE PARCELAS", "Nº DE PARCELAS", "PARCELAS", contains_keywords=["PARCELA"]),
+                _get_row_val(r, "N DE PARCELAS", "Nº DE PARCELAS", "N° DE PARCELAS", "PARCELAS", contains_keywords=["PARCELA"]),
                 default=1,
             )
             if not auth and valor <= 0:
@@ -698,48 +748,93 @@ def _extrair_adquirentes(
                 stats_status["ignoradas_outros_status"] += 1
                 continue
 
-            auth_acq = _clean_auth(_get_row_val(r, "Acquirer_Authorization_Code"))
-            auth_gen = _clean_auth(_get_row_val(r, "Authorization_Code"))
+            # Regra Pagar.me: installments vazio indica venda de débito.
+            # Quando installments vier vazio, considerar apenas registros com data válida
+            # na coluna paid_date (data da venda sem horas) e considerar como 1 parcela.
+            installments_raw = _get_row_val(
+                r,
+                "installments",
+                "Installments",
+                "Parcelas",
+                contains_keywords=["INSTALLMENT"],
+            )
+            if not installments_raw:
+                installments_raw = _get_row_val(r, contains_keywords=["PARCELA"])
+
+            paid_date_raw = _get_row_val(
+                r,
+                "paid_date",
+                "Paid_Date",
+                "paid_at",
+                "Paid_At",
+                contains_keywords=["PAID", "DATE"],
+            )
+            dt_paid = _format_date_br(paid_date_raw, "")
+
+            if not _safe_str(installments_raw):
+                if not dt_paid:
+                    stats_status["ignoradas_outros_status"] += 1
+                    continue
+                parcelas = 1
+                dt_venda = dt_paid
+            else:
+                parcelas = _parse_int_safe(installments_raw, default=1)
+                dt_venda = dt_paid
+                if not dt_venda:
+                    dt_venda = _format_date_br(
+                        _get_row_val(
+                            r,
+                            "Created_Date",
+                            "created_date",
+                            "date_created",
+                            "Data da Venda",
+                            "Data",
+                            contains_keywords=["CREATED"],
+                        ),
+                        "",
+                    )
+                if not dt_venda:
+                    dt_venda = _format_date_br(_get_row_val(r, contains_keywords=["DATA"]), "")
+
+            # Regra Pagar.me: coluna acquirer_message é o código de autorização
+            auth_msg = _clean_auth(
+                _get_row_val(r, "acquirer_message", "Acquirer_Message", contains_keywords=["ACQUIRER", "MESSAGE"])
+            )
+            auth_acq = _clean_auth(_get_row_val(r, "Acquirer_Authorization_Code", "acquirer_authorization_code"))
+            auth_gen = _clean_auth(_get_row_val(r, "Authorization_Code", "authorization_code"))
             auth_pt = _clean_auth(
                 _get_row_val(r, "Autorização", "Código de Autorização", contains_keywords=["AUTORIZ"])
             )
-            auth = ""
-            for cand in (auth_acq, auth_gen, auth_pt):
-                if cand and cand not in ("0", "00", "000000"):
-                    auth = cand
-                    break
-            if not auth:
-                auth = auth_acq or auth_gen or auth_pt
+            auth = auth_msg or auth_acq or auth_gen or auth_pt
 
-            dt_venda = _format_date_br(
-                _get_row_val(r, "Created_Date", "Data da Venda", "Data", contains_keywords=["DATE"]),
-                "",
-            )
-            if not dt_venda:
-                dt_venda = _format_date_br(_get_row_val(r, contains_keywords=["DATA"]), "")
-
-            paid_cents = abs(_parse_sap_float(_get_row_val(r, "Paid_Amount_In_Cents")))
-            amt_cents = abs(_parse_sap_float(_get_row_val(r, "Amount_In_Cents")))
+            paid_cents = abs(_parse_sap_float(_get_row_val(r, "Paid_Amount_In_Cents", "paid_amount_in_cents")))
+            amt_cents = abs(_parse_sap_float(_get_row_val(r, "Amount_In_Cents", "amount_in_cents")))
             if paid_cents > 0:
                 valor = round(paid_cents / 100.0, 2)
             elif amt_cents > 0:
                 valor = round(amt_cents / 100.0, 2)
             else:
                 valor = round(
-                    abs(_parse_sap_float(_get_row_val(r, "Amount", "Valor", "Valor Bruto", contains_keywords=["VALOR"]))),
+                    abs(
+                        _parse_sap_float(
+                            _get_row_val(
+                                r,
+                                "Paid_Amount",
+                                "paid_amount",
+                                "Amount",
+                                "amount",
+                                "Valor",
+                                "Valor Bruto",
+                                contains_keywords=["VALOR"],
+                            )
+                        )
+                    ),
                     2,
                 )
 
-            bandeira = _norm_brand(_get_row_val(r, "Card_Brand", "Bandeira", contains_keywords=["BRAND"]))
+            bandeira = _norm_brand(_get_row_val(r, "Card_Brand", "card_brand", "Bandeira", contains_keywords=["BRAND"]))
             if bandeira == "Outro":
                 bandeira = _norm_brand(_get_row_val(r, contains_keywords=["BANDEIRA"]))
-
-            parcelas = _parse_int_safe(
-                _get_row_val(r, "Installments", "Parcelas", contains_keywords=["INSTALLMENT"]),
-                default=1,
-            )
-            if parcelas == 1:
-                parcelas = _parse_int_safe(_get_row_val(r, contains_keywords=["PARCELA"]), default=1)
 
             if not auth and valor <= 0:
                 continue
@@ -768,9 +863,9 @@ def _extrair_fbl3n(df_fbl3n: pd.DataFrame) -> list:
     Extrai lançamentos da FBL3N nas contas de bandeiras (112023, 112025, 112026, 112028):
       - Coluna Conta -> Bandeira
       - Coluna Texto -> Adquirente (Getnet, Stone, Pagarme)
-      - Coluna Montante em moeda interna -> Valor
-      - Coluna Data do documento -> Data da venda/documento
-      - Coluna Referência -> Cód. de Autorização
+      - Coluna Montante em moeda interna -> Valor da parcela
+      - Coluna Data do documento -> Data da venda (sem horas)
+      - Coluna Referência -> Cód. de Autorização (normalizado para 6 dígitos)
     """
     itens = []
     if df_fbl3n is None or df_fbl3n.empty:
@@ -794,6 +889,7 @@ def _extrair_fbl3n(df_fbl3n: pd.DataFrame) -> list:
         texto_raw = _get_row_val(r, "Texto", "Text", contains_keywords=["TEXTO"])
         adq_texto = _norm_adquirente(texto_raw)
 
+        # Regra FBL3N: coluna Referência equivale ao código de autorização
         ref_raw = _get_row_val(
             r,
             "Referência",
@@ -801,8 +897,6 @@ def _extrair_fbl3n(df_fbl3n: pd.DataFrame) -> list:
             "Reference",
             contains_keywords=["REFERENC"],
         )
-        if not ref_raw:
-            ref_raw = _get_row_val(r, "Atribuição", "Atribuicao", contains_keywords=["ATRIBUIC"])
         auth = _clean_auth(ref_raw)
 
         dt_doc = _format_date_br(
@@ -833,6 +927,10 @@ def _extrair_fbl3n(df_fbl3n: pd.DataFrame) -> list:
             _get_row_val(r, "Nº documento", "N° documento", "Numero documento", "Document Number", contains_keywords=["DOCUMENTO"])
         )
 
+        # Ignora linhas de subtotal/total geradas pela exportação ALV do SAP
+        if not auth and not dt_doc and not num_doc:
+            continue
+
         itens.append({
             "linha": idx + 2,
             "conta": conta,
@@ -851,9 +949,9 @@ def _extrair_fbl5n(df_fbl5n: pd.DataFrame) -> list:
     """
     Extrai partidas da FBL5N nas contas cliente das bandeiras (123323, 123324, 123321, 123326):
       - Coluna Cliente (ou Conta) -> Bandeira
-      - Coluna Montante em moeda interna -> Valor
-      - Coluna Data documento -> Data da venda/documento
-      - Coluna Nº Autorização -> Cód. de Autorização
+      - Coluna Montante em moeda interna -> Valor da parcela
+      - Coluna Data do documento -> Data da venda (sem horas)
+      - Coluna Nº Autorização -> Cód. de Autorização (normalizado para 6 dígitos)
     """
     itens = []
     if df_fbl5n is None or df_fbl5n.empty:
@@ -875,6 +973,7 @@ def _extrair_fbl5n(df_fbl5n: pd.DataFrame) -> list:
             continue
 
         bandeira = BANDEIRA_POR_CLIENTE_FBL5N[cliente]
+        # Regra FBL5N: coluna Nº Autorização equivale ao código de autorização
         auth_raw = _get_row_val(
             r,
             "Nº Autorização",
@@ -888,22 +987,13 @@ def _extrair_fbl5n(df_fbl5n: pd.DataFrame) -> list:
             "Autorizacao",
             contains_keywords=["AUTORIZ"],
         )
-        if not auth_raw:
-            auth_raw = _get_row_val(
-                r,
-                "Atribuição",
-                "Atribuicao",
-                "Referência",
-                "Referencia",
-                contains_keywords=["ATRIBUIC"],
-            )
         auth = _clean_auth(auth_raw)
 
         dt_doc = _format_date_br(
             _get_row_val(
                 r,
-                "Data documento",
                 "Data do documento",
+                "Data documento",
                 "Data doc.",
                 "Document Date",
                 contains_keywords=["DATA", "DOC"],
@@ -926,6 +1016,10 @@ def _extrair_fbl5n(df_fbl5n: pd.DataFrame) -> list:
         num_doc = _safe_str(
             _get_row_val(r, "Nº documento", "N° documento", "Numero documento", "Document Number", contains_keywords=["DOCUMENTO"])
         )
+
+        # Ignora linhas de subtotal/total geradas pela exportação ALV do SAP
+        if not auth and not dt_doc and not num_doc:
+            continue
 
         itens.append({
             "linha": idx + 2,
@@ -2330,7 +2424,7 @@ def render_pagina_validacao_baixa():
             q_canc = stats_status.get("canceladas", 0)
             q_ign = stats_status.get("ignoradas_outros_status", 0)
             st.info(
-                f"ℹ️ Filtro de Status Adquirentes: **{q_conf}** Aprovadas/Confirmadas/Executadas com sucesso + "
+                f"ℹ️ Filtro de Status Adquirentes: **{q_conf}** Aprovadas/Confirmadas/Transação aprovada com sucesso + "
                 f"**{q_canc}** Canceladas consideradas na validação"
                 + (f" ({q_ign} linha(s) fora desses status foram desconsideradas)." if q_ign > 0 else ".")
             )
