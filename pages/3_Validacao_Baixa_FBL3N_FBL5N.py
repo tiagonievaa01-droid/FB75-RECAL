@@ -336,6 +336,29 @@ def _norm_brand(b) -> str:
     return bn
 
 
+def _is_texto_generico_sap(texto_raw: str) -> bool:
+    """
+    Identifica textos padrão/genéricos do SAP na coluna Texto da FBL3N
+    (ex.: 'Doc.conta do Razão Cartão de Crédito VI' ou semelhantes) que não
+    nomeiam uma adquirente específica e devem ser desconsiderados na validação,
+    priorizando Cód. Autorização, Bandeira, Valor e Parcelas.
+    """
+    tn = _norm_text(texto_raw)
+    if not tn:
+        return True
+    padroes_genericos = (
+        "DOC.CONTA",
+        "DOC CONTA",
+        "DOC. CONTA",
+        "CONTA DO RAZAO",
+        "CARTAO DE CREDITO",
+        "CARTAO DE DEBITO",
+        "CARTAO CREDITO",
+        "CARTAO DEBITO",
+    )
+    return any(p in tn for p in padroes_genericos)
+
+
 def _norm_adquirente(acq) -> str:
     an = _norm_text(acq)
     if not an:
@@ -346,7 +369,9 @@ def _norm_adquirente(acq) -> str:
         return "Stone"
     if "PAGAR" in an:
         return "Pagarme"
-    return _safe_str(acq)
+    if _is_texto_generico_sap(acq):
+        return ""
+    return ""
 
 
 def _classify_status(raw_status) -> str:
@@ -1233,11 +1258,7 @@ def _executar_validacao_baixa(
             if ga is None:
                 motivos.append("Ausente nos relatórios das Adquirentes (GetNet/Stone/Pagar.me)")
             else:
-                if not g3["adqs_texto"]:
-                    motivos.append(
-                        f"Coluna Texto da FBL3N ('{texto_3n_str}') não identifica a adquirente ({adq_str})"
-                    )
-                elif g3["adqs_texto"] != ga["adquirentes"]:
+                if g3["adqs_texto"] and g3["adqs_texto"] != ga["adquirentes"]:
                     motivos.append(
                         f"Texto FBL3N divergente (FBL3N: '{texto_3n_str}' vs Adquirente: '{adq_str}')"
                     )
@@ -1264,11 +1285,7 @@ def _executar_validacao_baixa(
             if ga is None:
                 motivos.append("Encontrado na FBL3N, mas ausente nos relatórios das Adquirentes (GetNet/Stone/Pagar.me)")
             else:
-                if not g3["adqs_texto"]:
-                    motivos.append(
-                        f"Coluna Texto da FBL3N ('{texto_3n_str}') não identifica a adquirente ({adq_str})"
-                    )
-                elif g3["adqs_texto"] != ga["adquirentes"]:
+                if g3["adqs_texto"] and g3["adqs_texto"] != ga["adquirentes"]:
                     motivos.append(
                         f"Texto FBL3N divergente (FBL3N: '{texto_3n_str}' vs Adquirente: '{adq_str}')"
                     )
@@ -1784,6 +1801,29 @@ def _gerar_docx_validacao(
                 ])
             build_styled_table(t2_headers, t2_rows, t2_widths, right_cols={7, 8, 9, 10}, center_cols={2, 3, 4, 5, 6, 11})
 
+        # Tabela de Divergências (quando houver)
+        if resultado["divergencias"]:
+            add_section_title(f"⚠️ Divergências Identificadas ({len(resultado['divergencias'])}) — Detalhamento e Motivo")
+            td_headers = [
+                "Bandeira", "Base SAP", "Adquirente", "Cód. Auth",
+                "Parc (A/3/5)", "Valor Adq.", "Total SAP", "Dif.", "Motivo da Divergência",
+            ]
+            td_widths = [0.72, 0.85, 0.82, 0.88, 0.82, 1.05, 1.05, 0.85, 3.75]
+            td_rows = []
+            for r in resultado["divergencias"]:
+                td_rows.append([
+                    r["Bandeira"],
+                    r["Base_SAP"],
+                    r["Adquirente"],
+                    r["Cod_Autorizacao"],
+                    f"{r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']}",
+                    _fmt_brl(r["Valor_Adquirente"]),
+                    _fmt_brl(r["Total_SAP"]),
+                    _fmt_brl(r["Dif_SAP_Adq"]),
+                    r["Motivo_Divergencia"],
+                ])
+            build_styled_table(td_headers, td_rows, td_widths, right_cols={5, 6, 7}, center_cols={1, 3, 4})
+
         # Tabela 3: Analítico por Código de Autorização
         add_section_title("3. Conferência Analítica por Código de Autorização")
         t3_headers = [
@@ -1949,6 +1989,7 @@ def _gerar_pdf_validacao(
     resultado: dict,
     usuario: str,
     arquivos_info: dict,
+    apenas_divergencias: bool = False,
 ) -> bytes:
     agora_str = datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")
     status_geral = (
@@ -2132,26 +2173,83 @@ def _gerar_pdf_validacao(
                 right_cols=[7, 8, 9, 10],
             ))
 
-        # Tabela 3
-        story.append(Paragraph("3. Conferência Analítica por Código de Autorização", st_sec))
-        t3 = [[
-            "Bandeira", "Base SAP", "Adquirente", "Texto 3N", "Cód. Auth", "Dt. Venda", "Dt. SAP",
-            "Parc (A/3/5)", "Valor Adq.", "Total SAP", "Status",
-        ]]
-        for r in (resultado["conciliados"] + resultado["divergencias"]):
-            dt_sap = r["Data_Doc_FBL3N"] if r["Data_Doc_FBL3N"] != "-" else r["Data_Doc_FBL5N"]
-            t3.append([
-                r["Bandeira"], r["Base_SAP"], r["Adquirente"], r["Texto_FBL3N"], r["Cod_Autorizacao"],
-                r["Data_Venda_Adq"], dt_sap,
-                f"{r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']}",
-                _fmt_brl(r["Valor_Adquirente"]), _fmt_brl(r["Total_SAP"]),
-                "100% OK" if r["Status"].startswith("100%") else "DIVERGENTE",
-            ])
-        story.append(make_pdf_table(
-            t3,
-            [18 * mm, 22 * mm, 21 * mm, 21 * mm, 24 * mm, 21 * mm, 21 * mm, 21 * mm, 30 * mm, 30 * mm, 44 * mm],
-            right_cols=[8, 9],
-        ))
+        # Tabela dedicada de Divergências (quando houver)
+        if resultado["divergencias"]:
+            st_cell_div = ParagraphStyle(
+                "SINCellDiv",
+                parent=styles["Normal"],
+                fontName="Helvetica",
+                fontSize=6.8,
+                leading=8.2,
+                textColor=colors.HexColor("#7F1D1D"),
+            )
+            story.append(Paragraph(
+                f"Divergências Identificadas ({len(resultado['divergencias'])}) — Detalhamento e Motivo",
+                st_sec,
+            ))
+            td = [[
+                "Bandeira", "Base SAP", "Adquirente", "Cód. Auth",
+                "Parc (A/3/5)", "Valor Adq.", "Total SAP", "Dif.", "Motivo da Divergência",
+            ]]
+            for r in resultado["divergencias"]:
+                td.append([
+                    r["Bandeira"],
+                    r["Base_SAP"],
+                    r["Adquirente"],
+                    r["Cod_Autorizacao"],
+                    f"{r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']}",
+                    _fmt_brl(r["Valor_Adquirente"]),
+                    _fmt_brl(r["Total_SAP"]),
+                    _fmt_brl(r["Dif_SAP_Adq"]),
+                    Paragraph(xml_escape(str(r["Motivo_Divergencia"])), st_cell_div),
+                ])
+            tbl_div = Table(
+                td,
+                colWidths=[18 * mm, 23 * mm, 21 * mm, 23 * mm, 20 * mm, 26 * mm, 26 * mm, 21 * mm, 95 * mm],
+                repeatRows=1,
+            )
+            ts_div = [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#C20019")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, 0), 7.2),
+                ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 1), (-1, -1), 7.0),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#FCA5A5")),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 3.5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
+                ("ALIGN", (5, 0), (7, -1), "RIGHT"),
+            ]
+            for r_idx in range(1, len(td)):
+                bg_d = "#FEF2F2" if r_idx % 2 == 1 else "#FFF5F5"
+                ts_div.append(("BACKGROUND", (0, r_idx), (-1, r_idx), colors.HexColor(bg_d)))
+            tbl_div.setStyle(TableStyle(ts_div))
+            story.append(tbl_div)
+
+        # Tabela 3 (omitida apenas quando exportando PDF exclusivo de divergências)
+        if not apenas_divergencias:
+            story.append(Paragraph("3. Conferência Analítica por Código de Autorização", st_sec))
+            t3 = [[
+                "Bandeira", "Base SAP", "Adquirente", "Texto 3N", "Cód. Auth", "Dt. Venda", "Dt. SAP",
+                "Parc (A/3/5)", "Valor Adq.", "Total SAP", "Status",
+            ]]
+            for r in (resultado["conciliados"] + resultado["divergencias"]):
+                dt_sap = r["Data_Doc_FBL3N"] if r["Data_Doc_FBL3N"] != "-" else r["Data_Doc_FBL5N"]
+                t3.append([
+                    r["Bandeira"], r["Base_SAP"], r["Adquirente"], r["Texto_FBL3N"], r["Cod_Autorizacao"],
+                    r["Data_Venda_Adq"], dt_sap,
+                    f"{r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']}",
+                    _fmt_brl(r["Valor_Adquirente"]), _fmt_brl(r["Total_SAP"]),
+                    "100% OK" if r["Status"].startswith("100%") else "DIVERGENTE",
+                ])
+            story.append(make_pdf_table(
+                t3,
+                [18 * mm, 22 * mm, 21 * mm, 21 * mm, 24 * mm, 21 * mm, 21 * mm, 21 * mm, 30 * mm, 30 * mm, 44 * mm],
+                right_cols=[8, 9],
+            ))
 
         story.append(Spacer(1, 6 * mm))
         arq_desc = " | ".join(f"{k}: {v}" for k, v in arquivos_info.items() if v)
@@ -2192,6 +2290,17 @@ def _gerar_pdf_fallback_nativo(
             f"{str(r['Parcelas_Adq'])+'/'+str(r['Parcelas_FBL3N'])+'/'+str(r['Parcelas_FBL5N']):<12} "
             f"{_fmt_brl(r['Valor_Adquirentes']):>15} {_fmt_brl(r['Montante_FBL3N']):>15} {_fmt_brl(r['Montante_FBL5N']):>15} {_fmt_brl(r['Total_SAP']):>15}  {r['Status']}",
         ))
+
+    if resultado["divergencias"]:
+        linhas.append(("N", ""))
+        linhas.append(("B", f"DIVERGENCIAS IDENTIFICADAS ({len(resultado['divergencias'])})"))
+        for r in resultado["divergencias"]:
+            linhas.append((
+                "B",
+                f"[{r['Bandeira']}] Auth: {r['Cod_Autorizacao']} | Base: {r['Base_SAP']} | Adq: {r['Adquirente']} | "
+                f"Parc: {r['Parcelas_Adq']}/{r['Linhas_FBL3N']}/{r['Linhas_FBL5N']} | Adq: {_fmt_brl(r['Valor_Adquirente'])} | SAP: {_fmt_brl(r['Total_SAP'])}",
+            ))
+            linhas.append(("N", f"   Motivo: {r['Motivo_Divergencia'][:112]}"))
 
     linhas.append(("N", ""))
     linhas.append(("B", "2. CONFERENCIA ANALITICA POR CODIGO DE AUTORIZACAO"))
@@ -2309,7 +2418,8 @@ def render_pagina_validacao_baixa():
             "**Regras Aplicadas:** (1) **Status:** Considera apenas **Aprovado/Aprovada**, **Confirmada/Confirmado**, "
             "**Transação executada com sucesso** e **Cancelada/Cancelado**. "
             "(2) **Pagar.me Débito:** Transações com `payment_method` de débito e `installments` nulo/vazio ou `0` são consideradas automaticamente como **1 parcela**. "
-            "(3) **Cód. Autorização:** Tratado como **Geral/Numérico** (eliminando divergências de tipagem e zeros à esquerda)."
+            "(3) **Cód. Autorização:** Tratado como **Geral/Numérico** (eliminando divergências de tipagem e zeros à esquerda). "
+            "(4) **Texto FBL3N:** Textos genéricos padrão do SAP (como `'Doc.conta do Razão Cartão de Crédito...'` ou semelhantes) são desconsiderados, priorizando **Cód. Autorização, Bandeira, Valor e Parcelas**."
         )
 
     c1, c2, c3 = st.columns(3)
@@ -2347,10 +2457,9 @@ def render_pagina_validacao_baixa():
             accept_multiple_files=True,
             key="vb_pagarme_files",
         )
-        permitir_export_parcial = st.checkbox(
-            "Habilitar exportação PDF/DOCX mesmo se houver divergências",
-            value=False,
-            key="vb_chk_parcial",
+        st.caption(
+            "📄 A exportação em **PDF** e **Word (.docx)** fica sempre habilitada após a validação — "
+            "tanto com **100% conciliado** quanto caso existam **divergências**."
         )
 
     if st.button("Validar Baixa (Adquirentes × [FBL3N ⊕ FBL5N])", type="primary", key="vb_btn_validar"):
@@ -2491,34 +2600,37 @@ def render_pagina_validacao_baixa():
             delta=_fmt_brl(tot["dif_sap_adq"]) if tot["dif_sap_adq"] else "0,00",
         )
 
-        # Exportação PDF e DOCX quando 100% conciliado (ou quando habilitado manualmente)
-        if resultado["tudo_100_porcento"] or permitir_export_parcial:
-            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
-            pdf_bytes = _gerar_pdf_validacao(resultado, usuario_atual, arquivos_info)
-            docx_bytes = _gerar_docx_validacao(resultado, usuario_atual, arquivos_info)
+        # Exportação PDF e DOCX sempre disponível (100% conciliado ou com divergências)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+        pdf_bytes = _gerar_pdf_validacao(resultado, usuario_atual, arquivos_info)
+        docx_bytes = _gerar_docx_validacao(resultado, usuario_atual, arquivos_info)
 
-            st.markdown("### 📤 Exportar Relatório de Validação (PDF e DOCX)")
-            col_dl1, col_dl2 = st.columns(2)
-            with col_dl1:
-                st.download_button(
-                    label="📄 Exportar Relatório Completo em PDF (.pdf)",
-                    data=pdf_bytes,
-                    file_name=f"Validacao_Baixa_FBL3N_FBL5N_{stamp}.pdf",
-                    mime="application/pdf",
-                    type="primary",
-                    use_container_width=True,
-                    key="vb_dl_pdf",
-                )
-            with col_dl2:
-                st.download_button(
-                    label="📝 Exportar Relatório Completo em Word (.docx)",
-                    data=docx_bytes,
-                    file_name=f"Validacao_Baixa_FBL3N_FBL5N_{stamp}.docx",
-                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    type="primary",
-                    use_container_width=True,
-                    key="vb_dl_docx",
-                )
+        st.markdown("### 📤 Exportar Relatório de Validação (PDF e DOCX)")
+        col_dl1, col_dl2 = st.columns(2)
+        with col_dl1:
+            st.download_button(
+                label=(
+                    "📄 Exportar Relatório Completo em PDF (.pdf)"
+                    if resultado["tudo_100_porcento"]
+                    else f"📄 Exportar Relatório com Divergências ({len(resultado['divergencias'])}) em PDF (.pdf)"
+                ),
+                data=pdf_bytes,
+                file_name=f"Validacao_Baixa_FBL3N_FBL5N_{stamp}.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True,
+                key="vb_dl_pdf",
+            )
+        with col_dl2:
+            st.download_button(
+                label="📝 Exportar Relatório Completo em Word (.docx)",
+                data=docx_bytes,
+                file_name=f"Validacao_Baixa_FBL3N_FBL5N_{stamp}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                type="primary",
+                use_container_width=True,
+                key="vb_dl_docx",
+            )
 
         tab_resumo, tab_ok, tab_div = st.tabs([
             "📊 Fechamento por Bandeira & Adquirente",
@@ -2544,6 +2656,20 @@ def render_pagina_validacao_baixa():
 
         with tab_div:
             if resultado["divergencias"]:
+                pdf_div_bytes = _gerar_pdf_validacao(
+                    resultado,
+                    usuario_atual,
+                    arquivos_info,
+                    apenas_divergencias=True,
+                )
+                st.download_button(
+                    label=f"📄 Exportar Divergências ({len(resultado['divergencias'])}) em PDF (.pdf)",
+                    data=pdf_div_bytes,
+                    file_name=f"Divergencias_Validacao_FBL3N_FBL5N_{stamp}.pdf",
+                    mime="application/pdf",
+                    type="primary",
+                    key="vb_dl_pdf_div",
+                )
                 st.dataframe(pd.DataFrame(resultado["divergencias"]), use_container_width=True, hide_index=True)
             else:
                 st.success("Nenhuma divergência encontrada! FBL3N, FBL5N e Adquirentes estão 100% conciliados.")
