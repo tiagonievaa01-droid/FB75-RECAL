@@ -4,7 +4,7 @@ import streamlit as st
 
 
 def _encontrar_logo(preferencia: tuple[str, ...]) -> str | None:
-    """Localiza o arquivo oficial de logo da S.I.N. no repositório."""
+    """Localiza o arquivo oficial de logo ou padronagem da S.I.N. no repositório."""
     for raiz, pastas, arquivos in os.walk("."):
         pastas[:] = [p for p in pastas if not p.startswith(".")]
         mapa = {a.lower(): os.path.join(raiz, a) for a in arquivos}
@@ -14,11 +14,50 @@ def _encontrar_logo(preferencia: tuple[str, ...]) -> str | None:
     return None
 
 
+def obter_fundo_sin_css() -> str:
+    """
+    Retorna a URL CSS (data URI) da padronagem 'fundo sin.png' do repositório,
+    conforme o Brandbook S.I.N. (p. 53-54: Padronagem em formato horizontal na última coluna).
+    """
+    caminho = _encontrar_logo(
+        (
+            "fundo sin.png",
+            "fundo_sin.png",
+            "fundo-sin.png",
+            "fundosin.png",
+            "fundo sin.jpg",
+            "fundo sin.jpeg",
+            "fundo sin.webp",
+            "fundo sin.svg",
+        )
+    )
+    if caminho:
+        ext = os.path.splitext(caminho)[1].lower().replace(".", "")
+        mime = (
+            "svg+xml"
+            if ext == "svg"
+            else ("jpeg" if ext in ("jpg", "jpeg") else ("webp" if ext == "webp" else "png"))
+        )
+        with open(caminho, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("utf-8")
+        return f'url("data:image/{mime};base64,{b64}")'
+
+    # Fallback vetorial geométrico fiel ao Shield S.I.N. em Laranja (#ED8C00)
+    return (
+        'url("data:image/svg+xml,%3Csvg width=\'72\' height=\'72\' viewBox=\'0 0 72 72\' '
+        'xmlns=\'http://www.w3.org/2000/svg\'%3E%3Cpath d=\'M36 8 L50 22 C55 27 55 35 50 40 '
+        'L26 64 C16 64 8 56 8 46 C8 40 11 35 16 30 L36 8 Z\' fill=\'none\' stroke=\'%23ED8C00\' '
+        'stroke-width=\'2.4\'/%3E%3Cpath d=\'M36 64 L22 50 C17 45 17 37 22 32 L46 8 C56 8 64 16 '
+        '64 26 C64 32 61 37 56 42 L36 64 Z\' fill=\'none\' stroke=\'%23ED8C00\' '
+        'stroke-width=\'2.4\'/%3E%3C/svg%3E")'
+    )
+
+
 def obter_logo_sin_html(altura_px: int = 48, variante: str = "colorido") -> str:
     """
-    Retorna o HTML do logotipo S.I.N. conforme o Brandbook (p. 25 e p. 44):
+    Retorna o HTML do logotipo S.I.N. conforme o Brandbook (p. 25, 27 e 44):
     - 'colorido': versão Prioritária horizontal (sobre fundos claros/brancos)
-    - 'branco': versão Auxiliar 1 horizontal (sobre fundos escuros/coloridos)
+    - 'branco': versão Auxiliar 1 horizontal (sobre fundos escuros/coloridos, como o Azul S.I.N.)
     """
     if variante == "branco":
         preferencia = ("s.i.n.-logo-rgb-branco.png", "s.i.n.-logo-rgb-colorido.png")
@@ -44,7 +83,7 @@ def obter_logo_sin_html(altura_px: int = 48, variante: str = "colorido") -> str:
             '<path d="M50 8 L66 24 C72 30 72 40 66 46 L38 74 C26 74 16 64 16 52 C16 45 19 39 24 34 L50 8 Z" fill="#FFFFFF"/>'
             '<path d="M23 54 L38 69 L52 55 L64 67 C52 79 33 79 21 67 C18 63 20 57 23 54 Z" fill="#D8D4D7"/>'
             '<path d="M50 82 L34 66 C28 60 28 50 34 44 L62 16 C74 16 84 26 84 38 C84 45 81 51 76 56 L50 82 Z" fill="#FFFFFF"/>'
-            '<rect x="41" y="36" width="18" height="18" transform="rotate(45 50 45)" fill="#22262F"/>'
+            '<rect x="41" y="36" width="18" height="18" transform="rotate(45 50 45)" fill="#00629D"/>'
             '<text x="102" y="61" font-family="Aller, Trebuchet MS, sans-serif" font-size="46" font-weight="800" fill="#FFFFFF" letter-spacing="1.5">S.I.N.</text>'
             "</svg>"
         )
@@ -313,78 +352,106 @@ SIN_CSS = """
     }
 
     /* =========================================================================
-       CABEÇALHO EXECUTIVO COM PADRONAGEM GEOMÉTRICA S.I.N.
+       FAIXA INSTITUCIONAL DE TÍTULO (AZUL S.I.N. #00629D + LOGO BRANCO + FUNDO SIN)
        ========================================================================= */
-    .sin-header-card {
-        background: #FFFFFF !important;
-        border-radius: 16px !important;
-        padding: 22px 28px !important;
-        margin-bottom: 16px !important;
-        box-shadow: 0 8px 28px rgba(84, 88, 96, 0.07) !important;
-        border: 1px solid #D8D4D7 !important;
-        border-top: 4px solid #ED8C00 !important;
-        border-bottom: 1px solid #D8D4D7 !important;
+    .sin-brand-banner {
         position: relative;
+        background: linear-gradient(90deg, #00558C 0%, #00629D 100%) !important;
+        color: #FFFFFF !important;
+        border-radius: 14px 14px 0 0 !important;
         overflow: hidden;
+        box-shadow: 0 8px 26px rgba(0, 85, 140, 0.16) !important;
     }
-    .sin-header-pattern {
+    .sin-brand-pattern {
         position: absolute;
-        top: 0;
+        top: 6px;
         right: 0;
-        bottom: 0;
-        width: 240px;
-        opacity: 0.07;
+        bottom: 6px;
+        width: 24%;
+        min-width: 150px;
+        max-width: 280px;
+        background-size: auto 100%;
+        background-repeat: repeat-x;
+        background-position: right center;
+        opacity: 0.95;
         pointer-events: none;
-        background-image: url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M30 6 L42 18 C46 22 46 28 42 32 L22 52 C14 52 8 46 8 38 C8 33 10 29 14 25 L30 6 Z' fill='none' stroke='%23ED8C00' stroke-width='2'/%3E%3Cpath d='M30 54 L18 42 C14 38 14 32 18 28 L38 8 C46 8 52 14 52 22 C52 27 50 31 46 35 L30 54 Z' fill='none' stroke='%2300629D' stroke-width='2'/%3E%3C/svg%3E");
+        -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 58%);
+        mask-image: linear-gradient(90deg, transparent 0%, #000 58%);
     }
-    .sin-header-flex {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 24px;
+    .sin-brand-inner {
         position: relative;
         z-index: 1;
+        padding: 24px 32px 26px 32px;
+        display: flex;
+        align-items: center;
+        gap: 28px;
+        flex-wrap: wrap;
+        padding-right: clamp(140px, 22%, 260px);
     }
-    .sin-header-text {
+    .sin-brand-logo {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+    }
+    .sin-brand-sep {
+        width: 1px;
+        align-self: stretch;
+        min-height: 46px;
+        background-color: rgba(255, 255, 255, 0.35);
+        flex: 0 0 auto;
+    }
+    .sin-brand-text {
         flex: 1 1 auto;
         min-width: 0;
     }
-    .sin-header-logo {
-        flex-shrink: 0;
-        padding: 4px 6px;
-    }
-    @media (max-width: 768px) {
-        .sin-header-flex {
-            flex-wrap: wrap;
-        }
-    }
-    .sin-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        background-color: rgba(237, 140, 0, 0.10);
-        color: #B86B00;
-        border: 1px solid rgba(237, 140, 0, 0.45);
-        font-size: 11px;
+    .sin-brand-badge {
+        display: inline-block;
+        font-size: 10.5px;
         font-weight: 700;
-        letter-spacing: 0.8px;
-        padding: 4px 12px;
-        border-radius: 999px;
+        letter-spacing: 0.9px;
         text-transform: uppercase;
-        margin-bottom: 10px;
+        color: #FFFFFF !important;
+        background-color: rgba(255, 255, 255, 0.13);
+        border: 1px solid rgba(255, 255, 255, 0.26);
+        padding: 3px 10px;
+        border-radius: 999px;
+        margin-bottom: 8px;
     }
     .sin-title {
-        color: #545860 !important;
-        font-size: 24px !important;
+        color: #FFFFFF !important;
+        font-size: clamp(23px, 2.6vw, 32px) !important;
         font-weight: 800 !important;
         margin: 0 !important;
-        line-height: 1.25 !important;
+        line-height: 1.15 !important;
+        letter-spacing: -0.2px;
     }
     .sin-subtitle {
-        color: #6E737D !important;
-        font-size: 14px !important;
+        color: rgba(255, 255, 255, 0.86) !important;
+        font-size: 14.5px !important;
+        font-weight: 400 !important;
         margin: 6px 0 0 0 !important;
         line-height: 1.45 !important;
+    }
+    .sin-brand-stripe {
+        height: 6px;
+        width: 100%;
+        border-radius: 0 0 14px 14px !important;
+        margin-bottom: 18px !important;
+        background: linear-gradient(90deg, #ED8C00 0% 62%, #C20019 62% 100%) !important;
+        box-shadow: 0 4px 14px rgba(84, 88, 96, 0.08);
+    }
+    @media (max-width: 768px) {
+        .sin-brand-inner {
+            padding: 20px 20px 22px 20px;
+            gap: 16px;
+        }
+        .sin-brand-sep {
+            display: none;
+        }
+        .sin-brand-pattern {
+            width: 110px;
+            opacity: 0.45;
+        }
     }
 
     /* =========================================================================
@@ -587,57 +654,57 @@ SIN_CSS = """
         background-color: #FFFFFF !important;
     }
 
-/* Corrige quebra de linha nos labels dos uploaders e checkboxes em colunas */
-html body [data-testid="column"],
-html body [data-testid="stColumn"] {
-    min-width: 0 !important;
-}
-html body [data-testid="stWidgetLabel"],
-html body [data-testid="stWidgetLabel"] p,
-html body [data-testid="stWidgetLabel"] label,
-html body section[data-testid="stFileUploader"] label {
-    white-space: normal !important;
-    overflow-wrap: break-word !important;
-    word-break: break-word !important;
-    max-width: 100% !important;
-    min-width: 0 !important;
-    line-height: 1.35 !important;
-}
-
-/* Mantém os quadros de Upload alinhados mesmo quando um rótulo tem 2 linhas e o vizinho 1 */
-html body section[data-testid="stFileUploader"] [data-testid="stWidgetLabel"] {
-    min-height: 2.9em;
-    display: flex;
-    align-items: flex-end;
-}
-
-/* Evita corte com "..." no checkbox da Coluna 3 */
-html body [data-testid="stCheckbox"] label p {
-    white-space: normal !important;
-    overflow: visible !important;
-    text-overflow: unset !important;
-    line-height: 1.35 !important;
-}
-    /* Rodapé Institucional e Base das Páginas em Vermelho S.I.N. (#C20019) */
-html body .stApp,
-html body [data-testid="stAppViewContainer"] {
-    border-bottom: 5px solid #C20019 !important;
-}
-
-.sin-footer {
-    margin-top: 40px !important;
-    padding: 14px 22px !important;
-    background: linear-gradient(90deg, #C20019 0%, #9E0014 100%) !important;
-    border-top: 3px solid #8E0012 !important;
-    border-radius: 12px !important;
-    text-align: center !important;
-    color: #FFFFFF !important;
-    font-size: 12.5px !important;
-    font-weight: 700 !important;
-    letter-spacing: 0.4px !important;
-    box-shadow: 0 6px 18px rgba(194, 0, 25, 0.22) !important;
+    /* Corrige quebra de linha nos labels dos uploaders e checkboxes em colunas */
+    html body [data-testid="column"],
+    html body [data-testid="stColumn"] {
+        min-width: 0 !important;
+    }
+    html body [data-testid="stWidgetLabel"],
+    html body [data-testid="stWidgetLabel"] p,
+    html body [data-testid="stWidgetLabel"] label,
+    html body section[data-testid="stFileUploader"] label {
+        white-space: normal !important;
+        overflow-wrap: break-word !important;
+        word-break: break-word !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        line-height: 1.35 !important;
     }
 
+    /* Mantém os quadros de Upload alinhados mesmo quando um rótulo tem 2 linhas e o vizinho 1 */
+    html body section[data-testid="stFileUploader"] [data-testid="stWidgetLabel"] {
+        min-height: 2.9em;
+        display: flex;
+        align-items: flex-end;
+    }
+
+    /* Evita corte com "..." no checkbox da Coluna 3 */
+    html body [data-testid="stCheckbox"] label p {
+        white-space: normal !important;
+        overflow: visible !important;
+        text-overflow: unset !important;
+        line-height: 1.35 !important;
+    }
+
+    /* Rodapé Institucional e Base das Páginas em Vermelho S.I.N. (#C20019) */
+    html body .stApp,
+    html body [data-testid="stAppViewContainer"] {
+        border-bottom: 5px solid #C20019 !important;
+    }
+
+    .sin-footer {
+        margin-top: 40px !important;
+        padding: 14px 22px !important;
+        background: linear-gradient(90deg, #C20019 0%, #9E0014 100%) !important;
+        border-top: 3px solid #8E0012 !important;
+        border-radius: 12px !important;
+        text-align: center !important;
+        color: #FFFFFF !important;
+        font-size: 12.5px !important;
+        font-weight: 700 !important;
+        letter-spacing: 0.4px !important;
+        box-shadow: 0 6px 18px rgba(194, 0, 25, 0.22) !important;
+    }
 </style>
 """
 
@@ -685,23 +752,28 @@ def renderizar_stepper_sin(etapas: list[str] | None = None, etapa_ativa: int = 1
 def renderizar_cabecalho_sin(
     titulo: str = "S.I.N. Portal • Automação Contas a Receber",
     subtitulo: str = "Conciliação e conferência financeira corporativa",
-    badge: str = "S.I.N. Implant System • Contas a Receber",
+    badge: str = "",
     mostrar_stepper: bool = True,
 ):
-    logo_colorido = obter_logo_sin_html(altura_px=54, variante="colorido")
+    logo_branco = obter_logo_sin_html(altura_px=52, variante="branco")
+    fundo_pattern_css = obter_fundo_sin_css()
+    badge_html = f'<span class="sin-brand-badge">{badge}</span>' if badge else ""
+
     html = "\n".join(
         [
-            '<div class="sin-header-card">',
-            '<div class="sin-header-pattern"></div>',
-            '<div class="sin-header-flex">',
-            '<div class="sin-header-text">',
-            f'<span class="sin-badge">{badge}</span>',
+            '<div class="sin-brand-banner">',
+            f'<div class="sin-brand-pattern" aria-hidden="true" style="background-image: {fundo_pattern_css};"></div>',
+            '<div class="sin-brand-inner">',
+            f'<div class="sin-brand-logo">{logo_branco}</div>',
+            '<div class="sin-brand-sep" aria-hidden="true"></div>',
+            '<div class="sin-brand-text">',
+            badge_html,
             f'<h1 class="sin-title">{titulo}</h1>',
             f'<p class="sin-subtitle">{subtitulo}</p>',
             "</div>",
-            f'<div class="sin-header-logo">{logo_colorido}</div>',
             "</div>",
             "</div>",
+            '<div class="sin-brand-stripe"></div>',
         ]
     )
     st.markdown(html, unsafe_allow_html=True)
