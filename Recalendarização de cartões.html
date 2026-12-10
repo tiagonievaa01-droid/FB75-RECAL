@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recalendarização de cartões</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: ferramenta de trabalho, calma e precisa, para usar a dois (gestora + analista)
+   IDEA: um roteiro de fechamento de escritório: passos numerados, cada um com seu carimbo de "feito"
+   PICTURE: a própria lista de tarefas de massa, com botões de copiar e barra de progresso
+   COLOUR and TYPE: pedra #e7e4df, preto, tijolo #c8371e, painéis brancos; Schibsted Grotesk
+   LAYOUT: uma coluna de passos; tabelas largas em .scroll */
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--panel:light-dark(#fff,#211e1b);--ink:light-dark(#141210,#eeeae4);--mute:light-dark(#5f5a53,#a39d94);--line:light-dark(#d4cfc7,#3a3530);--acc:#c8371e;--ok:light-dark(#1f7a43,#5cc48a);--warn:light-dark(#9a6200,#e0a640)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 'Schibsted Grotesk',system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1160px;margin:0 auto;padding:clamp(20px,4vw,48px) max(4vw,16px) 80px}
+h1{font-size:clamp(30px,4.4vw,44px);line-height:1.05;margin:0 0 8px;text-wrap:balance;font-weight:700}
+.lead{color:var(--mute);max-width:70ch;margin:0 0 24px}
+.step{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:clamp(18px,3vw,28px);margin:0 0 16px;position:relative}
+.step.locked{opacity:.45;pointer-events:none}
+.step h2{font-size:21px;margin:0 0 4px;display:flex;gap:12px;align-items:baseline}
+.n{display:inline-grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--ink);color:var(--panel);font-size:15px;flex:none}
+.step.done .n{background:var(--ok)}
+.step p.h{color:var(--mute);margin:0 0 14px;max-width:75ch}
+.drop{display:block;border:2px dashed var(--line);border-radius:8px;padding:22px;text-align:center;cursor:pointer;color:var(--mute)}
+.drop.over{border-color:var(--acc);color:var(--ink)}
+.drop input{display:none}
+.files{font-size:14px;color:var(--mute);margin-top:8px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:8px 0 14px}
+.kpi{border-top:3px solid var(--ink);padding-top:8px}.kpi b{display:block;font-size:clamp(24px,3vw,32px);line-height:1.1}.kpi span{font-size:14px;color:var(--mute)}
+.kpi.acc{border-color:var(--acc)}
+button,.btn{font:inherit;font-size:15px;min-height:44px;padding:0 16px;border-radius:6px;border:1px solid var(--ink);background:var(--ink);color:var(--panel);cursor:pointer}
+button.ghost{background:transparent;color:var(--ink)}
+button.sm{min-height:34px;font-size:13px;padding:0 10px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+label.opt{display:flex;gap:10px;align-items:flex-start;padding:12px;border:1px solid var(--line);border-radius:8px;cursor:pointer;flex:1 1 280px}
+label.opt input{margin-top:5px;width:18px;height:18px}
+input[type=text]{font:inherit;font-size:16px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink)}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:8px;max-height:560px;overflow-y:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}
+th{position:sticky;top:0;background:var(--panel);font-weight:500;color:var(--mute);z-index:1}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.feito td{color:var(--mute);text-decoration:line-through;text-decoration-color:var(--line)}
+tr.feito td.ck,tr.feito td.ac{text-decoration:none}
+.docs{white-space:normal;max-width:360px;font-size:13px;color:var(--mute)}.docs summary{cursor:pointer}
+.bar.sm{height:6px;width:120px;margin:2px 0}.bar{height:10px;background:var(--line);border-radius:5px;overflow:hidden;margin:6px 0 4px}.bar i{display:block;height:100%;background:var(--ok);width:0;transition:width .3s}
+.tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:10px;border:1px solid currentColor}
+.t-ok{color:var(--ok)}.t-warn{color:var(--warn)}.t-err{color:var(--acc)}
+.howto{background:var(--bg);border-radius:8px;padding:12px 16px;margin:0 0 14px;font-size:15px}
+.howto ol{margin:4px 0;padding-left:20px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:6px;opacity:0;transition:opacity .2s;pointer-events:none;font-size:14px}
+.toast.on{opacity:1}
+dialog{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);max-width:min(560px,92vw)}
+dialog textarea{width:100%;height:220px;font:13px/1.4 ui-monospace,monospace}
+.small{font-size:13px;color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:600px){table{font-size:13px}}
+tr.prox td{background:light-dark(#fff4e8,#2e2218)}tr.prox td:first-child{box-shadow:inset 4px 0 0 var(--acc)}
+tr.flash td{background:light-dark(#ffe2c4,#4a2e18)}
+.onde{position:sticky;top:0;z-index:3;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:8px;padding:10px 14px;margin:10px 0 16px}
+.top{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center}
+h3{margin:22px 0 8px}
+.alerta{margin:10px 0 0;padding:10px 14px;border-radius:8px;border:1px solid var(--warn);color:var(--ink);background:light-dark(#fff6e0,#2e2614);font-size:14px}.alerta.info{border-color:var(--line);background:var(--bg)}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+<div class="wrap">
+<h1>Recalendarização de cartões</h1>
+<p class="lead">Roteiro para recalendarizar as vendas do link que entraram no razão como "Crédito de cliente". Os arquivos são lidos só no navegador; o que fica salvo é o resultado do lote e o progresso, compartilhado entre quem usa a página.</p>
+
+<section class="step" id="lotesSec">
+<div class="top"><h2 style="margin:0">Lotes <span id="dbst" class="tag t-warn" style="font-size:12px;vertical-align:middle">conectando…</span></h2><div class="row"><input type="text" id="analista" placeholder="Seu nome" aria-label="Seu nome" style="width:220px"><button id="novo">Novo lote</button></div></div>
+<p class="small" id="lotesMsg">Carregando lotes salvos…</p><p class="small t-warn" id="lotesNota"></p><p class="small" id="lotesUso"></p>
+<div class="scroll" style="max-height:340px"><table id="tLotes"></table></div>
+</section>
+
+<div id="novoLote" hidden>
+<section class="step" id="s1">
+<h2><span class="n">1</span>Partidas do SAP</h2>
+<p class="h"><b>FBL3N</b> das contas 112025 e 112026 (e 112023 / 112028, se houver) e <b>FBL5N</b> dos clientes 123321, 123323, 123324 e 123326: partidas em aberto, layout <b>RECALEND</b> (com Itm e Nº Autoriz). Exporte para Excel e solte aqui os dois, sem abrir os arquivos.</p>
+<label class="drop" id="d1"><input type="file" id="f1" accept=".xlsx,.xls,.csv" multiple><span>Soltar o(s) arquivo(s) RECALEND aqui ou clicar para escolher</span></label>
+<div id="a1"></div><div class="files" id="l1"></div>
+</section>
+<section class="step locked" id="s2">
+<h2><span class="n">2</span>Vendas da Equals</h2>
+<p class="h" id="h2">Arquivos <b>vendas-NNNNN-AAAAMMDD.csv</b> da pasta Z:\Relatorios_SAP\Conciliadora\Venda. Cada arquivo traz as vendas do dia anterior.</p>
+<label class="drop" id="d2"><input type="file" id="f2" accept=".csv" multiple><span>Soltar os arquivos de vendas aqui (pode soltar vários de uma vez)</span></label>
+<div id="a2"></div><div id="a2b"></div><div class="files" id="l2"></div>
+</section>
+<section class="step locked" id="s3">
+<h2><span class="n">3</span>Lote e resultado</h2>
+<div class="row" style="margin-bottom:10px"><label for="lote" class="small">Lote</label><select id="lote" style="font:inherit;font-size:16px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);flex:1 1 280px"></select></div>
+<p class="small" style="margin-top:0">Para um piloto, escolha um dia só.</p>
+<div class="kpis" id="k3"></div>
+<p class="small">Texto novo: <b>só a adquirente</b> (STONE, GETNET, PAGARME). A autorização fica na Referência e o vencimento na Atribuição.</p>
+<button id="salvar">Salvar lote e começar</button>
+<p class="small" id="salvarMsg"></p>
+</section>
+</div>
+
+<div id="loteView" hidden>
+<section class="step">
+<div class="top"><div><h2 style="margin:0" id="loteTitulo"></h2><span id="stLote"></span></div><div class="row"><button class="ghost" id="cp">Copiar para o Excel</button><button class="ghost" id="voltar">Fechar lote</button></div></div>
+<div class="kpis" id="loteRes" style="margin-top:14px"></div>
+<div class="bar"><i id="pb"></i></div>
+</section>
+<div class="onde" id="ondeParou"></div>
+
+<section class="step" id="s4">
+<h2><span class="n">4</span>Aplicar no SAP</h2>
+<h3>4a · Razão (FBL3N): Texto em massa</h3>
+<div class="howto"><ol><li>FBL3N na conta indicada, partidas em aberto, layout RECALEND.</li><li><b>Copiar documentos</b> → no filtro Nº doc., seleção múltipla → "Importar da área de transferência".</li><li>Selecionar todas as linhas → Modificação em massa → Texto = <b>Copiar texto</b>.</li><li>Marcar <b>Feito</b>.</li></ol></div>
+<div class="scroll"><table id="tT"></table></div>
+<h3>4b · Clientes (FBL5N): Texto em massa</h3>
+<div class="howto"><ol><li>FBL5N no cliente indicado, partidas em aberto.</li><li><b>Copiar documentos</b> → filtro Nº documento, seleção múltipla → "Importar da área de transferência".</li><li>Selecionar todas → Modificação em massa → Texto = <b>Copiar texto</b>. Só o Texto muda; a Atribuição fica como está.</li><li>Marcar <b>Feito</b>.</li></ol></div>
+<div class="scroll"><table id="tC"></table></div>
+<h3>4c · Razão: Atribuição em massa</h3>
+<div class="howto"><ol><li>Filtro Nº doc. com <b>Copiar documentos</b> do grupo e filtro <b>Itm</b> = valor do grupo.</li><li>Selecionar todas → Modificação em massa → Atribuição = <b>Copiar atribuição</b>.</li><li>Marcar <b>Feito</b>. Todas as linhas do grupo vencem no mesmo dia.</li></ol></div>
+<div class="row" style="margin-bottom:8px"><input type="text" id="qA" placeholder="Filtrar por conta, Itm, data ou documento" aria-label="Filtrar grupos" style="flex:1 1 260px"><label class="small"><input type="checkbox" id="hideA"> esconder feitos</label></div>
+<div class="scroll"><table id="tA"></table></div>
+</section>
+
+<section class="step" id="sDif">
+<h2><span class="n">!</span>Diferenças</h2>
+<p class="h">Duas origens: vendas que a ferramenta não conseguiu localizar na Equals (tratar à mão, desde o início) e linhas que a conferência encontrou diferentes no SAP.</p>
+<h3>Razão: vendas não localizadas (análise manual)</h3>
+<div class="scroll"><table id="tM"></table></div>
+<h3>Clientes (FBL5N): partidas sem adquirente localizada</h3>
+<div class="scroll"><table id="tM5"></table></div>
+<h3>Localizadas com data diferente (já incluídas na proposta)</h3>
+<p class="small" style="margin-top:0">A data da venda no SAP difere da Equals em até 3 dias, mas a autorização (Referência), a bandeira, o valor total e o nº de parcelas batem. Vale entender por que a data diverge.</p>
+<div class="scroll"><table id="tAv"></table></div>
+<h3>Resultado da conferência</h3>
+<div id="difConf"></div>
+</section>
+
+<section class="step" id="s5">
+<h2><span class="n">5</span>Conferência</h2>
+<p class="h">Pode ser feita a qualquer momento, por exemplo ao fim de cada conta ou de cada dia. Extraia o RECALEND das mesmas contas e solte aqui. Linhas iguais à proposta confirmam o grupo (marcado como feito automaticamente); linhas ainda com "Crédito de cliente" contam como não alteradas.</p>
+<label class="drop" id="d5"><input type="file" id="f5" accept=".xlsx,.xls,.csv" multiple><span>Soltar o RECALEND extraído do SAP</span></label>
+<div id="r5"></div>
+</section>
+</div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<dialog id="dlg"><p>Não foi possível copiar automaticamente. Selecione e copie (Ctrl+C):</p><textarea id="dlgT" readonly></textarea><div class="row" style="justify-content:flex-end;margin-top:8px"><button id="dlgX">Fechar</button></div></dialog>
+<script>
+// ===== núcleo da recalendarização (sem DOM) =====
+const CONTA_B = {'112025':'Visa','112026':'Master','112028':'Elo','112023':'Amex'};
+const CLI_B = {'123324':'Visa','123321':'Master','123326':'Elo','123323':'Amex'};
+const ADQS = ['STONE','GETNET','PAGARME'];
+// datas vindas do Excel (Date), número serial, dd/mm/aaaa, dd.mm.aaaa ou aaaa-mm-dd
+function toDate(v){
+  if (v instanceof Date && !isNaN(v)) return new Date(Date.UTC(v.getFullYear(), v.getMonth(), v.getDate()));
+  if (typeof v === 'number' && v > 20000 && v < 80000) return new Date(Date.UTC(1899, 11, 30) + v * 864e5);
+  const s = String(v ?? '').trim(); let m;
+  if ((m = s.match(/^(\d{2})[\/.](\d{2})[\/.](\d{4})/))) return new Date(Date.UTC(+m[3], +m[2]-1, +m[1]));
+  if ((m = s.match(/^(\d{4})-(\d{2})-(\d{2})/))) return new Date(Date.UTC(+m[1], +m[2]-1, +m[3]));
+  return null;
+}
+const r2 = v => Math.round(v*100)/100;
+const num = v => {
+  if (typeof v === 'number') return v;
+  let s = String(v ?? '').trim(); if (!s || s === '-') return 0;
+  if (s.includes(',')) s = s.replace(/\./g,'').replace(',', '.');
+  const n = Number(s); return isNaN(n) ? 0 : n;
+};
+const pad3 = v => String(v ?? '').trim().replace(/\.0+$/,'').padStart(3,'0');
+const stripZeros = v => String(v ?? '').trim().replace(/^0+/,'');
+const bandOf = t => { t = String(t||'').toUpperCase();
+  if (t.includes('MASTER')) return 'Master'; if (t.includes('VISA')) return 'Visa';
+  if (t.includes('ELO')) return 'Elo'; if (t.includes('AMEX')||t.includes('AMERICAN')) return 'Amex'; return '?'; };
+const ymd = d => d ? `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}` : '';
+const br = d => d ? `${String(d.getUTCDate()).padStart(2,'0')}/${String(d.getUTCMonth()+1).padStart(2,'0')}/${d.getUTCFullYear()}` : '';
+const parseBR = s => { const m = String(s||'').match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? new Date(Date.UTC(+m[3], +m[2]-1, +m[1])) : null; };
+
+// CSV simples (sem aspas com separador dentro), detecta ; ou ,
+function parseCSV(text){
+  const lines = text.replace(/\r/g,'').split('\n').filter(l => l.trim() !== '');
+  if (!lines.length) return [];
+  const h = lines[0]; const sep = (h.split(';').length >= h.split(',').length) ? ';' : ',';
+  const cols = h.split(sep).map(c => c.trim());
+  return lines.slice(1).map(l => { const p = l.split(sep); const o = {}; cols.forEach((c,i) => { if (c) o[c] = (p[i] ?? '').trim(); }); return o; });
+}
+
+// Vendas Equals -> parcelas deduplicadas e vendas
+function buildSales(files){ // files: [{name, rows}]
+  const K = 'CÓDIGO DE VENDA DA CONCILIADORA', byKey = new Map(), dates = new Set();
+  let skipped = 0;
+  [...files].sort((a,b) => a.name.localeCompare(b.name)).forEach(f => f.rows.forEach(r => {
+    const dv = parseBR(r['DATA DA VENDA']); if (!dv) { skipped++; return; }
+    // vendas "EM ABERTO" na Equals vêm sem código da conciliadora: usa comprovante + autorização
+    const code = r[K] || ('sem-codigo:' + (r['N° DO COMPROVANTE DE VENDAS'] || r['Nº DO COMPROVANTE DE VENDAS'] || '') + ':' + (r['NÚMERO DE AUTORIZAÇÃO'] || '') + ':' + r['DATA DA VENDA']);
+    if (!r[K] && !(r['NÚMERO DE AUTORIZAÇÃO'] || '').trim()) { skipped++; return; }
+    dates.add(ymd(dv));
+    byKey.set(code+'|'+r['PARCELA'], {
+      code, dv, aberto: !r[K], prev: parseBR(r['PREVISÃO DE PAGAMENTO']), b: bandOf(r['PRODUTO']),
+      adq: String(r['OPERADORA DO CARTÃO']||'').toUpperCase().replace(/\./g,''),
+      aut: String(r['NÚMERO DE AUTORIZAÇÃO']||'').trim(), c4: String(r['NÚMERO DO CARTÃO']||'').trim().slice(-4),
+      parc: +r['PARCELA'], tot: +r['PARCELAS'], bruto: num(r['VALOR BRUTO']) });
+  }));
+  const sales = new Map();
+  for (const p of byKey.values()){
+    const k = p.code+'|'+p.b+'|'+ymd(p.dv);
+    let s = sales.get(k); if (!s){ s = {key:k, code:p.code, b:p.b, dt:ymd(p.dv), adq:p.adq, c4:p.c4, aut6: stripZeros(p.aut.slice(-6)), aut:p.aut, N:0, tot:0, parcels:[]}; sales.set(k,s); }
+    s.parcels.push(p); s.tot += p.bruto; s.N = Math.max(s.N, p.tot);
+  }
+  const idx = new Map(), byAut = new Map();
+  for (const s of sales.values()){ if (s.aut6){ if (!byAut.has(s.aut6)) byAut.set(s.aut6, []); byAut.get(s.aut6).push(s); } s.tot = r2(s.tot); s.parcels.sort((a,b) => a.parc-b.parc); const k = s.b+'|'+s.dt; if (!idx.has(k)) idx.set(k,[]); idx.get(k).push(s); }
+  return {idx, byAut, dates, nParcels: byKey.size, nSales: sales.size, skipped};
+}
+
+// SAP RECALEND -> linhas e vendas pendentes
+const col = (r, ...names) => { for (const n of names) if (r[n] !== undefined && r[n] !== null && r[n] !== '') return r[n]; return ''; };
+function sapLine(r){
+  return { conta: String(col(r,'Conta','Cliente')).trim(), doc: String(col(r,'Nº doc.','Nº documento')).trim(),
+    itm: pad3(col(r,'Itm','Item')), atrib: String(col(r,'Atribuição')).trim(), texto: String(col(r,'Texto')).trim().replace(/^"|"$/g,'').trim(),
+    ref: String(col(r,'Referência')).trim(), valor: num(col(r,'Mont.em MI','Montante em moeda interna')),
+    aut: String(col(r,'Nº Autoriz','Nº Autorização')).trim(), venc: toDate(col(r,'VencLíquid','Vencimento líquido')), ddoc: toDate(col(r,'Data doc.','Data do documento')),
+    tipo: String(col(r,'Tipo','Tp.doc.','Tipo de documento')).trim() };
+}
+function buildPending(rows){
+  const lines = rows.map(sapLine).filter(l => l.doc && CONTA_B[l.conta] && /^Crédito de cliente/i.test(l.texto));
+  const docs = new Map();
+  for (const l of lines){
+    let d = docs.get(l.doc);
+    if (!d){ const dt = parseBR(l.atrib); d = {doc:l.doc, conta:l.conta, b:CONTA_B[l.conta]||'?', dt: ymd(dt), dtBR: br(dt), ref: stripZeros(l.ref), refRaw:l.ref, lines:[], tot:0}; docs.set(l.doc,d); }
+    d.lines.push(l); d.tot += l.valor;
+  }
+  for (const d of docs.values()){ d.tot = r2(d.tot); d.lines.sort((a,b) => a.itm.localeCompare(b.itm)); }
+  return [...docs.values()];
+}
+
+function matchAll(pending, S){
+  const out = [];
+  for (const d of pending){
+    const n = d.lines.length;
+    let c = (S.idx.get(d.b+'|'+d.dt) || []).filter(s => Math.abs(s.tot - d.tot) <= 0.10);
+    let ok = c.filter(s => s.N === n && s.parcels.length === n);
+    if (ok.length > 1 && ok.some(s => s.aut6 === d.ref)) ok = ok.filter(s => s.aut6 === d.ref);
+    let status, sale = null, obs = '';
+    if (!ok.length && d.ref){ // mesma autorização em data próxima (ex.: pedido lançado num dia, venda capturada no seguinte)
+      const dd = s => Math.abs(Date.parse(s.dt) - Date.parse(d.dt)) / 864e5;
+      const near = (S.byAut.get(d.ref) || []).filter(s => s.b === d.b && Math.abs(s.tot - d.tot) <= 0.10 && s.N === n && s.parcels.length === n && dd(s) <= 3);
+      if (near.length === 1){ ok = near; obs = `data da venda na Equals: ${near[0].dt.split('-').reverse().join('/')}`; }
+    }
+    if (ok.length === 1){ status = 'auto'; sale = ok[0]; }
+    else if (ok.length > 1) status = 'ambígua';
+    else if (c.length) status = 'parcelas divergem';
+    else status = S.dates.has(d.dt) ? 'sem venda na Equals' : 'sem arquivo do dia';
+    const res = {...d, status, sale, obs, cands: (ok.length ? ok : c).map(s => `${s.adq} cartão ${s.c4} aut ${s.aut} ${s.N}x R$ ${s.tot.toFixed(2)}`)};
+    if (sale) res.lines = d.lines.map((l,i) => { const p = sale.parcels[i];
+      return {...l, novaAtrib: `${d.b} ${br(p.prev)}`, adq: p.adq, textoCompleto: `${p.adq} - CARTÃO ${p.c4} - PARCELA ${p.parc}/${p.tot}`, valorAdq: p.bruto, dif: r2(l.valor - p.bruto)}; });
+    out.push(res);
+  }
+  return out;
+}
+
+// ---------- clientes (FBL5N): só o Texto = adquirente ----------
+function build5N(rows, S){
+  const lines = rows.map(sapLine).filter(l => l.doc && CLI_B[l.conta] && l.valor > 0);
+  const out = {ok:0, alterar:[], manual:[]};
+  const parc = new Map(); // aut6 -> parcelas
+  for (const s of (S ? [...S.byAut.entries()] : [])) parc.set(s[0], s[1].flatMap(x => x.parcels.map(p => ({...p, b:x.b}))));
+  for (const l of lines){
+    const b = CLI_B[l.conta], aut6 = stripZeros(l.aut.slice(-6));
+    const atual = clean(l.texto).toUpperCase().replace(/\./g,'');
+    let c = (parc.get(aut6) || []).filter(p => p.b === b && Math.abs(p.bruto - l.valor) <= 0.05);
+    if (c.length > 1 && l.venc) { const best = Math.min(...c.map(p => Math.abs(p.prev - l.venc))); c = c.filter(p => Math.abs(p.prev - l.venc) === best); }
+    const adqs = [...new Set(c.map(p => p.adq))];
+    if (adqs.length === 1){
+      if (atual === adqs[0]) out.ok++;
+      else out.alterar.push({...l, adq: adqs[0], dv: c[0].dv});
+    } else if (!ADQS.includes(atual)) {
+      out.manual.push({...l, motivo: !aut6 ? 'sem autorização' : adqs.length ? 'adquirente ambígua' : (S && S.byAut.size ? 'autorização não está nos arquivos da Equals' : 'sem arquivos da Equals')});
+    } else out.ok++; // já tem adquirente e não há como contestar
+  }
+  const g = new Map();
+  for (const l of out.alterar){ const k = l.conta+'|'+l.adq; if (!g.has(k)) g.set(k, {conta:l.conta, adq:l.adq, docs:[], linhas:0, valor:0}); const x = g.get(k); x.docs.push(l.doc); x.linhas++; x.valor += l.valor; }
+  out.grupos = [...g.values()].map(x => ({...x, docs:[...new Set(x.docs)].sort(), valor:r2(x.valor)}));
+  out.total = lines.length; out.datas = [...new Set(lines.filter(l => !ADQS.includes(clean(l.texto).toUpperCase().replace(/\./g,''))).map(l => l.ddoc && ymd(l.ddoc)).filter(Boolean))].sort();
+  return out;
+}
+
+function groups(results){
+  const auto = results.filter(r => r.status === 'auto');
+  const tx = new Map(), at = new Map();
+  for (const r of auto) for (const l of r.lines){
+    const kt = l.conta+'|'+l.adq; if (!tx.has(kt)) tx.set(kt,{conta:l.conta, adq:l.adq, docs:new Set(), linhas:0, valor:0}); const t = tx.get(kt); t.docs.add(r.doc); t.linhas++; t.valor += l.valor;
+    const ka = l.conta+'|'+l.itm+'|'+l.novaAtrib; if (!at.has(ka)) at.set(ka,{conta:l.conta, itm:l.itm, atrib:l.novaAtrib, docs:[], valor:0}); const a = at.get(ka); a.docs.push(r.doc); a.valor += l.valor;
+  }
+  const key = s => s.slice(-10).split('/').reverse().join('');
+  const A = [...at.values()].sort((x,y) => x.conta.localeCompare(y.conta) || key(x.atrib).localeCompare(key(y.atrib)) || x.itm.localeCompare(y.itm));
+  A.forEach((a,i) => { a.id = 'g'+(i+1); a.valor = r2(a.valor); a.docs.sort(); });
+  const T = [...tx.values()].map((t,i) => ({...t, id:'t'+(i+1), docs:[...t.docs].sort(), valor:r2(t.valor)}));
+  return {T, A};
+}
+
+const clean = s => String(s||'').trim().replace(/^"|"$/g,'').replace(/[\s.]+$/,'').replace(/\s+/g,' ');
+function conferir(results, rows, padrao){
+  const now = new Map(rows.map(sapLine).filter(l => l.doc).map(l => [l.doc+'|'+l.itm, l]));
+  const out = {ok:0, erro:[], faltando:[]};
+  for (const r of results.filter(r => r.status === 'auto')) for (const l of r.lines){
+    const n = now.get(r.doc+'|'+l.itm);
+    if (!n){ out.faltando.push({doc:r.doc, itm:l.itm}); continue; }
+    const texto = padrao === 'completo' ? l.textoCompleto : l.adq;
+    const okA = clean(n.atrib) === clean(l.novaAtrib), okT = clean(n.texto) === clean(texto);
+    if (okA && okT) out.ok++; else out.erro.push({doc:r.doc, itm:l.itm, atribSAP:n.atrib, atribEsperada:l.novaAtrib, textoSAP:n.texto, textoEsperado:texto});
+  }
+  return out;
+}
+
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const brl = v => Number(v ?? 0).toLocaleString('pt-BR', {minimumFractionDigits:2, maximumFractionDigits:2});
+const fmtD = s => s ? String(s).split('-').reverse().join('/') : '';
+const plus1 = s => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0,10); };
+const hora = iso => { try { return new Date(iso).toLocaleString('pt-BR', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'}); } catch(e) { return ''; } };
+const st = {db:null, sapFiles:[], sapRows:[], vend:[], P:[], S:null, lote:'todos', R:[], G:{T:[],A:[]}, cur:null, feito:new Map(), linhas:null, unsub:[]};
+const CH = 500;
+
+function toast(t){ const el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.remove('on'), 2200); }
+async function copy(text, what){ try { await navigator.clipboard.writeText(text); toast(what + ' copiado'); } catch(e){ $('dlgT').value = text; $('dlg').showModal(); $('dlgT').select(); } }
+$('dlgX').addEventListener('click', () => $('dlg').close());
+const quem = () => ($('analista').value || '').trim() || 'sem nome';
+try { $('analista').value = localStorage.getItem('recal:analista') || ''; } catch(e) {}
+$('analista').addEventListener('change', () => { try { localStorage.setItem('recal:analista', $('analista').value); } catch(e) {} });
+
+async function readSheet(file){
+  if (/\.csv$/i.test(file.name)) return parseCSV(new TextDecoder('windows-1252').decode(await file.arrayBuffer()));
+  if (typeof XLSX === 'undefined') throw new Error('O leitor de Excel não carregou (rede bloqueou cdnjs.cloudflare.com). Recarregue a página.');
+  const wb = XLSX.read(await file.arrayBuffer(), {type:'array', cellDates:true});
+  return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {defval:'', raw:true});
+}
+function setupDrop(dropId, inputId, handler){
+  const d = $(dropId), i = $(inputId);
+  i.addEventListener('change', () => { if (i.files.length) handler([...i.files]); i.value = ''; });
+  d.addEventListener('dragover', e => { e.preventDefault(); d.classList.add('over'); });
+  d.addEventListener('dragleave', () => d.classList.remove('over'));
+  d.addEventListener('drop', e => { e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer.files.length) handler([...e.dataTransfer.files]); });
+}
+const show = (id, on) => { $(id).hidden = !on; };
+function alerta(id, rep, txt){ const el = $(id); if (!rep.length){ el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="alerta"><b>Atenção:</b> ${rep.length === 1 ? 'o arquivo' : rep.length + ' arquivos'} ${rep.slice(0,5).map(f => '<b>' + esc(f.name) + '</b>').join(', ')}${rep.length > 5 ? '…' : ''} ${rep.length === 1 ? txt : txt.replace('já foi carregado','já foram carregados').replace('foi ignorado','foram ignorados')}.</div>`;
+  toast(rep.length === 1 ? 'Arquivo já carregado' : rep.length + ' arquivos já carregados'); }
+
+/* ---------- armazenamento (db compartilhado) ---------- */
+function dbStatus(ok, txt){ const el = $('dbst'); el.className = 'tag ' + (ok ? 't-ok' : 't-err'); el.textContent = txt; }
+
+/* armazenamento local (neste computador) quando o compartilhado não existe */
+function localDb(){
+  const K = 'recal-local-db', subs = [];
+  const load = () => { try { return JSON.parse(localStorage.getItem(K) || '{}'); } catch(e) { return {}; } };
+  const save = s => { localStorage.setItem(K, JSON.stringify(s)); };
+  const notify = () => subs.forEach(f => f());
+  const snapDoc = (p, s) => ({id:p.split('/').pop(), exists: p in s, data: () => s[p], metadata:{fromCache:false}});
+  const kids = (c, s) => Object.keys(s).filter(k => k.startsWith(c + '/') && !k.slice(c.length + 1).includes('/'));
+  const docRef = p => ({id:p.split('/').pop(), path:p,
+    get: async () => snapDoc(p, load()),
+    set: async d => { const s = load(); s[p] = JSON.parse(JSON.stringify(d)); save(s); notify(); },
+    update: async d => { const s = load(); s[p] = {...(s[p] || {}), ...JSON.parse(JSON.stringify(d))}; save(s); notify(); },
+    delete: async () => { const s = load(); delete s[p]; save(s); notify(); },
+    onSnapshot: n => { const f = () => n(snapDoc(p, load())); subs.push(f); setTimeout(f, 0); return () => { const i = subs.indexOf(f); if (i >= 0) subs.splice(i, 1); }; },
+    collection: c => colRef(p + '/' + c)});
+  const colRef = (c, ord, lim) => { const q = {path:c, doc: id => docRef(c + '/' + (id || Math.random().toString(36).slice(2))),
+    orderBy: (f, d) => colRef(c, [f, d], lim), limit: n => colRef(c, ord, n),
+    get: async () => { const s = load(); let docs = kids(c, s).map(k => snapDoc(k, s)); if (ord) docs.sort((a, b) => String(a.data()[ord[0]]).localeCompare(String(b.data()[ord[0]])) * (ord[1] === 'desc' ? -1 : 1)); if (lim) docs = docs.slice(0, lim); return {docs, size:docs.length, empty:!docs.length}; },
+    onSnapshot: n => { const f = async () => n(await q.get()); subs.push(f); setTimeout(f, 0); return () => { const i = subs.indexOf(f); if (i >= 0) subs.splice(i, 1); }; }}; return q; };
+  try { localStorage.setItem(K + '-t', '1'); localStorage.removeItem(K + '-t'); } catch(e) { return null; }
+  return {doc: docRef, collection: colRef};
+}
+function usaLocal(motivo){
+  const db = localDb();
+  if (!db){ dbStatus(false, 'sem armazenamento'); $('lotesMsg').textContent = motivo + ' Este navegador também não permite salvar: o lote só vale enquanto a aba estiver aberta.'; return; }
+  st.db = db; st.dbLocal = true; dbStatus(true, 'salvo neste computador');
+  $('lotesNota').textContent = 'Lotes salvos só neste computador e navegador (' + motivo.replace(/\.$/, '') + '). Para você e outra pessoa verem o mesmo progresso, as duas precisam abrir a página logadas em claude.ai, com o link compartilhado.';
+  db.collection('lotes').orderBy('criadoEm','desc').limit(30).onSnapshot(renderLotes);
+}
+
+async function conectaDb(){
+  let use = null;
+  for (let i = 0; i < 16 && !use; i++){ use = window.claude?.use; if (!use) await new Promise(r => setTimeout(r, 250)); }
+  if (!use){ usaLocal('armazenamento compartilhado indisponível nesta visualização.'); return; }
+  try {
+    const db = await Promise.race([use('db'), new Promise(r => setTimeout(() => r('timeout'), 12000))]);
+    if (db === 'timeout' || !db){ usaLocal('armazenamento compartilhado ' + (db === 'timeout' ? 'sem resposta.' : 'não liberado nesta visualização.')); return; }
+    st.db = db; dbStatus(true, 'lotes compartilhados');
+    db.collection('lotes').orderBy('criadoEm','desc').limit(30).onSnapshot(renderLotes, e => { dbStatus(false, 'erro ao ler'); $('lotesMsg').textContent = 'Erro ao ler os lotes: ' + (e?.code || ''); });
+  } catch(e){ usaLocal('erro ao conectar ao armazenamento compartilhado.'); }
+}
+conectaDb();
+
+function renderLotes(snap){
+  const ls = snap.docs.map(d => ({id:d.id, ...d.data()})); st.lotes = ls;
+  $('lotesMsg').textContent = ls.length ? '' : 'Nenhum lote salvo ainda. Comece um lote novo.';
+  $('tLotes').innerHTML = ls.length ? '<tr><th>Criado</th><th>Lote</th><th class="num">Vendas</th><th>Progresso</th><th>Último registro</th><th>Situação</th><th></th></tr>' + ls.map(l => {
+    const tot = (l.T?.length || 0) + (l.A?.length || 0), f = Math.min(l.feitos || 0, tot);
+    return `<tr><td>${esc(hora(l.criadoEm))}<br><span class="small">${esc(l.criadoPor)}</span></td><td>${esc(l.loteNome)}</td><td class="num">${esc(l.resumo?.vendas)}</td>
+      <td><div class="bar sm"><i style="width:${tot ? f/tot*100 : 0}%"></i></div><span class="small">${f} de ${tot}</span></td>
+      <td class="small">${l.ultimo ? esc(`${l.ultimo.grupo} · ${l.ultimo.por} · ${hora(l.ultimo.em)}`) : '—'}</td>
+      <td>${l.status === 'certificado' ? '<span class="tag t-ok">certificado</span>' : '<span class="tag t-warn">em andamento</span>'}</td>
+      <td><div class="row"><button class="sm" data-act="abrir" data-id="${esc(l.id)}">${l.status === 'certificado' ? 'Ver' : 'Continuar'}</button><button class="sm ghost" data-act="excluir" data-id="${esc(l.id)}">Excluir</button></div></td></tr>`; }).join('') : '';
+  if (st.dbLocal){ try { const kb = Math.round((localStorage.getItem('recal-local-db') || '').length / 1024); $('lotesUso').textContent = `Espaço usado neste navegador: ${kb.toLocaleString('pt-BR')} KB de cerca de 5.000 KB. Exclua lotes certificados (depois de copiar o registro para a rede) para liberar espaço.`; } catch(e) {} }
+}
+
+/* ---------- novo lote ---------- */
+$('novo').addEventListener('click', () => { fecharLote(); show('novoLote', true); $('novoLote').scrollIntoView({behavior:'smooth'}); });
+
+setupDrop('d1', 'f1', async files => {
+  try {
+    const rep = files.filter(f => st.sapFiles.some(x => x.name === f.name));
+    for (const f of files.filter(f => !rep.includes(f))){ const rows = await readSheet(f); st.sapFiles.push({name:f.name, n:rows.length}); st.sapRows.push(...rows); }
+    alerta('a1', rep, 'já foi carregado neste lote e foi ignorado (as linhas não foram duplicadas)');
+    if (!st.sapFiles.length) return;
+    st.P = buildPending(st.sapRows);
+    const pre5 = build5N(st.sapRows, null); st.d5 = pre5.datas; st.n5 = pre5.total; st.n5pend = pre5.manual.length;
+    const lines = st.P.reduce((a,d) => a + d.lines.length, 0), val = st.P.reduce((a,d) => a + d.tot, 0), dts = [...new Set(st.P.map(d => d.dt))].filter(Boolean).sort();
+    $('l1').innerHTML = st.sapFiles.map(f => `${esc(f.name)} · ${f.n.toLocaleString('pt-BR')} linhas`).join('<br>') +
+      `<br><b>Razão (FBL3N): ${st.P.length} vendas pendentes</b> (${lines} linhas, R$ ${brl(val)})` + (dts.length ? `, vendas de ${fmtD(dts[0])} a ${fmtD(dts.at(-1))}` : '') +
+      (st.n5 ? `<br><b>Clientes (FBL5N): ${st.n5.toLocaleString('pt-BR')} partidas</b>, ${st.n5pend.toLocaleString('pt-BR')} sem adquirente no Texto` + (st.d5.length ? ` (documentos de ${fmtD(st.d5[0])} a ${fmtD(st.d5.at(-1))})` : '') + '. As que estão com adquirente também são conferidas.' : '');
+    if (!st.P.length && !st.n5){ $('l1').innerHTML += '<br><span class="t-warn">Nenhuma partida a tratar encontrada. Confira o layout e as contas.</span>'; return; }
+    $('s1').classList.add('done'); $('s2').classList.remove('locked');
+    const all = [...dts, ...st.d5].sort();
+    if (all.length) $('h2').innerHTML = `Arquivos <b>vendas-NNNNN-AAAAMMDD.csv</b> da pasta Z:\\Relatorios_SAP\\Conciliadora\\Venda. Para este lote, solte os arquivos gerados de <b>${fmtD(plus1(all[0]))}</b> a <b>${fmtD(plus1(all.at(-1)))}</b> (cada arquivo traz as vendas do dia anterior).` + (st.n5 ? ' Para conferir também as partidas de cliente que já têm adquirente, solte o histórico todo.' : '');
+    if (st.vend.length) run();
+  } catch(e){ $('l1').innerHTML = `<span class="t-err">${esc(e.message)}</span>`; }
+});
+setupDrop('d2', 'f2', async files => {
+  const rep = files.filter(f => st.vend.some(v => v.name === f.name));
+  for (const f of files.filter(f => !rep.includes(f))) st.vend.push({name:f.name, rows:parseCSV(new TextDecoder('windows-1252').decode(await f.arrayBuffer()))});
+  alerta('a2', rep, 'já foi carregado neste lote e foi ignorado');
+  const usados = files.filter(f => !rep.includes(f)).map(f => [f.name, (st.lotes || []).filter(l => (l.arquivosEquals || []).includes(f.name))]).filter(x => x[1].length);
+  if (usados.length) $('a2b').innerHTML = `<div class="alerta info"><b>${usados.length} arquivo(s) já usados em lotes anteriores</b> (normal quando ainda há vendas pendentes daqueles dias): ${usados.slice(0,8).map(([n, ls]) => esc(n.replace(/^sinsistemadeimplantenacionals-/, '')) + ' → ' + ls.map(l => esc(l.loteNome + ' de ' + hora(l.criadoEm))).join(', ')).join('; ')}${usados.length > 8 ? '…' : ''}</div>`; else $('a2b').innerHTML = '';
+  run();
+});
+function run(){
+  st.S = buildSales(st.vend);
+  const dts = [...new Set(st.P.map(d => d.dt))].filter(Boolean).sort(), miss = dts.filter(d => !st.S.dates.has(d));
+  $('l2').innerHTML = `${st.vend.length} arquivos · ${st.S.nSales.toLocaleString('pt-BR')} vendas · ${st.S.nParcels.toLocaleString('pt-BR')} parcelas` +
+    (miss.length ? `<br><span class="t-warn">Sem vendas nos arquivos para: ${miss.map(fmtD).join(', ')} (arquivos de ${miss.map(d => fmtD(plus1(d))).join(', ')}). Se não houve venda nesses dias, pode seguir.</span>` : '<br><span class="t-ok">Todos os dias de venda do lote estão cobertos.</span>');
+  $('lote').innerHTML = '<option value="todos">Todas as vendas pendentes</option>' + dts.map(d => `<option value="${d}">Só as vendas de ${fmtD(d)} (${st.P.filter(p => p.dt === d).length})</option>`).join('');
+  $('lote').value = dts.includes(st.lote) ? st.lote : 'todos'; st.lote = $('lote').value;
+  $('s2').classList.add('done'); $('s3').classList.remove('locked'); recalc();
+}
+function recalc(){
+  const P = st.lote === 'todos' ? st.P : st.P.filter(d => d.dt === st.lote);
+  st.R = matchAll(P, st.S); st.G = groups(st.R);
+  const r5 = build5N(st.sapRows, st.S);
+  if (st.lote !== 'todos'){ r5.alterar = r5.alterar.filter(l => ymd(l.dv) === st.lote); const g = new Map(); for (const l of r5.alterar){ const k = l.conta+'|'+l.adq; if (!g.has(k)) g.set(k,{conta:l.conta, adq:l.adq, docs:[], linhas:0, valor:0}); const x = g.get(k); x.docs.push(l.doc); x.linhas++; x.valor += l.valor; } r5.grupos = [...g.values()].map(x => ({...x, docs:[...new Set(x.docs)].sort(), valor: Math.round(x.valor*100)/100})); }
+  st.r5 = r5;
+  const auto = st.R.filter(r => r.status === 'auto'), man = st.R.filter(r => r.status !== 'auto');
+  const lin = a => a.reduce((s,r) => s + r.lines.length, 0), val = a => a.reduce((s,r) => s + r.tot, 0);
+  $('k3').innerHTML = `<div class="kpi acc"><b>${auto.length}</b><span>vendas automáticas · ${lin(auto)} linhas · R$ ${brl(val(auto))}</span></div>
+    <div class="kpi"><b>${man.length}</b><span>vendas para análise manual · R$ ${brl(val(man))}</span></div>
+    <div class="kpi"><b>${st.G.T.length} + ${st.G.A.length}</b><span>operações de massa no razão (Texto + Atribuição)</span></div>
+    <div class="kpi"><b>${r5.alterar.length.toLocaleString('pt-BR')}</b><span>partidas de cliente (FBL5N) para ajustar o Texto · ${r5.grupos.length} operações · ${r5.manual.length} sem adquirente localizada</span></div>`;
+}
+$('lote').addEventListener('change', e => { st.lote = e.target.value; recalc(); });
+
+$('salvar').addEventListener('click', async () => {
+  if (!st.R.length && !(st.r5?.alterar.length || st.r5?.manual.length)) return;
+  const b = $('salvar'); b.disabled = true; b.textContent = 'Salvando…';
+  const now = new Date(), id = 'L' + now.toISOString().replace(/\D/g,'').slice(0,12) + Math.random().toString(36).slice(2,6);
+  const auto = st.R.filter(r => r.status === 'auto');
+  const linhas = auto.flatMap(r => r.lines.map(l => ({c:l.conta, d:r.doc, i:l.itm, v:l.valor, aa:l.atrib, rf:l.ref, a:l.novaAtrib, t:l.adq, va:l.valorAdq, df:l.dif})))
+    .concat((st.r5?.alterar || []).map(l => ({k:'5N', c:l.conta, d:l.doc, i:l.itm, v:l.valor, aa:l.texto, rf:l.aut, a:'', t:l.adq})));
+  const meta = {criadoEm:now.toISOString(), criadoPor:quem(), loteNome: st.lote === 'todos' ? 'Todas as vendas pendentes' : 'Vendas de ' + fmtD(st.lote),
+    arquivosSAP: st.sapFiles.map(f => f.name), arquivosEquals: st.vend.map(f => f.name).slice(0,400),
+    resumo:{vendas:auto.length, linhas:linhas.length, valor: Math.round(auto.reduce((s,r) => s + r.tot, 0)*100)/100, manual: st.R.length - auto.length},
+    T: st.G.T.map((t,i) => ({g:'T'+(i+1), conta:t.conta, adq:t.adq, docs:t.docs, linhas:t.linhas, valor:t.valor})),
+    A: st.G.A.map((a,i) => ({g:'A'+(i+1), conta:a.conta, itm:a.itm, atrib:a.atrib, docs:a.docs, valor:a.valor})),
+    C: (st.r5?.grupos || []).map((t,i) => ({g:'C'+(i+1), conta:t.conta, adq:t.adq, docs:t.docs, linhas:t.linhas, valor:t.valor})),
+    manual5: (st.r5?.manual || []).slice(0, 500).map(l => ({conta:l.conta, doc:l.doc, aut:l.aut, valor:l.valor, texto:l.texto, motivo:l.motivo})),
+    manual: st.R.filter(r => r.status !== 'auto').map(r => ({conta:r.conta, doc:r.doc, data:r.dtBR, ref:r.refRaw, linhas:r.lines.length, valor:r.tot, motivo:r.status, cand:r.cands.slice(0,3)})),
+    avisos: st.R.filter(r => r.obs).map(r => ({conta:r.conta, doc:r.doc, data:r.dtBR, ref:r.refRaw, linhas:r.lines.length, valor:r.tot, obs:r.obs})),
+    status:'aberto', feitos:0, nChunks: Math.ceil(linhas.length / CH)};
+  if (!st.db){
+    if (!confirmaLocal()){ b.disabled = false; b.textContent = 'Salvar lote e começar'; return; }
+    abrirLocal(id, meta, linhas); b.disabled = false; b.textContent = 'Salvar lote e começar'; return; }
+  try {
+    await st.db.doc('lotes/' + id).set(meta);
+    for (let k = 0; k * CH < linhas.length; k++) await st.db.doc(`lotes/${id}/linhas/c${k}`).set({rows: linhas.slice(k*CH, (k+1)*CH)});
+    const chk = await st.db.doc('lotes/' + id).get();
+    if (!chk.exists) throw {code:'não confirmado'};
+    toast('Lote salvo'); show('novoLote', false); abrirLote(id);
+  } catch(e){ const cheio = /quota/i.test(String(e?.name || e?.message || e?.code)); $('salvarMsg').innerHTML = `<span class="t-err">O lote não foi salvo (${cheio ? 'espaço do navegador cheio: exclua lotes antigos e salve de novo' : esc(e?.code || e?.message || 'erro')}). Ele vai abrir só nesta aba; não feche a página até terminar.</span>`; abrirLocal(id, meta, linhas); }
+  finally { b.disabled = false; b.textContent = 'Salvar lote e começar'; }
+});
+
+async function excluirLote(id){
+  try {
+    if (st.cur?.id === id) fecharLote();
+    const ref = st.db.doc('lotes/' + id);
+    for (const c of ['linhas', 'feito']){ const q = await ref.collection(c).get(); for (const d of q.docs) await ref.collection(c).doc(d.id).delete(); }
+    await ref.delete(); toast('Lote excluído');
+  } catch(e){ toast('Não foi possível excluir: ' + (e?.code || e?.message || '')); }
+}
+/* ---------- lote aberto ---------- */
+function confirmaLocal(){ $('salvarMsg').innerHTML = '<span class="t-err">O armazenamento não está disponível nesta visualização: o lote abriria só nesta aba e seria perdido ao fechar. Abra a página pelo link direto em claude.ai, logada, e crie o lote lá. Para seguir mesmo assim, clique de novo em Salvar.</span>'; if (st.avisouLocal) return true; st.avisouLocal = true; return false; }
+function fecharLote(){ st.unsub.forEach(u => { try { u(); } catch(e) {} }); st.unsub = []; st.cur = null; st.feito = new Map(); st.linhas = null; show('loteView', false); }
+function abrirLocal(id, meta, linhas){ fecharLote(); st.cur = {id, ...meta, local:true}; st.linhas = linhas; show('novoLote', false); show('loteView', true); renderLote(); }
+async function abrirLote(id){
+  fecharLote(); show('loteView', true); show('novoLote', false); $('loteTitulo').textContent = 'Carregando lote…';
+  const ref = st.db.doc('lotes/' + id);
+  st.unsub.push(ref.onSnapshot(s => { if (!s.exists) return; st.cur = {id, ...s.data()}; renderLote(); }, e => toast('Erro ao ler o lote: ' + (e?.code || ''))));
+  st.unsub.push(ref.collection('feito').onSnapshot(s => { st.feito = new Map(s.docs.map(d => [d.id, d.data()])); if (st.cur) renderLote(); }));
+  try { const q = await ref.collection('linhas').get(); st.linhas = q.docs.sort((a,b) => +a.id.slice(1) - +b.id.slice(1)).flatMap(d => d.data().rows || []); } catch(e) { st.linhas = null; }
+  $('loteView').scrollIntoView({behavior:'smooth'});
+}
+const ordem = () => [...(st.cur?.T || []), ...(st.cur?.C || []), ...(st.cur?.A || [])];
+function proximo(){ return ordem().find(x => !st.feito.has(x.g)); }
+function renderLote(){
+  const c = st.cur; if (!c) return;
+  const all = ordem(), f = all.filter(x => st.feito.has(x.g)).length, nx = proximo();
+  $('loteTitulo').textContent = `${c.loteNome} · criado em ${hora(c.criadoEm)} por ${c.criadoPor}`;
+  $('loteRes').innerHTML = `<div class="kpi acc"><b>${f} de ${all.length}</b><span>operações feitas</span></div><div class="kpi"><b>${esc(c.resumo?.vendas)}</b><span>vendas · ${esc(c.resumo?.linhas)} linhas · R$ ${brl(c.resumo?.valor)}</span></div><div class="kpi"><b>${esc(c.resumo?.manual)}</b><span>vendas para análise manual</span></div>`;
+  $('pb').style.width = (all.length ? f / all.length * 100 : 0) + '%';
+  const ult = [...st.feito.entries()].sort((a,b) => String(b[1].em).localeCompare(String(a[1].em)))[0];
+  $('ondeParou').innerHTML = (nx ? `<b>Próximo:</b> ${{T:'Texto no razão', C:'Texto no cliente (FBL5N)', A:'Atribuição'}[nx.g[0]]} · grupo ${esc(nx.g.slice(1))} <button class="sm" data-act="ir">Ir para onde parou</button>` : '<b class="t-ok">Todas as operações marcadas.</b> Rode a conferência.') +
+    (ult ? `<span class="small"> · último registro: grupo ${esc(ult[0])} por ${esc(ult[1].por)} em ${esc(hora(ult[1].em))}</span>` : '') + (c.local ? '<br><span class="t-warn small">Este lote não está salvo: o progresso se perde ao fechar a aba.</span>' : '');
+  const ck = x => { const v = st.feito.get(x.g); return `<td class="ck"><label><input type="checkbox" data-act="done" data-id="${esc(x.g)}" ${v ? 'checked' : ''}> Feito</label>${v ? `<div class="small">${esc(v.por)}<br>${esc(hora(v.em))}</div>` : ''}</td>`; };
+  const cls = x => (st.feito.has(x.g) ? 'feito' : '') + (nx && nx.g === x.g ? ' prox' : '');
+  $('tT').innerHTML = '<tr><th>Feito</th><th>Conta</th><th>Novo Texto</th><th class="num">Vendas</th><th class="num">Linhas</th><th class="num">Valor R$</th><th></th></tr>' +
+    (c.T || []).map(t => `<tr id="row-${esc(t.g)}" class="${cls(t)}">${ck(t)}<td>${esc(t.conta)}</td><td><b>${esc(t.adq)}</b></td><td class="num">${t.docs.length}</td><td class="num">${esc(t.linhas)}</td><td class="num">${brl(t.valor)}</td>
+    <td class="ac"><div class="row"><button class="sm ghost" data-act="docs" data-id="${esc(t.g)}">Copiar documentos</button><button class="sm" data-act="val" data-id="${esc(t.g)}">Copiar texto</button></div></td></tr>`).join('');
+  $('tC').innerHTML = (c.C || []).length ? '<tr><th>Feito</th><th>Cliente</th><th>Novo Texto</th><th class="num">Partidas</th><th class="num">Valor R$</th><th></th></tr>' +
+    c.C.map(t => `<tr id="row-${esc(t.g)}" class="${cls(t)}">${ck(t)}<td>${esc(t.conta)}</td><td><b>${esc(t.adq)}</b></td><td class="num">${esc(t.linhas)}</td><td class="num">${brl(t.valor)}</td>
+    <td class="ac"><div class="row"><button class="sm ghost" data-act="docs" data-id="${esc(t.g)}">Copiar documentos</button><button class="sm" data-act="val" data-id="${esc(t.g)}">Copiar texto</button></div></td></tr>`).join('') : '<tr><td>Nenhuma partida de cliente para ajustar neste lote.</td></tr>';
+  const m5 = c.manual5 || [];
+  $('tM5').innerHTML = m5.length ? '<tr><th>Cliente</th><th>Nº doc.</th><th>Autorização</th><th class="num">Valor R$</th><th>Texto atual</th><th>Motivo</th></tr>' + m5.map(r => `<tr><td>${esc(r.conta)}</td><td>${esc(r.doc)}</td><td>${esc(r.aut)}</td><td class="num">${brl(r.valor)}</td><td>${esc(r.texto)}</td><td><span class="tag t-warn">${esc(r.motivo)}</span></td></tr>`).join('') : '<tr><td>Nenhuma.</td></tr>';
+  renderA();
+  const man = c.manual || [];
+  $('tM').innerHTML = man.length ? '<tr><th>Conta</th><th>Nº doc.</th><th>Venda</th><th>Referência</th><th class="num">Linhas</th><th class="num">Valor R$</th><th>Motivo</th><th>Candidatos na Equals</th></tr>' +
+    man.map(r => `<tr><td>${esc(r.conta)}</td><td>${esc(r.doc)}</td><td>${esc(r.data)}</td><td>${esc(r.ref)}</td><td class="num">${esc(r.linhas)}</td><td class="num">${brl(r.valor)}</td><td><span class="tag t-warn">${esc(r.motivo)}</span></td><td class="docs">${esc((r.cand || []).join(' · ')) || '—'}</td></tr>`).join('') : '<tr><td>Nenhuma venda para análise manual.</td></tr>';
+  const av = c.avisos || [];
+  $('tAv').innerHTML = av.length ? '<tr><th>Conta</th><th>Nº doc.</th><th>Data no SAP</th><th>Referência</th><th class="num">Linhas</th><th class="num">Valor R$</th><th>Observação</th></tr>' +
+    av.map(r => `<tr><td>${esc(r.conta)}</td><td>${esc(r.doc)}</td><td>${esc(r.data)}</td><td>${esc(r.ref)}</td><td class="num">${esc(r.linhas)}</td><td class="num">${brl(r.valor)}</td><td><span class="tag t-warn">${esc(r.obs)}</span></td></tr>`).join('') : '<tr><td>Nenhuma.</td></tr>';
+  const cf = c.conf;
+  $('difConf').innerHTML = cf ? `<p class="small">Última conferência: ${esc(hora(cf.em))} por ${esc(cf.por)} · <b>${esc(cf.ok)}</b> iguais · <b>${esc(cf.naoAlteradas)}</b> ainda não alteradas · <b class="${cf.diferentes ? 't-err' : ''}">${esc(cf.diferentes)}</b> alteradas diferente · ${esc(cf.faltando)} não encontradas</p>` +
+    ((cf.reaplicar || []).length ? `<h3>Reaplicar no SAP</h3><p class="small">Cada linha é uma modificação em massa: copie os documentos, filtre o Itm quando houver, e use o botão de copiar o valor (não digite).</p><div class="scroll"><table><tr><th>Alterar</th><th>Origem</th><th>Conta</th><th>Itm</th><th>Valor certo</th><th class="num">Linhas</th><th></th><th>Documentos</th></tr>${cf.reaplicar.map((r,i) => `<tr><td><b>${esc(r.tipo)}</b></td><td>${esc(r.origem)}</td><td>${esc(r.conta)}</td><td><b>${esc(r.itm || 'todos')}</b></td><td><b>${esc(r.val)}</b></td><td class="num">${r.n}</td><td class="ac"><div class="row"><button class="sm ghost" data-reap="docs" data-i="${i}">Copiar documentos</button><button class="sm" data-reap="val" data-i="${i}">Copiar ${r.tipo === 'Texto' ? 'texto' : 'atribuição'}</button></div></td><td class="docs"><details><summary>${r.docs.length} documento${r.docs.length > 1 ? "s" : ""}</summary>${esc(r.docs.join(' '))}</details></td></tr>`).join('')}</table></div><h3>Linha a linha</h3>` : '') +
+    ((cf.erros || []).length ? `<div class="scroll"><table><tr><th>Nº doc.</th><th>Itm</th><th>Atribuição no SAP</th><th>Esperada</th><th>Texto no SAP</th><th>Esperado</th></tr>${cf.erros.map(x => `<tr><td>${esc(x.doc)}</td><td>${esc(x.itm)}</td><td>${esc(x.atribSAP)}</td><td><b>${esc(x.atribEsperada)}</b></td><td>${esc(x.textoSAP)}</td><td><b>${esc(x.textoEsperado)}</b></td></tr>`).join('')}</table></div>` : '')
+    : '<p class="small">Ainda sem conferência. Ela pode ser feita a qualquer momento (passo 5).</p>';
+  $('stLote').innerHTML = c.status === 'certificado' ? '<span class="tag t-ok">Lote certificado</span>' : '';
+}
+$('difConf').addEventListener('click', e => {
+  const b = e.target.closest('[data-reap]'); if (!b || !st.cur || !st.cur.conf) return;
+  const r = st.cur.conf.reaplicar[+b.dataset.i];
+  if (b.dataset.reap === 'docs') copy(r.docs.join('\n'), r.docs.length + ' documentos'); else copy(r.val, r.tipo);
+});
+function renderA(){
+  const c = st.cur; if (!c) return;
+  const q = $('qA').value.trim().toLowerCase(), hide = $('hideA').checked, nx = proximo();
+  const rows = (c.A || []).filter(a => (!hide || !st.feito.has(a.g)) && (!q || [a.conta, a.itm, a.atrib, ...a.docs].join(' ').toLowerCase().includes(q)));
+  $('tA').innerHTML = '<tr><th>Feito</th><th>Grupo</th><th>Conta</th><th>Itm</th><th>Nova Atribuição</th><th class="num">Linhas</th><th class="num">Valor R$</th><th></th><th>Documentos</th></tr>' +
+    rows.map(a => { const v = st.feito.get(a.g); return `<tr id="row-${esc(a.g)}" class="${v ? 'feito' : ''}${nx && nx.g === a.g ? ' prox' : ''}"><td class="ck"><label><input type="checkbox" data-act="done" data-id="${esc(a.g)}" ${v ? 'checked' : ''}> Feito</label>${v ? `<div class="small">${esc(v.por)}<br>${esc(hora(v.em))}</div>` : ''}</td><td>${esc(a.g.slice(1))}</td><td>${esc(a.conta)}</td><td><b>${esc(a.itm)}</b></td><td><b>${esc(a.atrib)}</b></td><td class="num">${a.docs.length}</td><td class="num">${brl(a.valor)}</td>
+    <td class="ac"><div class="row"><button class="sm ghost" data-act="docs" data-id="${esc(a.g)}">Copiar documentos</button><button class="sm" data-act="val" data-id="${esc(a.g)}">Copiar atribuição</button></div></td><td class="docs"><details><summary>${a.docs.length} documentos</summary>${esc(a.docs.join(' '))}</details></td></tr>`; }).join('');
+}
+async function marcar(g, on, por){
+  const c = st.cur; if (!c) return;
+  const v = {por: por || quem(), em: new Date().toISOString()};
+  if (c.local || !st.db){ on ? st.feito.set(g, v) : st.feito.delete(g); renderLote(); return; }
+  const ref = st.db.doc(`lotes/${c.id}/feito/${g}`);
+  try { on ? await ref.set(v) : await ref.delete(); } catch(e){ toast('Não salvou: ' + (e?.code || '')); }
+}
+let contaTimer = null;
+function atualizaContagem(ultimoG){
+  clearTimeout(contaTimer);
+  contaTimer = setTimeout(async () => {
+    const c = st.cur; if (!c || c.local || !st.db) return;
+    const n = ordem().filter(x => st.feito.has(x.g)).length;
+    try { await st.db.doc('lotes/' + c.id).update({feitos:n, ultimo: ultimoG ? {grupo:ultimoG, por:quem(), em:new Date().toISOString()} : (c.ultimo || null)}); } catch(e) {}
+  }, 1500);
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b || b.tagName === 'INPUT') return;
+  const act = b.dataset.act;
+  if (act === 'abrir') { abrirLote(b.dataset.id); return; }
+  if (act === 'excluir') {
+    if (b.dataset.confirm !== '1'){ b.dataset.confirm = '1'; b.textContent = 'Confirmar exclusão'; b.classList.remove('ghost'); setTimeout(() => { if (b.isConnected){ b.dataset.confirm = ''; b.textContent = 'Excluir'; b.classList.add('ghost'); } }, 4000); return; }
+    excluirLote(b.dataset.id); return; }
+  if (act === 'ir') { const nx = proximo(); if (nx){ if ($('qA').value){ $('qA').value = ''; renderA(); } const r = $('row-' + nx.g); if (r){ r.scrollIntoView({behavior:'smooth', block:'center'}); r.classList.add('flash'); setTimeout(() => r.classList.remove('flash'), 1600); } } return; }
+  const x = ordem().find(o => o.g === b.dataset.id); if (!x) return;
+  if (act === 'docs') copy(x.docs.join('\n'), `${x.docs.length} documentos`);
+  if (act === 'val') copy(x.g[0] === 'A' ? x.atrib : x.adq, x.g[0] === 'A' ? 'Atribuição' : 'Texto');
+});
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.dataset?.act === 'done'){ await marcar(t.dataset.id, t.checked); atualizaContagem(t.checked ? t.dataset.id : null); }
+});
+$('qA').addEventListener('input', renderA); $('hideA').addEventListener('change', renderA);
+$('voltar').addEventListener('click', () => { fecharLote(); window.scrollTo({top:0, behavior:'smooth'}); });
+
+/* ---------- conferência (a qualquer momento) ---------- */
+setupDrop('d5', 'f5', async files => {
+  const c = st.cur; if (!c) return;
+  if (!st.linhas){ toast('As linhas do lote ainda não carregaram'); return; }
+  $('r5').innerHTML = '<p class="small">Conferindo…</p>';
+  try {
+    const rows = []; for (const f of files) rows.push(...await readSheet(f));
+    const now = new Map(rows.map(sapLine).filter(l => l.doc).map(l => [l.doc + '|' + l.itm, l]));
+    const res = {ok:0, naoAlteradas:0, diferentes:0, faltando:0, erros:[]}, okSet = new Set(), reap = new Map();
+    for (const l of st.linhas){
+      const n = now.get(l.d + '|' + l.i);
+      if (!n){ res.faltando++; continue; }
+      const okA = l.k === '5N' || clean(n.atrib) === clean(l.a), okT = clean(n.texto).toUpperCase() === clean(l.t).toUpperCase();
+      if (okA && okT){ res.ok++; okSet.add(l.d + '|' + l.i); }
+      else if ((l.k === '5N' && clean(n.texto) === clean(l.aa)) || (/^Crédito de cliente/i.test(n.texto) && /^CART/i.test(n.atrib))) res.naoAlteradas++;
+      else { res.diferentes++; if (res.erros.length < 300) res.erros.push({doc:l.d, itm:l.i, atribSAP:n.atrib, atribEsperada:l.a, textoSAP:n.texto, textoEsperado:l.t}); }
+      if (!(okA && okT)){ // o que reaplicar no SAP: uma operação por conta + item + valor esperado
+        const tipo = !okA ? 'Atribuição' : 'Texto', val = !okA ? l.a : l.t, k = tipo + '|' + (l.k === '5N' ? '5N' : '3N') + '|' + l.c + '|' + (!okA ? l.i : '') + '|' + val;
+        if (!reap.has(k)) reap.set(k, {tipo, origem: l.k === '5N' ? 'FBL5N' : 'FBL3N', conta:l.c, itm: !okA ? l.i : '', val, docs:new Set(), n:0});
+        const r = reap.get(k); r.docs.add(l.d); r.n++;
+        if (!okA && !okT){ const k2 = 'Texto|3N|' + l.c + '||' + l.t; if (!reap.has(k2)) reap.set(k2, {tipo:'Texto', origem:'FBL3N', conta:l.c, itm:'', val:l.t, docs:new Set(), n:0}); const r2 = reap.get(k2); r2.docs.add(l.d); r2.n++; }
+      }
+    }
+    res.reaplicar = [...reap.values()].map(r => ({...r, docs:[...r.docs].sort()})).sort((a,b) => a.tipo.localeCompare(b.tipo) || a.conta.localeCompare(b.conta) || a.itm.localeCompare(b.itm) || a.val.localeCompare(b.val));
+    const linhasDoGrupo = x => x.g[0] === 'A' ? st.linhas.filter(l => l.c === x.conta && l.i === x.itm && l.a === x.atrib && x.docs.includes(l.d)) : st.linhas.filter(l => l.c === x.conta && l.t === x.adq && (x.g[0] === 'C' ? l.k === '5N' : l.k !== '5N'));
+    const confirmados = ordem().filter(x => { if (st.feito.has(x.g)) return false; const ls = linhasDoGrupo(x); return ls.length && ls.every(l => okSet.has(l.d + '|' + l.i)); });
+    for (const x of confirmados) await marcar(x.g, true, 'conferência');
+    const certificado = res.diferentes === 0 && res.naoAlteradas === 0 && res.faltando === 0;
+    const conf = {em:new Date().toISOString(), por:quem(), ...res};
+    if (c.local || !st.db){ c.conf = conf; if (certificado) c.status = 'certificado'; renderLote(); }
+    else { await st.db.doc('lotes/' + c.id).update({conf, status: certificado ? 'certificado' : 'aberto', feitos: ordem().filter(x => st.feito.has(x.g) || confirmados.includes(x)).length}); }
+    $('r5').innerHTML = `<p>${certificado ? '<b class="t-ok">Lote certificado.</b> Use "Copiar para o Excel" e arquive na rede.' : `<b>${res.ok}</b> linhas iguais à proposta, <b>${res.naoAlteradas}</b> ainda não alteradas, <b class="${res.diferentes ? 't-err' : ''}">${res.diferentes}</b> alteradas diferente.`}${confirmados.length ? ` ${confirmados.length} grupos confirmados no SAP foram marcados como feitos.` : ''} Detalhe na seção Diferenças.</p>`;
+  } catch(err){ $('r5').innerHTML = `<p class="t-err">${esc(err.message || err)}</p>`; }
+});
+
+/* ---------- histórico ---------- */
+$('cp').addEventListener('click', () => {
+  const c = st.cur; if (!c || !st.linhas) { toast('Abra um lote primeiro'); return; }
+  const gA = new Map(); (c.A || []).forEach(a => a.docs.forEach(d => gA.set(d + '|' + a.itm + '|' + a.atrib, a)));
+  const head = ['Origem','Conta','Nº doc.','Itm','Valor SAP','Atribuição anterior','Referência','Nova Atribuição','Novo Texto','Valor adquirente','Dif','Grupo Atribuição','Feito por','Feito em'];
+  const nb = v => String(v ?? '').replace('.', ',');
+  const lines = st.linhas.map(l => { const g = gA.get(l.d + '|' + l.i + '|' + l.a), f = g && st.feito.get(g.g); return [l.k === '5N' ? 'FBL5N' : 'FBL3N', l.c, l.d, l.i, nb(l.v), l.aa, l.rf, l.a, l.t, nb(l.va), nb(l.df), g ? g.g.slice(1) : '', f ? f.por : '', f ? hora(f.em) : ''].join('\t'); });
+  const cf = c.conf ? `conferência ${hora(c.conf.em)}: ${c.conf.ok} iguais, ${c.conf.naoAlteradas} não alteradas, ${c.conf.diferentes} diferentes` : 'sem conferência';
+  copy([`Recalendarização · ${c.loteNome} · criado ${hora(c.criadoEm)} por ${c.criadoPor} · ${ordem().filter(x => st.feito.has(x.g)).length} de ${ordem().length} operações · ${cf} · situação: ${c.status}`, head.join('\t'), ...lines].join('\n'), `${lines.length} linhas`);
+});
+}
+
+</script>
+</body>
+</html>
