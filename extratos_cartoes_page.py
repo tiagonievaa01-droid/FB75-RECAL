@@ -29,11 +29,17 @@ try:
 except Exception:
     pass
 
-aplicar_tema_sin()
 if not verificar_autenticacao():
     aplicar_tema_sin()
     st.stop()
+
 aplicar_tema_sin()
+renderizar_cabecalho_sin(
+    badge="S.I.N. Implant System • Conciliação Recebíveis",
+    titulo="Extratos de Cartão por Adquirente",
+    subtitulo="Getnet · Stone · PagarMe — vendas e recebíveis no layout da planilha geral (CARTÕES DE CRÉDITO - Adquirentes)",
+    mostrar_stepper=False,
+)
 
 # ==============================================================================
 # ESTILOS COMPLEMENTARES DA BANDEJA DE EXTRATOS (IDENTIDADE S.I.N.)
@@ -1214,13 +1220,6 @@ if "ec_resultado" not in st.session_state:
 if "ec_last_sig" not in st.session_state:
     st.session_state["ec_last_sig"] = None
 
-renderizar_cabecalho_sin(
-    titulo="Extratos de Cartão por Adquirente",
-    subtitulo="Getnet · Stone · PagarMe — vendas e recebíveis no layout da planilha geral (CARTÕES DE CRÉDITO - Adquirentes)",
-    badge="S.I.N. Implant System • Conciliação Recebíveis",
-    mostrar_stepper=False,
-)
-
 # Bandeja de Upload
 st.markdown(
     """
@@ -1523,4 +1522,4 @@ with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
 
-renderizar_rodape_sin("S.I.N. Implant System • Conciliação Recebíveis • Extratos de Cartões")
+renderizar_rodape_sin()
