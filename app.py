@@ -2140,22 +2140,74 @@ if not _esta_autenticado():
 
 
 # ==============================================================================
-# 2) ROTEAMENTO DO PORTAL (EXECUTADO SOMENTE APÓS LOGIN CONFIRMADO)
+# PÁGINA: BAIXA DE RECEBIMENTO (MENU CONCILIAÇÃO RECEBÍVEIS)
 # ==============================================================================
-pag_principal = st.Page(pagina_montar_dados_adquirentes, title="Montar Dados Adquirentes", default=True)
-pag_fb75 = st.Page("fb75_page.py", title="Lançamento FB75")
+def pagina_baixa_recebimento():
+    render_sin_header(
+        titulo="Baixa de Recebimento — Conciliação de Recebíveis",
+        subtitulo="Conferência financeira e baixa de liquidações das adquirentes × SAP ECC",
+    )
+    st.info(
+        "Módulo **Baixa de Recebimento** estruturado no menu **Conciliação Recebíveis**. "
+        "Vincule aqui o arquivo ou rotina de processamento de recebimentos quando desejar."
+    )
 
-paginas_pasta = []
-if os.path.isdir("pages"):
-    for fname in sorted(os.listdir("pages")):
-        if fname.endswith(".py") and not fname.startswith("__"):
-            titulo_pag = re.sub(r"^\d+[_\s-]+", "", fname[:-3]).replace("_", " ")
-            paginas_pasta.append(st.Page(os.path.join("pages", fname), title=titulo_pag))
 
-# Página 1: Montar Dados Adquirentes | Página 2: pages/* | Página 3: Lançamento FB75
-paginas = [pag_principal, *paginas_pasta, pag_fb75]
+def _resolver_pagina_pasta(palavras_chave: tuple[str, ...], fallback_path: str) -> str:
+    if os.path.isdir("pages"):
+        for fname in sorted(os.listdir("pages")):
+            if fname.endswith(".py") and not fname.startswith("__"):
+                nome_norm = norm_text(fname)
+                if any(kw in nome_norm for kw in palavras_chave):
+                    return os.path.join("pages", fname)
+    return fallback_path
 
-nav = st.navigation(paginas)
+
+# ==============================================================================
+# 2) ROTEAMENTO DO PORTAL (EXECUTADO SOMENTE APÓS LOGIN CONFIRMADO)
+#    - Ordem e nomenclatura visual atualizadas sem alterar nenhuma linha das automações
+# ==============================================================================
+pag_principal = st.Page(
+    pagina_montar_dados_adquirentes,
+    title="Montar Dados Adquirentes",
+    default=True,
+)
+pag_validacao_equals = st.Page(
+    _resolver_pagina_pasta(
+        ("CONCILIACAO", "MULTI_BASE", "MULTI BASE", "EQUALS"),
+        os.path.join("pages", "2_Conciliacao_Multi_Base.py"),
+    ),
+    title="Validação Equals",
+)
+pag_fb75 = st.Page(
+    "fb75_page.py",
+    title="Lançamento FB75",
+)
+pag_validacao_sap = st.Page(
+    _resolver_pagina_pasta(
+        ("VALIDACAO", "FBL3N", "FBL5N", "BAIXA"),
+        os.path.join("pages", "3_Validacao_Baixa_FBL3N_FBL5N.py"),
+    ),
+    title="Validação SAP",
+)
+pag_baixa_recebimento = st.Page(
+    pagina_baixa_recebimento,
+    title="Baixa de Recebimento",
+)
+
+menus_portal = {
+    "Baixas de Vendas": [
+        pag_principal,
+        pag_validacao_equals,
+        pag_fb75,
+        pag_validacao_sap,
+    ],
+    "Conciliação Recebíveis": [
+        pag_baixa_recebimento,
+    ],
+}
+
+nav = st.navigation(menus_portal)
 
 # Aplica o tema unificado S.I.N. Portal e controles laterais nas páginas do app.py e pages/*
 if nav != pag_fb75:

@@ -154,23 +154,102 @@ SIN_CSS = """
         color: #FFFFFF !important;
     }
 
-    /* Links de navegação na Sidebar */
+    /* =========================================================================
+       MENU HIERÁRQUICO NA SIDEBAR (2 MENUS PRINCIPAIS + SUBITENS / SUBTÓPICOS)
+       ========================================================================= */
+    html body section[data-testid="stSidebar"] [data-testid="stSidebarNav"] {
+        padding-top: 0.45rem !important;
+        padding-bottom: 0.35rem !important;
+    }
+
+    /* Cabeçalhos dos Menus Principais (Baixas de Vendas / Conciliação Recebíveis) */
+    html body section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"] {
+        background: linear-gradient(90deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.03) 100%) !important;
+        border: 1px solid rgba(216, 212, 215, 0.20) !important;
+        border-left: 3.5px solid #ED8C00 !important;
+        border-radius: 11px !important;
+        padding: 10px 14px !important;
+        margin: 10px 0 6px 0 !important;
+        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16) !important;
+        transition: all 0.2s ease !important;
+        cursor: pointer !important;
+    }
+    html body section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"]:hover {
+        background: linear-gradient(90deg, rgba(237, 140, 0, 0.18) 0%, rgba(255, 255, 255, 0.04) 100%) !important;
+        border-color: rgba(237, 140, 0, 0.65) !important;
+    }
+    html body section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"] span:not([data-testid="stIconMaterial"]):not([aria-hidden="true"]):not(.material-symbols-rounded),
+    html body section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"] p {
+        color: #FFFFFF !important;
+        font-size: 12px !important;
+        font-weight: 800 !important;
+        letter-spacing: 0.85px !important;
+        text-transform: uppercase !important;
+    }
+
+    /* Subitens em estilo Subtópicos (indentados com trilha vertical e marcador) */
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"] {
-        background-color: rgba(255, 255, 255, 0.04) !important;
-        border: 1px solid rgba(216, 212, 215, 0.14) !important;
-        border-radius: 12px !important;
-        padding: 9px 14px !important;
-        margin-bottom: 8px !important;
+        position: relative !important;
+        background-color: rgba(255, 255, 255, 0.035) !important;
+        border: 1px solid rgba(216, 212, 215, 0.13) !important;
+        border-radius: 10px !important;
+        padding: 8px 12px 8px 25px !important;
+        margin: 0 0 6px 14px !important;
         transition: all 0.2s ease !important;
     }
-    html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]:hover {
-        background-color: rgba(237, 140, 0, 0.14) !important;
-        border-color: rgba(237, 140, 0, 0.55) !important;
+    /* Linha vertical conectora dos subtópicos */
+    html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]::after {
+        content: "";
+        position: absolute;
+        left: -9px;
+        top: -4px;
+        bottom: -4px;
+        width: 1.5px;
+        background-color: rgba(237, 140, 0, 0.34);
+        pointer-events: none;
     }
+    /* Marcador circular de subtópico */
+    html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]::before {
+        content: "";
+        position: absolute;
+        left: 11px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 5.5px;
+        height: 5.5px;
+        border-radius: 50%;
+        background-color: rgba(216, 212, 215, 0.55);
+        transition: all 0.2s ease;
+    }
+    html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"] span {
+        color: #D8D4D7 !important;
+        font-size: 13.5px !important;
+        font-weight: 500 !important;
+    }
+    html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]:hover {
+        background-color: rgba(237, 140, 0, 0.13) !important;
+        border-color: rgba(237, 140, 0, 0.55) !important;
+        transform: translateX(2px);
+    }
+    html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]:hover::before {
+        background-color: #ED8C00 !important;
+    }
+    html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]:hover span {
+        color: #FFFFFF !important;
+    }
+
+    /* Subitem Ativo (Destaque Oficial Laranja S.I.N. #ED8C00) */
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"][aria-current="page"] {
-        background: linear-gradient(90deg, rgba(237, 140, 0, 0.22) 0%, rgba(237, 140, 0, 0.08) 100%) !important;
+        background: linear-gradient(90deg, rgba(237, 140, 0, 0.24) 0%, rgba(237, 140, 0, 0.08) 100%) !important;
         border: 1px solid #ED8C00 !important;
         border-left: 4px solid #ED8C00 !important;
+        box-shadow: 0 4px 12px rgba(237, 140, 0, 0.16) !important;
+    }
+    html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"][aria-current="page"]::before {
+        background-color: #ED8C00 !important;
+        box-shadow: 0 0 6px #ED8C00;
+        width: 6.5px;
+        height: 6.5px;
     }
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"][aria-current="page"] span {
         color: #FFFFFF !important;
