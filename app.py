@@ -2139,20 +2139,6 @@ if not _esta_autenticado():
     st.stop()
 
 
-# ==============================================================================
-# PÁGINA: BAIXA DE RECEBIMENTO (MENU CONCILIAÇÃO RECEBÍVEIS)
-# ==============================================================================
-def pagina_baixa_recebimento():
-    render_sin_header(
-        titulo="Baixa de Recebimento — Conciliação de Recebíveis",
-        subtitulo="Conferência financeira e baixa de liquidações das adquirentes × SAP ECC",
-    )
-    st.info(
-        "Módulo **Baixa de Recebimento** estruturado no menu **Conciliação Recebíveis**. "
-        "Vincule aqui o arquivo ou rotina de processamento de recebimentos quando desejar."
-    )
-
-
 def _resolver_pagina_pasta(palavras_chave: tuple[str, ...], fallback_path: str) -> str:
     if os.path.isdir("pages"):
         for fname in sorted(os.listdir("pages")):
@@ -2165,7 +2151,8 @@ def _resolver_pagina_pasta(palavras_chave: tuple[str, ...], fallback_path: str) 
 
 # ==============================================================================
 # 2) ROTEAMENTO DO PORTAL (EXECUTADO SOMENTE APÓS LOGIN CONFIRMADO)
-#    - Ordem e nomenclatura visual atualizadas sem alterar nenhuma linha das automações
+#    - Módulos de Conciliação Recebíveis separados em arquivos independentes
+#      (mesmo padrão modular de fb75_page.py), sem inflar o app.py
 # ==============================================================================
 pag_principal = st.Page(
     pagina_montar_dados_adquirentes,
@@ -2190,9 +2177,19 @@ pag_validacao_sap = st.Page(
     ),
     title="Validação SAP",
 )
+
+# Subitens do menu "Conciliação Recebíveis" em arquivos independentes
 pag_baixa_recebimento = st.Page(
-    pagina_baixa_recebimento,
+    "baixa_recebimento_page.py",
     title="Baixa de Recebimento",
+)
+pag_extratos_cartoes = st.Page(
+    "extratos_cartoes_page.py",
+    title="Extratos de Cartões",
+)
+pag_provisao_tarifas = st.Page(
+    "provisao_tarifas_cartao_page.py",
+    title="Provisão de Tarifas de Cartão",
 )
 
 menus_portal = {
@@ -2204,13 +2201,21 @@ menus_portal = {
     ],
     "Conciliação Recebíveis": [
         pag_baixa_recebimento,
+        pag_extratos_cartoes,
+        pag_provisao_tarifas,
     ],
 }
 
 nav = st.navigation(menus_portal)
 
-# Aplica o tema unificado S.I.N. Portal e controles laterais nas páginas do app.py e pages/*
-if nav != pag_fb75:
+# Páginas modulares autônomas já gerenciam o próprio cabeçalho, sidebar e rodapé
+paginas_modulares = {
+    pag_fb75,
+    pag_baixa_recebimento,
+    pag_extratos_cartoes,
+    pag_provisao_tarifas,
+}
+if nav not in paginas_modulares:
     aplicar_tema_sin()
     st.markdown(SIN_EXTRA_CSS, unsafe_allow_html=True)
     with st.sidebar:
