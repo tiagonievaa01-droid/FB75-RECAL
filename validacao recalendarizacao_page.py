@@ -4,7 +4,9 @@ import streamlit.components.v1 as components
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 from tema_sin import (
     aplicar_tema_sin,
+    renderizar_cabecalho_sin,
     renderizar_logo_sidebar,
+    renderizar_rodape_sin,
 )
 
 try:
@@ -40,6 +42,13 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+renderizar_cabecalho_sin(
+    titulo="Recalendarização de Cartões • Validação",
+    subtitulo="Automação de validação de recalendarização de cartões",
+    badge="S.I.N. Implant System • Recalendarização de Cartões",
+    mostrar_stepper=False,
+)
+
 # ==============================================================================
 # AUTOMAÇÃO — VALIDAÇÃO RECALENDARIZAÇÃO (INSERIR HTML EXTERNO AQUI)
 # ==============================================================================
@@ -67,6 +76,8 @@ def _carregar_html_recalendarizacao() -> str:
 
 
 components.html(_carregar_html_recalendarizacao(), height=1750, scrolling=True)
+
+renderizar_rodape_sin()
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
