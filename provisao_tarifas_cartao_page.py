@@ -1,11 +1,14 @@
+from pathlib import Path
+from typing import Optional
+
 import streamlit as st
+import streamlit.components.v1 as components
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 from tema_sin import (
     aplicar_tema_sin,
     renderizar_cabecalho_sin,
     renderizar_logo_sidebar,
     renderizar_rodape_sin,
-    renderizar_stepper_sin,
 )
 
 try:
@@ -30,39 +33,49 @@ renderizar_cabecalho_sin(
     mostrar_stepper=False,
 )
 
-renderizar_stepper_sin(
-    etapas=[
-        "1. Importar Extrato & Taxas",
-        "2. Apurar MDR / Tarifas",
-        "3. Conferir Contas Contábeis",
-        "4. Exportar Provisão / .VBS",
-    ],
-    etapa_ativa=1,
-)
-
 # ==============================================================================
 # ÁREA DE AUTOMAÇÃO — PROVISÃO DE TARIFAS DE CARTÃO
-# (Módulo separado no mesmo padrão estrutural de fb75_page.py)
+# Carrega Provisao_Tarifas_SIN.html 100% intacto, sem alterar uma única linha
 # ==============================================================================
-c1, c2 = st.columns(2, gap="medium")
-with c1:
-    f_tarifas_adq = st.file_uploader(
-        "Extrato de Tarifas / MDR das Adquirentes (.xlsx / .csv)",
-        type=["xlsx", "xls", "csv"],
-        accept_multiple_files=True,
-        key="pt_tarifas_adq",
-    )
-with c2:
-    f_razao_sap = st.file_uploader(
-        "Razão Contábil SAP ECC — FBL3N (Despesas / Tarifas)",
-        type=["xlsx", "xls", "csv"],
-        key="pt_razao_sap",
-    )
+NOME_ARQUIVO_HTML = "Provisao_Tarifas_SIN.html"
 
-st.info(
-    "Módulo **Provisão de Tarifas de Cartão** estruturado em arquivo independente (`provisao_tarifas_cartao_page.py`). "
-    "Pronto para receber a automação de cálculo de tarifas e contabilização no SAP."
+
+def _carregar_html_intacto(nome_arquivo: str) -> Optional[str]:
+    base_dir = Path(__file__).resolve().parent
+    caminhos_possiveis = [
+        base_dir / nome_arquivo,
+        base_dir.parent / nome_arquivo,
+        Path.cwd() / nome_arquivo,
+    ]
+    for caminho in caminhos_possiveis:
+        if caminho.is_file():
+            return caminho.read_text(encoding="utf-8")
+    return None
+
+
+st.markdown(
+    """
+    <style>
+    iframe[title="streamlit_components_v1.html"] {
+        width: 100% !important;
+        border: none !important;
+        border-radius: 14px !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
+
+html_intacto = _carregar_html_intacto(NOME_ARQUIVO_HTML)
+
+if html_intacto is not None:
+    components.html(html_intacto, height=1650, scrolling=True)
+else:
+    st.error(
+        f"Arquivo `{NOME_ARQUIVO_HTML}` não encontrado. "
+        "Salve o arquivo HTML original intacto na mesma pasta de "
+        "`provisao_tarifas_cartao_page.py` ou na raiz do repositório."
+    )
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
