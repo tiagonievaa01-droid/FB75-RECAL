@@ -117,6 +117,15 @@ SIN_CSS = """
         color: #545860 !important;
     }
 
+    /* Títulos de seção na área principal em Azul S.I.N. (#00629D) */
+    html body [data-testid="stMain"] h2,
+    html body [data-testid="stMain"] h3,
+    .sin-section-title {
+        color: #00629D !important;
+        font-weight: 800 !important;
+        letter-spacing: -0.2px !important;
+    }
+
     /* Barra superior com filete Laranja S.I.N. (#ED8C00) */
     html body header[data-testid="stHeader"] {
         background-color: rgba(243, 245, 248, 0.88) !important;
@@ -162,7 +171,7 @@ SIN_CSS = """
         padding-bottom: 0.35rem !important;
     }
 
-    /* Cabeçalhos dos Menus Principais (Baixas de Vendas / Conciliação Recebíveis) */
+    /* Cabeçalhos dos Menus Principais */
     html body section[data-testid="stSidebar"] [data-testid="stNavSectionHeader"] {
         background: linear-gradient(90deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.03) 100%) !important;
         border: 1px solid rgba(216, 212, 215, 0.20) !important;
@@ -187,7 +196,7 @@ SIN_CSS = """
         text-transform: uppercase !important;
     }
 
-    /* Subitens em estilo Subtópicos (indentados com trilha vertical e marcador) */
+    /* Subitens em estilo Subtópicos */
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"] {
         position: relative !important;
         background-color: rgba(255, 255, 255, 0.035) !important;
@@ -197,7 +206,6 @@ SIN_CSS = """
         margin: 0 0 6px 14px !important;
         transition: all 0.2s ease !important;
     }
-    /* Linha vertical conectora dos subtópicos */
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]::after {
         content: "";
         position: absolute;
@@ -208,7 +216,6 @@ SIN_CSS = """
         background-color: rgba(237, 140, 0, 0.34);
         pointer-events: none;
     }
-    /* Marcador circular de subtópico */
     html body section[data-testid="stSidebar"] a[data-testid="stSidebarNavLink"]::before {
         content: "";
         position: absolute;
@@ -256,7 +263,7 @@ SIN_CSS = """
         font-weight: 700 !important;
     }
 
-    /* Expanders na Sidebar (sem sobreposição de texto) */
+    /* Expanders na Sidebar */
     html body section[data-testid="stSidebar"] details[data-testid="stExpander"] {
         background-color: rgba(255, 255, 255, 0.05) !important;
         border: 1px solid rgba(216, 212, 215, 0.18) !important;
@@ -388,6 +395,69 @@ SIN_CSS = """
     }
 
     /* =========================================================================
+       CARDS, PILLS E BLOCOS DE ETAPA NO TEMA CLARO S.I.N.
+       (Substitui os containers escuros de Provisão, Extratos e Baixa)
+       ========================================================================= */
+    .sin-card {
+        background: #FFFFFF !important;
+        border: 1px solid #D8D4D7 !important;
+        border-top: 4px solid #00629D !important;
+        border-radius: 14px !important;
+        padding: 20px 24px !important;
+        margin-bottom: 16px !important;
+        box-shadow: 0 4px 16px rgba(84, 88, 96, 0.05) !important;
+        color: #545860 !important;
+    }
+    .sin-card.orange {
+        border-top-color: #ED8C00 !important;
+    }
+    .sin-card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 10px;
+    }
+    .sin-step-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        background-color: #00629D;
+        color: #FFFFFF !important;
+        font-size: 13px;
+        font-weight: 800;
+        margin-right: 8px;
+        box-shadow: 0 0 0 3px rgba(0, 98, 157, 0.14);
+    }
+    .sin-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 700;
+    }
+    .sin-pill.green {
+        background-color: rgba(30, 142, 62, 0.10);
+        color: #1E8E3E !important;
+        border: 1px solid rgba(30, 142, 62, 0.35);
+    }
+    .sin-pill.blue {
+        background-color: rgba(0, 98, 157, 0.10);
+        color: #00629D !important;
+        border: 1px solid rgba(0, 98, 157, 0.35);
+    }
+    .sin-pill.orange {
+        background-color: rgba(237, 140, 0, 0.12);
+        color: #B86B00 !important;
+        border: 1px solid rgba(237, 140, 0, 0.40);
+    }
+
+    /* =========================================================================
        STEPPER HORIZONTAL (AZUL S.I.N. #00629D / LARANJA #ED8C00)
        ========================================================================= */
     .sin-stepper-card {
@@ -475,6 +545,11 @@ SIN_CSS = """
         border: 1px solid #D8D4D7 !important;
         border-radius: 10px !important;
     }
+    html body div[data-baseweb="input"] input,
+    html body div[data-baseweb="base-input"] input {
+        color: #545860 !important;
+        -webkit-text-fill-color: #545860 !important;
+    }
     html body div[data-baseweb="input"]:focus-within,
     html body div[data-baseweb="base-input"]:focus-within {
         border-color: #ED8C00 !important;
@@ -529,7 +604,7 @@ SIN_CSS = """
     }
 
     /* =========================================================================
-       BOTÕES PRINCIPAIS EM LARANJA S.I.N. (#ED8C00)
+       BOTÕES PRINCIPAIS EM LARANJA S.I.N. (#ED8C00) E SECUNDÁRIOS EM AZUL (#00629D)
        ========================================================================= */
     html body div.stDownloadButton > button,
     html body div[data-testid="stFormSubmitButton"] > button,
@@ -552,7 +627,19 @@ SIN_CSS = """
         box-shadow: 0 7px 20px rgba(237, 140, 0, 0.38) !important;
     }
 
-    /* Dropzone de Upload (sem texto duplicado) */
+    html body [data-testid="stMain"] div.stButton > button[kind="secondary"] {
+        background-color: #FFFFFF !important;
+        color: #00629D !important;
+        border: 1px solid #00629D !important;
+        border-radius: 10px !important;
+        font-weight: 700 !important;
+        transition: all 0.2s ease !important;
+    }
+    html body [data-testid="stMain"] div.stButton > button[kind="secondary"]:hover {
+        background-color: rgba(0, 98, 157, 0.08) !important;
+    }
+
+    /* Dropzone de Upload */
     html body section[data-testid="stFileUploader"] {
         background-color: #FFFFFF !important;
         border: 1.5px dashed #D8D4D7 !important;
@@ -587,57 +674,57 @@ SIN_CSS = """
         background-color: #FFFFFF !important;
     }
 
-/* Corrige quebra de linha nos labels dos uploaders e checkboxes em colunas */
-html body [data-testid="column"],
-html body [data-testid="stColumn"] {
-    min-width: 0 !important;
-}
-html body [data-testid="stWidgetLabel"],
-html body [data-testid="stWidgetLabel"] p,
-html body [data-testid="stWidgetLabel"] label,
-html body section[data-testid="stFileUploader"] label {
-    white-space: normal !important;
-    overflow-wrap: break-word !important;
-    word-break: break-word !important;
-    max-width: 100% !important;
-    min-width: 0 !important;
-    line-height: 1.35 !important;
-}
-
-/* Mantém os quadros de Upload alinhados mesmo quando um rótulo tem 2 linhas e o vizinho 1 */
-html body section[data-testid="stFileUploader"] [data-testid="stWidgetLabel"] {
-    min-height: 2.9em;
-    display: flex;
-    align-items: flex-end;
-}
-
-/* Evita corte com "..." no checkbox da Coluna 3 */
-html body [data-testid="stCheckbox"] label p {
-    white-space: normal !important;
-    overflow: visible !important;
-    text-overflow: unset !important;
-    line-height: 1.35 !important;
-}
-    /* Rodapé Institucional e Base das Páginas em Vermelho S.I.N. (#C20019) */
-html body .stApp,
-html body [data-testid="stAppViewContainer"] {
-    border-bottom: 5px solid #C20019 !important;
-}
-
-.sin-footer {
-    margin-top: 40px !important;
-    padding: 14px 22px !important;
-    background: linear-gradient(90deg, #C20019 0%, #9E0014 100%) !important;
-    border-top: 3px solid #8E0012 !important;
-    border-radius: 12px !important;
-    text-align: center !important;
-    color: #FFFFFF !important;
-    font-size: 12.5px !important;
-    font-weight: 700 !important;
-    letter-spacing: 0.4px !important;
-    box-shadow: 0 6px 18px rgba(194, 0, 25, 0.22) !important;
+    /* Corrige quebra de linha nos labels dos uploaders e checkboxes em colunas */
+    html body [data-testid="column"],
+    html body [data-testid="stColumn"] {
+        min-width: 0 !important;
+    }
+    html body [data-testid="stWidgetLabel"],
+    html body [data-testid="stWidgetLabel"] p,
+    html body [data-testid="stWidgetLabel"] label,
+    html body section[data-testid="stFileUploader"] label {
+        white-space: normal !important;
+        overflow-wrap: break-word !important;
+        word-break: break-word !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        line-height: 1.35 !important;
     }
 
+    /* Mantém os quadros de Upload alinhados mesmo quando um rótulo tem 2 linhas e o vizinho 1 */
+    html body section[data-testid="stFileUploader"] [data-testid="stWidgetLabel"] {
+        min-height: 2.9em;
+        display: flex;
+        align-items: flex-end;
+    }
+
+    /* Evita corte com "..." no checkbox da Coluna 3 */
+    html body [data-testid="stCheckbox"] label p {
+        white-space: normal !important;
+        overflow: visible !important;
+        text-overflow: unset !important;
+        line-height: 1.35 !important;
+    }
+
+    /* Rodapé Institucional e Base das Páginas em Vermelho S.I.N. (#C20019) */
+    html body .stApp,
+    html body [data-testid="stAppViewContainer"] {
+        border-bottom: 5px solid #C20019 !important;
+    }
+
+    .sin-footer {
+        margin-top: 40px !important;
+        padding: 14px 22px !important;
+        background: linear-gradient(90deg, #C20019 0%, #9E0014 100%) !important;
+        border-top: 3px solid #8E0012 !important;
+        border-radius: 12px !important;
+        text-align: center !important;
+        color: #FFFFFF !important;
+        font-size: 12.5px !important;
+        font-weight: 700 !important;
+        letter-spacing: 0.4px !important;
+        box-shadow: 0 6px 18px rgba(194, 0, 25, 0.22) !important;
+    }
 </style>
 """
 
@@ -687,6 +774,8 @@ def renderizar_cabecalho_sin(
     subtitulo: str = "Conciliação e conferência financeira corporativa",
     badge: str = "S.I.N. Implant System • Contas a Receber",
     mostrar_stepper: bool = True,
+    etapas: list[str] | None = None,
+    etapa_ativa: int = 1,
 ):
     logo_colorido = obter_logo_sin_html(altura_px=54, variante="colorido")
     html = "\n".join(
@@ -706,7 +795,30 @@ def renderizar_cabecalho_sin(
     )
     st.markdown(html, unsafe_allow_html=True)
     if mostrar_stepper:
-        renderizar_stepper_sin()
+        renderizar_stepper_sin(etapas=etapas, etapa_ativa=etapa_ativa)
+
+
+def renderizar_titulo_secao_sin(
+    titulo: str,
+    numero: int | str | None = None,
+    subtitulo: str | None = None,
+    pill_texto: str | None = None,
+    pill_cor: str = "green",
+):
+    """Renderiza título de seção padronizado em Azul S.I.N. (#00629D) com badge numérico e pill opcionais."""
+    badge_num = f'<span class="sin-step-badge">{numero}</span>' if numero is not None else ""
+    pill_html = f'<span class="sin-pill {pill_cor}">{pill_texto}</span>' if pill_texto else ""
+    sub_html = (
+        f'<p style="color:#6E737D; font-size:13.5px; margin:4px 0 12px 0;">{subtitulo}</p>'
+        if subtitulo
+        else ""
+    )
+    st.markdown(
+        f'<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:8px 0 4px 0;">'
+        f'<h3 class="sin-section-title" style="margin:0; font-size:18px; display:flex; align-items:center;">'
+        f"{badge_num}{titulo}</h3>{pill_html}</div>{sub_html}",
+        unsafe_allow_html=True,
+    )
 
 
 def renderizar_rodape_sin(
