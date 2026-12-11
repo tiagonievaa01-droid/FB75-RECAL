@@ -36,6 +36,14 @@ def _login_attempts() -> dict[str, list[float]]:
 
 
 def _get_auth_config() -> dict[str, Any]:
+    """Lê a lista autorizada primeiro dos Secrets do Codespaces.
+
+    Para desenvolvimento local, aceita também [auth].allowed_emails em
+    .streamlit/secrets.toml. Nenhum segredo precisa ficar no repositório.
+    """
+    raw_env = os.getenv("FB75_ALLOWED_EMAILS", "").strip()
+    if raw_env:
+        return {"allowed_emails": [item.strip() for item in raw_env.replace(";", ",").split(",") if item.strip()]}
     try:
         cfg = st.secrets.get("auth", {})
         return dict(cfg) if cfg else {}
@@ -59,6 +67,16 @@ def _allowed_emails() -> set[str]:
 
 
 def _supabase_config() -> tuple[str, str] | None:
+    """Obtém credenciais do ambiente seguro do Codespaces ou de Streamlit Secrets.
+
+    Variáveis de ambiente têm prioridade para evitar depender de um arquivo
+    secrets.toml no Codespaces. O arquivo local continua suportado para testes.
+    """
+    url_env = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    key_env = os.getenv("SUPABASE_KEY", "").strip()
+    if url_env and key_env:
+        return url_env, key_env
+
     try:
         cfg = st.secrets.get("supabase", {})
         url = str(cfg.get("url", "")).strip().rstrip("/")
@@ -81,12 +99,20 @@ def _require_supabase_config() -> tuple[str, str]:
 
 
 def _supabase_headers(key: str) -> dict[str, str]:
-    return {
+    """Monta cabeçalhos sem tratar as novas API keys como JWT.
+
+    As chaves novas sb_secret_ não são JWTs: devem ser enviadas apenas
+    no cabeçalho apikey. Para a antiga service_role (JWT), mantemos
+    Authorization: Bearer por compatibilidade.
+    """
+    headers = {
         "apikey": key,
-        "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
         "Prefer": "return=representation",
     }
+    if not key.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 def _normalizar_email(email: str) -> str:
