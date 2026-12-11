@@ -2198,7 +2198,7 @@ pag_provisao_tarifas = st.Page(
 # Subitem do menu "Recalendarização de Cartões"
 pag_validacao_recalendarizacao = st.Page(
     "validacao_recalendarizacao_page.py",
-    title="Validação Recalendarização",
+    title="Recalendarização",
 )
 
 menus_portal = {
@@ -2213,7 +2213,7 @@ menus_portal = {
         pag_extratos_cartoes,
         pag_provisao_tarifas,
     ],
-    "Recalendarização de Cartões": [
+    "Recalendarização": [
         pag_validacao_recalendarizacao,
     ],
 }

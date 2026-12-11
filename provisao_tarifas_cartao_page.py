@@ -7,7 +7,6 @@ from tema_sin import (
     renderizar_cabecalho_sin,
     renderizar_logo_sidebar,
     renderizar_rodape_sin,
-    preparar_html_embutido_sin,
 )
 
 try:
@@ -26,15 +25,20 @@ if not verificar_autenticacao():
 aplicar_tema_sin()
 
 renderizar_cabecalho_sin(
-    badge="S.I.N. Implant System • Contas a Receber",
     titulo="Provisão de Tarifas de Cartão",
-    subtitulo="Getnet · Stone · PagarMe — consolidação de tarifas, estornos e geração de lançamentos para o SAP.",
+    subtitulo="Getnet · Stone · PagarMe — lançamentos de provisão para o SAP.",
+    badge="S.I.N. Implant System • Contas a Receber",
     mostrar_stepper=False,
 )
 
 st.markdown(
     """
     <style>
+        .block-container {
+            padding-top: 0.85rem !important;
+            padding-bottom: 0.5rem !important;
+            max-width: 100% !important;
+        }
         iframe {
             border: none !important;
             border-radius: 12px !important;
@@ -55,7 +59,6 @@ _CANDIDATOS_HTML = (
 )
 
 
-@st.cache_data(show_spinner=False)
 def _carregar_html_automacao() -> str:
     for caminho in _CANDIDATOS_HTML:
         if caminho.is_file():
@@ -65,9 +68,10 @@ def _carregar_html_automacao() -> str:
     )
 
 
-components.html(preparar_html_embutido_sin(_carregar_html_automacao()), height=1750, scrolling=True)
+components.html(_carregar_html_automacao(), height=1750, scrolling=True)
+
+renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Provisão de Tarifas")
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
-renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Provisão de Tarifas")
