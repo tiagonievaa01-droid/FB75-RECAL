@@ -79,6 +79,38 @@ def _email_autorizado(email: str) -> bool:
     return bool(_EMAIL_RE.match(_normalizar_email(email))) and _normalizar_email(email) in _allowed_emails()
 
 
+def _diagnostico_autorizacao(email: str) -> dict[str, Any]:
+    """Diagnóstico sem revelar e-mails completos ou credenciais."""
+    alvo = _normalizar_email(email)
+    raw_env = os.getenv("FB75_ALLOWED_EMAILS", "").strip()
+    env_emails = {
+        _normalizar_email(item.strip().strip('"').strip("'"))
+        for item in raw_env.replace(";", ",").replace("\n", ",").split(",")
+        if item.strip()
+    }
+    local_emails: set[str] = set()
+    try:
+        cfg = st.secrets.get("auth", {})
+        raw_local = cfg.get("allowed_emails", []) if cfg else []
+        if isinstance(raw_local, str):
+            raw_local = [raw_local]
+        if isinstance(raw_local, (list, tuple, set)):
+            local_emails = {_normalizar_email(str(item)) for item in raw_local}
+    except Exception:
+        pass
+    return {
+        "formato_email_valido": bool(_EMAIL_RE.match(alvo)),
+        "secret_codespaces_disponivel": bool(raw_env),
+        "quantidade_no_secret_codespaces": len(env_emails),
+        "email_encontrado_no_secret_codespaces": alvo in env_emails,
+        "secrets_toml_disponivel": bool(local_emails),
+        "quantidade_no_secrets_toml": len(local_emails),
+        "email_encontrado_no_secrets_toml": alvo in local_emails,
+        "email_encontrado_na_lista_final": alvo in _allowed_emails(),
+        "modulo_auth": __file__,
+    }
+
+
 def _supabase_config() -> tuple[str, str] | None:
     """Obtém credenciais do ambiente seguro do Codespaces ou de Streamlit Secrets.
 
@@ -380,6 +412,9 @@ def verificar_autenticacao() -> bool:
                     st.error("Informe um endereço de e-mail válido.")
                 elif not _email_autorizado(email):
                     st.error("Este e-mail ainda não foi autorizado. Solicite ao administrador a inclusão na lista de acesso do portal.")
+                    with st.expander("Diagnóstico técnico da autorização (sem exibir credenciais)"):
+                        for nome, valor in _diagnostico_autorizacao(email).items():
+                            st.write(f"**{nome}:** {valor}")
                 elif len(senha1) < _MIN_PASSWORD_LENGTH:
                     st.error(f"A senha deve ter pelo menos {_MIN_PASSWORD_LENGTH} caracteres.")
                 elif not hmac.compare_digest(senha1, senha2):
