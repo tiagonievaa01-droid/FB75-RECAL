@@ -2117,9 +2117,8 @@ def pagina_montar_dados_adquirentes():
                     mime="application/vnd.ms-excel.sheet.macroEnabled.12",
                 )
 
-    renderizar_rodape_sin(
-        "S.I.N. Implant System • Contas a Receber • Montagem e Validação de Dados Adquirentes"
-    )
+
+    renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Montagem de Dados Adquirentes")
 
 
 # ==============================================================================
@@ -2155,8 +2154,8 @@ def _resolver_pagina_pasta(palavras_chave: tuple[str, ...], fallback_path: str) 
 
 # ==============================================================================
 # 2) ROTEAMENTO DO PORTAL (EXECUTADO SOMENTE APÓS LOGIN CONFIRMADO)
-#    - Módulos de Conciliação Recebíveis separados em arquivos independentes
-#      (mesmo padrão modular de fb75_page.py), sem inflar o app.py
+#    - Módulos de Conciliação Recebíveis e Recalendarização de Cartões em
+#      arquivos independentes, sem inflar o app.py
 # ==============================================================================
 pag_principal = st.Page(
     pagina_montar_dados_adquirentes,
@@ -2196,6 +2195,12 @@ pag_provisao_tarifas = st.Page(
     title="Provisão de Tarifas de Cartão",
 )
 
+# Subitem do menu "Recalendarização de Cartões"
+pag_validacao_recalendarizacao = st.Page(
+    "validacao_recalendarizacao_page.py",
+    title="Validação Recalendarização",
+)
+
 menus_portal = {
     "Baixas de Vendas": [
         pag_principal,
@@ -2208,9 +2213,12 @@ menus_portal = {
         pag_extratos_cartoes,
         pag_provisao_tarifas,
     ],
+    "Recalendarização de Cartões": [
+        pag_validacao_recalendarizacao,
+    ],
 }
 
-nav = st.navigation(menus_portal)
+nav = st.navigation(menus_portal, position="sidebar")
 
 # Páginas modulares autônomas já gerenciam o próprio cabeçalho, sidebar e rodapé
 paginas_modulares = {
@@ -2218,6 +2226,7 @@ paginas_modulares = {
     pag_baixa_recebimento,
     pag_extratos_cartoes,
     pag_provisao_tarifas,
+    pag_validacao_recalendarizacao,
 }
 if nav not in paginas_modulares:
     aplicar_tema_sin()

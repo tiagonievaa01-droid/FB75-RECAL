@@ -59,10 +59,10 @@ _CANDIDATOS_HTML_RECAL = (
 )
 
 _HTML_RECALENDARIZACAO_EXTERNO = """
-<!-- COLE AQUI O CONTEÚDO DO SEU HTML EXTERNO DE VALIDAÇÃO RECALENDARIZAÇÃO -->
-<div style="font-family: Arial, sans-serif; color: #e2e8f0; background: #0f172a; padding: 24px; border-radius: 10px;">
-    <h3 style="margin-top: 0; color: #38bdf8;">Validação Recalendarização</h3>
-    <p>Insira o código HTML externo desta automação no arquivo <code>validacaorecalendarizacao_page.py</code> ou salve o HTML na raiz do projeto.</p>
+<!-- Conteúdo de contingência no padrão visual S.I.N. -->
+<div style="font-family: Aller, 'Trebuchet MS', 'Segoe UI', sans-serif; color: #545860; background: #FFFFFF; padding: 24px; border: 1px solid #D8D4D7; border-top: 4px solid #00629D; border-radius: 12px;">
+    <h3 style="margin-top: 0; color: #00629D;">Validação Recalendarização</h3>
+    <p>O arquivo HTML da automação não foi localizado. Verifique se <strong>Recalendarizacao_SIN.html</strong> está na raiz do projeto.</p>
 </div>
 """
 
