@@ -1,4 +1,5 @@
 import os
+import sys
 import io
 import re
 import math
@@ -10,6 +11,13 @@ from decimal import Decimal, ROUND_HALF_UP
 import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
+
+# Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
+# Isso evita conflitos com cópias de auth_supabase.py em outros diretórios do ambiente.
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if _APP_DIR in sys.path:
+    sys.path.remove(_APP_DIR)
+sys.path.insert(0, _APP_DIR)
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar, renderizar_rodape_sin
 

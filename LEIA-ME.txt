@@ -1,0 +1,33 @@
+CORREÇÃO DEFINITIVA — TELA DE LOGIN S.I.N. PORTAL CAR
+
+Este patch substitui somente:
+- app.py
+- auth_supabase.py
+
+E adiciona os dois arquivos de imagem usados no logotipo animado:
+- sin_logo_simbolo_branco.png
+- sin_logo_texto_branco.png
+
+O que esta versão corrige:
+1. app.py prioriza explicitamente a pasta onde ele próprio está localizado ao importar auth_supabase.py.
+2. auth_supabase.py monta o painel esquerdo com a descrição "Automação de Cartão em um só lugar.".
+3. O painel esquerdo preenche melhor a altura da janela e se expande para a esquerda, aproveitando o espaço vazio sem deslocar o conteúdo da coluna direita.
+4. O símbolo S.I.N. tem animação CSS contínua em loop; o lettering permanece estático.
+5. O conteúdo do painel direito, formulário, cadastro, permissões e chamadas Supabase permanecem iguais aos arquivos de origem.
+
+INSTALAÇÃO:
+1. Faça backup de app.py e auth_supabase.py.
+2. Copie os quatro arquivos do patch para a mesma pasta onde está o app.py principal no repositório.
+3. Aceite substituir app.py e auth_supabase.py.
+4. Faça commit e push para o mesmo branch conectado ao Streamlit Community Cloud.
+5. No Streamlit Community Cloud, abra Manage app > Reboot app.
+6. No navegador, faça atualização forçada da página (Ctrl+F5).
+
+VERIFICAÇÃO:
+- No auth_supabase.py da raiz, procure "Automação de Cartão em um só lugar.".
+- Procure também "data-login-layout-version=\"2026-12-11-v3\"".
+- Se o painel continuar com a frase antiga, o Streamlit está servindo outro repositório/branch/Main file path ou o deploy não foi reiniciado.
+
+IMPORTANTE:
+Não substitua auth_supabase_corrigido.py. O app principal chama auth_supabase.py.
+Não altere Secrets do Streamlit ou configurações do Supabase.

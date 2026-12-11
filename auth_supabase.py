@@ -314,20 +314,21 @@ def _injetar_estilo_portal_login() -> None:
         section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {display:none !important;}
         .block-container {max-width:1240px !important; padding-top:.75rem !important; padding-bottom:1rem !important;}
         .sin-portal-hero {
-            min-height:clamp(580px, calc(100vh - 2rem), 760px); height:100%; width:calc(100% + clamp(48px, 6vw, 88px));
-            margin-left:calc(-1 * clamp(48px, 6vw, 88px)); box-sizing:border-box;
-            padding:clamp(38px, 5vh, 58px) 38px 30px clamp(86px, calc(38px + 6vw), 126px);
+            min-height:max(580px, calc(100svh - 24px)); height:auto;
+            width:calc(100% + clamp(64px, 8vw, 112px));
+            margin-left:calc(-1 * clamp(64px, 8vw, 112px)); box-sizing:border-box;
+            padding:clamp(34px, 4.5vh, 54px) 36px 28px clamp(72px, calc(34px + 5vw), 104px);
             display:flex; flex-direction:column; justify-content:center; position:relative; overflow:hidden;
-            color:#fff; border-radius:2px 16px 16px 2px; border-top:4px solid #ED8C00;
+            color:#fff; border-radius:2px 18px 18px 2px; border-top:4px solid #ED8C00;
             background:radial-gradient(circle at 82% 92%,rgba(194,0,25,.26),transparent 34%),
                        linear-gradient(135deg,#075A8C 0%,#343A45 54%,#3B3B43 100%);
             box-shadow:0 10px 28px rgba(25,28,35,.13);
         }
         .sin-portal-brand {display:flex; align-items:center; gap:10px; width:max-content; min-height:60px; margin:0 0 12px;}
-        .sin-portal-logo-symbol-wrap {width:52px; height:60px; display:flex; align-items:center; justify-content:center; flex:0 0 52px;}
-        .sin-portal-logo-symbol {height:52px; width:auto; object-fit:contain; display:block; filter:drop-shadow(0 0 8px rgba(237,140,0,.20)); transform-origin:50% 50%; animation:sin-symbol-loop 4.2s ease-in-out infinite;}
+        .sin-portal-logo-symbol-wrap {width:58px; height:64px; display:flex; align-items:center; justify-content:center; flex:0 0 58px; transform-origin:50% 50%; animation:sin-symbol-loop 3.2s ease-in-out infinite !important; will-change:transform;}
+        .sin-portal-logo-symbol {height:52px; width:auto; object-fit:contain; display:block; filter:drop-shadow(0 0 9px rgba(237,140,0,.28));}
         .sin-portal-logo-wordmark {height:25px; width:auto; max-width:112px; object-fit:contain; display:block;}
-        @keyframes sin-symbol-loop {0%,100% {transform:translateY(0) rotate(0deg) scale(1);} 22% {transform:translateY(-4px) rotate(5deg) scale(1.035);} 48% {transform:translateY(0) rotate(0deg) scale(1);} 72% {transform:translateY(-2px) rotate(-3deg) scale(1.02);}}
+        @keyframes sin-symbol-loop {0%,100% {transform:translateY(0) rotate(0deg) scale(1);} 24% {transform:translateY(-6px) rotate(7deg) scale(1.06);} 50% {transform:translateY(0) rotate(0deg) scale(1);} 76% {transform:translateY(-3px) rotate(-6deg) scale(1.035);}}
         .sin-portal-acronimo {margin-top:8px;font-size:11px;font-weight:800;letter-spacing:1.7px;color:#E6E8EC;text-transform:uppercase;}
         .sin-portal-titulo {margin:26px 0 8px;font-size:30px;font-weight:800;line-height:1.2;color:#fff !important;}
         .sin-portal-desc {margin:0 0 28px;font-size:14px;line-height:1.55;color:#E1E4E8 !important;}
@@ -350,7 +351,6 @@ def _injetar_estilo_portal_login() -> None:
         div.stButton > button, div[data-testid="stFormSubmitButton"] > button {min-height:44px;border-radius:8px;font-weight:800;}
         div.stButton > button[kind="primary"], div[data-testid="stFormSubmitButton"] > button[kind="primary"] {background:#ED8C00;border-color:#ED8C00;color:#fff;}
         div.stButton > button[kind="primary"]:hover, div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {background:#D77E00;border-color:#D77E00;color:#fff;}
-        @media(prefers-reduced-motion:reduce){.sin-portal-logo-symbol{animation:none !important;}}
         @media(max-width:850px){.sin-portal-hero{min-height:auto;height:auto;width:100%;margin-left:0;padding:30px 24px;border-radius:14px;margin-bottom:16px}.sin-portal-brand{margin-bottom:12px}.sin-portal-logo-symbol{height:48px}.block-container{padding-top:1rem !important}.sin-portal-titulo{margin-top:22px;font-size:26px}}
         </style>""",
         unsafe_allow_html=True,
@@ -385,7 +385,7 @@ def _renderizar_painel_esquerdo_portal() -> None:
     logo_branco = _logo_portal_login_animado_html()
     html = "\n".join(
         [
-            '<div class="sin-portal-hero">',
+            '<div class="sin-portal-hero" data-login-layout-version="2026-12-11-v3">',
             logo_branco,
             '<div class="sin-portal-acronimo">SOLUÇÕES <span style="color:#ED8C00">+</span> INOVAÇÕES <span style="color:#ED8C00">=</span> NOVOS SORRISOS</div>',
             '<h1 class="sin-portal-titulo">S.I.N. Portal CAR</h1>',
