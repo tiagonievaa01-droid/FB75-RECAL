@@ -162,7 +162,7 @@ def _render_sin_header(titulo: str, subtitulo: str):
     renderizar_cabecalho_sin(
         titulo=titulo,
         subtitulo=subtitulo,
-        badge="S.I.N. Implant System • Validação de Baixa (FBL3N × FBL5N)",
+        badge="S.I.N. Implant System • Contas a Receber",
         mostrar_stepper=False,
     )
 

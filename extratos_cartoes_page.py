@@ -35,7 +35,7 @@ if not verificar_autenticacao():
 
 aplicar_tema_sin()
 renderizar_cabecalho_sin(
-    badge="S.I.N. Implant System • Conciliação Recebíveis",
+    badge="S.I.N. Implant System • Contas a Receber",
     titulo="Extratos de Cartão por Adquirente",
     subtitulo="Getnet · Stone · PagarMe — vendas e recebíveis no layout da planilha geral (CARTÕES DE CRÉDITO - Adquirentes)",
     mostrar_stepper=False,
@@ -1522,4 +1522,4 @@ with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
 
-renderizar_rodape_sin()
+renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Extratos de Cartões")

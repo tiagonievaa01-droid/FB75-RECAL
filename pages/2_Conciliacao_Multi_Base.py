@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
-from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar
+from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar, renderizar_rodape_sin
 
 try:
     st.set_page_config(
@@ -55,6 +55,7 @@ def _render_sin_header(titulo: str, subtitulo: str):
     renderizar_cabecalho_sin(
         titulo=titulo,
         subtitulo=subtitulo,
+        badge="S.I.N. Implant System • Contas a Receber",
         mostrar_stepper=False,
     )
 
@@ -1295,3 +1296,4 @@ if not _executado_via_app:
     renderizar_controle_usuario_sidebar()
 
 render_pagina_conciliacao_multibase()
+renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Conciliação Multi-Base")

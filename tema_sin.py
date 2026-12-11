@@ -733,6 +733,49 @@ def aplicar_tema_sin():
     st.markdown(SIN_CSS, unsafe_allow_html=True)
 
 
+def preparar_html_embutido_sin(html: str) -> str:
+    """Aplica o padrão visual S.I.N. a telas HTML exibidas dentro do portal."""
+    estilo = """
+    <style id="sin-embedded-theme">
+        :root {
+            color-scheme: light !important;
+            --blue: #00629D !important;
+            --orange: #ED8C00 !important;
+            --red: #C20019 !important;
+            --bg: #FFFFFF !important;
+            --ink: #545860 !important;
+            --mute: #6E737D !important;
+            --line: #D8D4D7 !important;
+            --soft: #F3F5F8 !important;
+            --acc: #00629D !important;
+            --ok: #15803D !important;
+            --bad: #C20019 !important;
+            --warn: #ED8C00 !important;
+            --panel: #FFFFFF !important;
+        }
+        html, body {
+            background: #F3F5F8 !important;
+            color: #545860 !important;
+        }
+        body, input, select, textarea, button {
+            font-family: 'Aller', 'Trebuchet MS', 'Segoe UI', sans-serif !important;
+        }
+        header.brand, header.top, .stripe, .bar {
+            display: none !important;
+        }
+        .wrap {
+            width: 100% !important;
+            max-width: none !important;
+            padding: 18px 20px 12px !important;
+            box-sizing: border-box !important;
+        }
+    </style>
+    """
+    if "</head>" in html:
+        return html.replace("</head>", estilo + "</head>", 1)
+    return estilo + html
+
+
 def renderizar_logo_sidebar(altura_px: int = 44):
     logo_branco = obter_logo_sin_html(altura_px=altura_px, variante="branco")
     st.markdown(

@@ -4,7 +4,10 @@ import streamlit.components.v1 as components
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 from tema_sin import (
     aplicar_tema_sin,
+    renderizar_cabecalho_sin,
     renderizar_logo_sidebar,
+    renderizar_rodape_sin,
+    preparar_html_embutido_sin,
 )
 
 try:
@@ -22,14 +25,16 @@ if not verificar_autenticacao():
     st.stop()
 aplicar_tema_sin()
 
+renderizar_cabecalho_sin(
+    badge="S.I.N. Implant System • Contas a Receber",
+    titulo="Provisão de Tarifas de Cartão",
+    subtitulo="Getnet · Stone · PagarMe — consolidação de tarifas, estornos e geração de lançamentos para o SAP.",
+    mostrar_stepper=False,
+)
+
 st.markdown(
     """
     <style>
-        .block-container {
-            padding-top: 0.85rem !important;
-            padding-bottom: 0.5rem !important;
-            max-width: 100% !important;
-        }
         iframe {
             border: none !important;
             border-radius: 12px !important;
@@ -60,8 +65,9 @@ def _carregar_html_automacao() -> str:
     )
 
 
-components.html(_carregar_html_automacao(), height=1750, scrolling=True)
+components.html(preparar_html_embutido_sin(_carregar_html_automacao()), height=1750, scrolling=True)
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
+renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Provisão de Tarifas")

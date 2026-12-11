@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
-from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar
+from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar, renderizar_rodape_sin
 
 st.set_page_config(
     page_title="Conciliação Adquirentes x SAP — S.I.N.",
@@ -2117,6 +2117,10 @@ def pagina_montar_dados_adquirentes():
                     mime="application/vnd.ms-excel.sheet.macroEnabled.12",
                 )
 
+    renderizar_rodape_sin(
+        "S.I.N. Implant System • Contas a Receber • Montagem e Validação de Dados Adquirentes"
+    )
+
 
 # ==============================================================================
 # 1) BARREIRA DE AUTENTICAÇÃO SEPARADA (EXIBE APENAS O LOGIN ANTES DO ACESSO)
@@ -2151,8 +2155,8 @@ def _resolver_pagina_pasta(palavras_chave: tuple[str, ...], fallback_path: str) 
 
 # ==============================================================================
 # 2) ROTEAMENTO DO PORTAL (EXECUTADO SOMENTE APÓS LOGIN CONFIRMADO)
-#    - Módulos de Conciliação Recebíveis e Recalendarização de Cartões em
-#      arquivos independentes, sem inflar o app.py
+#    - Módulos de Conciliação Recebíveis separados em arquivos independentes
+#      (mesmo padrão modular de fb75_page.py), sem inflar o app.py
 # ==============================================================================
 pag_principal = st.Page(
     pagina_montar_dados_adquirentes,
@@ -2192,12 +2196,6 @@ pag_provisao_tarifas = st.Page(
     title="Provisão de Tarifas de Cartão",
 )
 
-# Subitem do menu "Recalendarização de Cartões"
-pag_validacao_recalendarizacao = st.Page(
-    "validacao recalendarizacao_page.py",
-    title="Validação Recalendarização",
-)
-
 menus_portal = {
     "Baixas de Vendas": [
         pag_principal,
@@ -2210,9 +2208,6 @@ menus_portal = {
         pag_extratos_cartoes,
         pag_provisao_tarifas,
     ],
-    "Recalendarização de Cartões": [
-        pag_validacao_recalendarizacao,
-    ],
 }
 
 nav = st.navigation(menus_portal)
@@ -2223,7 +2218,6 @@ paginas_modulares = {
     pag_baixa_recebimento,
     pag_extratos_cartoes,
     pag_provisao_tarifas,
-    pag_validacao_recalendarizacao,
 }
 if nav not in paginas_modulares:
     aplicar_tema_sin()
