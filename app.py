@@ -2206,20 +2206,20 @@ pag_validacao_sap_adq = st.Page(
 )
 
 menus_portal = {
-    "Baixas de Vendas": [
+    "BAIXA DE VENDAS": [
         pag_principal,
         pag_validacao_equals,
         pag_fb75,
         pag_validacao_sap,
     ],
-    "Conciliação Recebíveis": [
+    "RECALENDARIZAÇÃO": [
+        pag_validacao_recalendarizacao,
+        pag_validacao_sap_adq,
+    ],
+    "CONCILIAÇÃO RECEBÍVEIS": [
         pag_baixa_recebimento,
         pag_extratos_cartoes,
         pag_provisao_tarifas,
-    ],
-    "Recalendarização": [
-        pag_validacao_recalendarizacao,
-        pag_validacao_sap_adq,
     ],
 }
 

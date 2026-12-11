@@ -1,0 +1,20 @@
+ALTERAÇÃO DE ORDEM DOS MENUS — S.I.N. PORTAL CAR
+
+Substitua somente o arquivo app.py atual por este app.py.
+Não é necessário substituir Validacao_SAP_X_ADQ.py nem qualquer outro módulo.
+
+Nova ordem no menu lateral:
+1. BAIXA DE VENDAS
+   - Montar Dados Adquirentes
+   - Validação Equals
+   - Lançamento FB75
+   - Validação SAP
+2. RECALENDARIZAÇÃO
+   - Recalendarização
+   - Validação SAP x ADQ
+3. CONCILIAÇÃO RECEBÍVEIS
+   - Baixa de Recebimento
+   - Extratos de Cartões
+   - Provisão de Tarifas de Cartão
+
+A mudança altera somente a ordem e os nomes dos grupos no menu do app.py.
