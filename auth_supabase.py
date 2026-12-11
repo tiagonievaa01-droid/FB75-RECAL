@@ -36,23 +36,31 @@ def _login_attempts() -> dict[str, list[float]]:
 
 
 def _get_auth_config() -> dict[str, Any]:
-    """Lê a lista autorizada primeiro dos Secrets do Codespaces.
+    """Lê os e-mails autorizados dos Secrets do Codespaces ou Streamlit.
 
-    Para desenvolvimento local, aceita também [auth].allowed_emails em
-    .streamlit/secrets.toml. Nenhum segredo precisa ficar no repositório.
+    As duas fontes são combinadas para evitar que uma lista local válida seja
+    ignorada quando existir um Secret de ambiente desatualizado.
     """
+    emails: list[str] = []
     raw_env = os.getenv("FB75_ALLOWED_EMAILS", "").strip()
     if raw_env:
-        return {"allowed_emails": [item.strip() for item in raw_env.replace(";", ",").split(",") if item.strip()]}
+        emails.extend(item.strip().strip('"').strip("'") for item in raw_env.replace(";", ",").split(","))
+
     try:
         cfg = st.secrets.get("auth", {})
-        return dict(cfg) if cfg else {}
+        raw_local = cfg.get("allowed_emails", []) if cfg else []
+        if isinstance(raw_local, str):
+            raw_local = [raw_local]
+        if isinstance(raw_local, (list, tuple, set)):
+            emails.extend(str(item).strip().strip('"').strip("'") for item in raw_local)
     except Exception:
-        return {}
+        pass
+
+    return {"allowed_emails": emails}
 
 
 def _allowed_emails() -> set[str]:
-    """Lista explícita de e-mails autorizados pelo administrador."""
+    """Lista explícita e normalizada de e-mails autorizados pelo administrador."""
     cfg = _get_auth_config()
     raw = cfg.get("allowed_emails", [])
     if isinstance(raw, str):
@@ -60,10 +68,15 @@ def _allowed_emails() -> set[str]:
     if not isinstance(raw, (list, tuple, set)):
         return set()
     return {
-        str(email).strip().lower()
+        _normalizar_email(str(email))
         for email in raw
-        if _EMAIL_RE.match(str(email).strip())
+        if _EMAIL_RE.match(_normalizar_email(str(email)))
     }
+
+
+def _email_autorizado(email: str) -> bool:
+    """Compara e-mail informado com a lista de autorização normalizada."""
+    return bool(_EMAIL_RE.match(_normalizar_email(email))) and _normalizar_email(email) in _allowed_emails()
 
 
 def _supabase_config() -> tuple[str, str] | None:
@@ -203,12 +216,20 @@ def _bloqueado(email: str) -> bool:
     return len(recent) >= _MAX_LOGIN_ATTEMPTS
 
 
-def _limpar_autenticacao() -> None:
+def _limpar_autenticacao(limpar_modo_cadastro: bool = False) -> None:
+    """Limpa apenas dados de autenticação; preserva o fluxo de cadastro.
+
+    Na tela pública de login, _sessao_valida() é chamada a cada rerun. Se a
+    ausência de sessão também apagasse modo_cadastro, o clique em "Criar minha
+    conta" nunca avançaria para o formulário.
+    """
     for key in (
         "autenticado", "authenticated", "logged_in", "logado", "auth_ok",
-        "usuario_logado", "auth_version", "auth_last_activity", "modo_cadastro",
+        "usuario_logado", "auth_version", "auth_last_activity",
     ):
         st.session_state.pop(key, None)
+    if limpar_modo_cadastro:
+        st.session_state.pop("modo_cadastro", None)
 
 
 def _iniciar_sessao(email: str) -> None:
@@ -225,7 +246,7 @@ def _sessao_valida() -> bool:
         _limpar_autenticacao()
         return False
     email = _normalizar_email(str(st.session_state.get("usuario_logado", "")))
-    if not email or email not in _allowed_emails():
+    if not _email_autorizado(email):
         _limpar_autenticacao()
         return False
     last = float(st.session_state.get("auth_last_activity", 0) or 0)
@@ -357,7 +378,7 @@ def verificar_autenticacao() -> bool:
             if criar:
                 if not _EMAIL_RE.match(email):
                     st.error("Informe um endereço de e-mail válido.")
-                elif email not in _allowed_emails():
+                elif not _email_autorizado(email):
                     st.error("Este e-mail ainda não foi autorizado. Solicite ao administrador a inclusão na lista de acesso do portal.")
                 elif len(senha1) < _MIN_PASSWORD_LENGTH:
                     st.error(f"A senha deve ter pelo menos {_MIN_PASSWORD_LENGTH} caracteres.")
@@ -394,7 +415,7 @@ def verificar_autenticacao() -> bool:
         if entrar:
             if not _EMAIL_RE.match(email_login):
                 st.error("Informe seu e-mail corporativo.")
-            elif email_login not in _allowed_emails():
+            elif not _email_autorizado(email_login):
                 st.error("E-mail não autorizado. Solicite acesso ao administrador do portal.")
             elif _bloqueado(email_login):
                 st.error("Muitas tentativas de acesso. Aguarde 15 minutos e tente novamente.")
@@ -456,5 +477,5 @@ def renderizar_controle_usuario_sidebar() -> None:
                         st.error("Não foi possível atualizar a senha. Contate a TI.")
 
         if st.button("Sair", use_container_width=True, key="auth_logout"):
-            _limpar_autenticacao()
+            _limpar_autenticacao(limpar_modo_cadastro=True)
             st.rerun()
