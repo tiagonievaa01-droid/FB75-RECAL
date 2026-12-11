@@ -50,29 +50,143 @@ renderizar_cabecalho_sin(
 )
 
 # ==============================================================================
-# AUTOMAÇÃO — VALIDAÇÃO RECALENDARIZAÇÃO (INSERIR HTML EXTERNO AQUI)
+# AUTOMAÇÃO — VALIDAÇÃO RECALENDARIZAÇÃO
+# Carrega sempre o HTML oficial do módulo. Evita selecionar cópias antigas com
+# nomes alternativos e evita cache de conteúdo HTML após atualização do arquivo.
 # ==============================================================================
 _BASE_DIR = Path(__file__).resolve().parent
-_CANDIDATOS_HTML_RECAL = (
-    _BASE_DIR / "Validacao_Recalendarizacao_SIN.html",
-    _BASE_DIR / "Recalendarizacao_SIN.html",
-)
+_HTML_RECALENDARIZACAO = _BASE_DIR / "Recalendarizacao_SIN.html"
 
 _HTML_RECALENDARIZACAO_EXTERNO = """
-<!-- Conteúdo de contingência no padrão visual S.I.N. -->
 <div style="font-family: Aller, 'Trebuchet MS', 'Segoe UI', sans-serif; color: #545860; background: #FFFFFF; padding: 24px; border: 1px solid #D8D4D7; border-top: 4px solid #00629D; border-radius: 12px;">
     <h3 style="margin-top: 0; color: #00629D;">Validação Recalendarização</h3>
     <p>O arquivo HTML da automação não foi localizado. Verifique se <strong>Recalendarizacao_SIN.html</strong> está na raiz do projeto.</p>
 </div>
 """
 
+# O cabeçalho S.I.N. da página Streamlit já identifica a tela. Este CSS é
+# aplicado dentro do iframe para remover títulos duplicados e alinhar o módulo
+# ao layout claro utilizado pelas demais páginas do portal.
+_CSS_PADRAO_PORTAL_RECAL = """
+<style id="sin-recalendarizacao-layout">
+    :root {
+        color-scheme: light !important;
+        --bg: #F3F5F8 !important;
+        --panel: #FFFFFF !important;
+        --ink: #545860 !important;
+        --mute: #6E737D !important;
+        --line: #D8D4D7 !important;
+        --acc: #ED8C00 !important;
+        --ok: #23834A !important;
+        --warn: #B86B0E !important;
+    }
+    html, body {
+        color-scheme: light !important;
+        background: #F3F5F8 !important;
+        color: #545860 !important;
+        font-family: 'Aller', 'Trebuchet MS', 'Segoe UI', sans-serif !important;
+    }
+    body { margin: 0 !important; overflow-x: hidden !important; }
+    .wrap {
+        max-width: 100% !important;
+        margin: 0 auto !important;
+        padding: 8px 2px 28px !important;
+        background: transparent !important;
+    }
+    /* O título e o subtítulo da tela já aparecem no cabeçalho Streamlit. */
+    .wrap h1, body h1, .hero-title, .page-title { display: none !important; }
+    .lead {
+        color: #6E737D !important;
+        background: #FFFFFF !important;
+        border: 1px solid #D8D4D7 !important;
+        border-left: 4px solid #00629D !important;
+        border-radius: 10px !important;
+        padding: 12px 16px !important;
+        margin: 0 0 16px !important;
+        box-shadow: 0 3px 12px rgba(84,88,96,.04) !important;
+    }
+    .step, section.step {
+        background: #FFFFFF !important;
+        color: #545860 !important;
+        border: 1px solid #D8D4D7 !important;
+        border-top: 4px solid #00629D !important;
+        border-radius: 12px !important;
+        padding: clamp(16px, 2.5vw, 26px) !important;
+        margin: 0 0 14px !important;
+        box-shadow: 0 4px 16px rgba(84,88,96,.05) !important;
+    }
+    .step h2, h2, h3 { color: #00629D !important; }
+    .n { background: #00629D !important; color: #FFFFFF !important; }
+    .step.done .n { background: #23834A !important; }
+    .small, .files, .docs, .step p.h { color: #6E737D !important; }
+    .drop {
+        background: #F8FAFC !important;
+        color: #6E737D !important;
+        border: 1.5px dashed #D8D4D7 !important;
+        border-radius: 10px !important;
+    }
+    .drop:hover, .drop.over {
+        background: #FFF8ED !important;
+        border-color: #ED8C00 !important;
+        color: #545860 !important;
+    }
+    button, .btn {
+        font-family: 'Aller', 'Trebuchet MS', 'Segoe UI', sans-serif !important;
+        font-weight: 700 !important;
+        border: 1px solid #ED8C00 !important;
+        border-radius: 8px !important;
+        background: #ED8C00 !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 3px 10px rgba(237,140,0,.16) !important;
+    }
+    button.ghost {
+        background: #FFFFFF !important;
+        color: #00629D !important;
+        border: 1px solid #00629D !important;
+        box-shadow: none !important;
+    }
+    input[type=text], select, textarea {
+        font-family: 'Aller', 'Trebuchet MS', 'Segoe UI', sans-serif !important;
+        color: #545860 !important;
+        background: #FFFFFF !important;
+        border: 1px solid #D8D4D7 !important;
+        border-radius: 8px !important;
+    }
+    .scroll {
+        background: #FFFFFF !important;
+        border: 1px solid #D8D4D7 !important;
+        border-radius: 10px !important;
+    }
+    table { color: #545860 !important; }
+    th { background: #EAF0F5 !important; color: #00629D !important; }
+    td { border-bottom: 1px solid #E7E9ED !important; }
+    .howto { background: #F3F5F8 !important; color: #545860 !important; border: 1px solid #D8D4D7 !important; border-left: 3px solid #00629D !important; }
+    .onde { background: #FFFFFF !important; color: #545860 !important; border-left: 4px solid #ED8C00 !important; }
+    .alerta { background: #FFF8E8 !important; color: #545860 !important; }
+    @media (max-width: 600px) {
+        .wrap { padding-left: 0 !important; padding-right: 0 !important; }
+        .step { padding: 14px !important; }
+    }
+</style>
+"""
 
-@st.cache_data(show_spinner=False)
+
 def _carregar_html_recalendarizacao() -> str:
-    for caminho in _CANDIDATOS_HTML_RECAL:
-        if caminho.is_file():
-            return caminho.read_text(encoding="utf-8")
-    return _HTML_RECALENDARIZACAO_EXTERNO
+    """Lê a versão única do HTML e injeta o tema portal sem alterar o JavaScript."""
+    if not _HTML_RECALENDARIZACAO.is_file():
+        return _HTML_RECALENDARIZACAO_EXTERNO
+
+    html = _HTML_RECALENDARIZACAO.read_text(encoding="utf-8")
+
+    # Inserção de CSS de maior prioridade dentro do iframe, após os estilos
+    # originais, para impedir tema escuro ou cabeçalho legado em cache/cópias.
+    if "</head>" in html.lower():
+        pos = html.lower().rfind("</head>")
+        html = html[:pos] + _CSS_PADRAO_PORTAL_RECAL + html[pos:]
+    else:
+        html = _CSS_PADRAO_PORTAL_RECAL + html
+
+    return html
 
 
 components.html(_carregar_html_recalendarizacao(), height=1750, scrolling=True)
