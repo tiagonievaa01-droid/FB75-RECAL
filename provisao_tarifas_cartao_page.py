@@ -54,8 +54,8 @@ st.markdown(
 # ==============================================================================
 _BASE_DIR = Path(__file__).resolve().parent
 _CANDIDATOS_HTML = (
-    _BASE_DIR / "Provisao_Tarifas_SIN_2.html",
     _BASE_DIR / "Provisao_Tarifas_SIN.html",
+    _BASE_DIR / "Provisao_Tarifas_SIN_2.html",
 )
 
 
@@ -64,7 +64,7 @@ def _carregar_html_automacao() -> str:
         if caminho.is_file():
             return caminho.read_text(encoding="utf-8")
     raise FileNotFoundError(
-        "Arquivo 'Provisao_Tarifas_SIN_2.html' não encontrado na raiz do projeto."
+        "Arquivo 'Provisao_Tarifas_SIN.html' (ou versão alternativa _2) não encontrado na raiz do projeto."
     )
 
 
