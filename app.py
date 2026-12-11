@@ -14,7 +14,7 @@ from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_si
 from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar, renderizar_rodape_sin
 
 st.set_page_config(
-    page_title="Conciliação Adquirentes x SAP — S.I.N.",
+    page_title="S.I.N. Portal CAR — Automação de Cartões",
     page_icon="🔷",
     layout="wide",
     initial_sidebar_state="expanded",
