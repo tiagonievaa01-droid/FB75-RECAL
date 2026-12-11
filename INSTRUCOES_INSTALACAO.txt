@@ -1,0 +1,43 @@
+FB75-RECAL — Validação SAP x ADQ (atualização das regras)
+
+ARQUIVOS DO PACOTE
+- Validacao_SAP_X_ADQ.py: novo módulo de validação.
+- app.py: navegação com o submenu Recalendarização > Validação SAP x ADQ.
+
+INSTALAÇÃO NO GITHUB CODESPACES
+1. Faça um backup/commit da versão atual.
+2. Copie Validacao_SAP_X_ADQ.py para a raiz do projeto FB75-RECAL.
+3. Substitua app.py pelo app.py deste pacote para habilitar o submenu, caso ainda não tenha instalado a integração anterior.
+4. Não substitua os demais módulos, secrets.toml, auth_supabase.py ou arquivos de outras páginas.
+5. Commit e push para o GitHub. O Streamlit Community Cloud atualizará pelo repositório conectado.
+
+REGRAS DO CRUZAMENTO
+1. Código/número de autorização é a chave primária. A bandeira NÃO faz parte da chave de junção; ela é validada depois do encontro da autorização.
+2. Após localizar a autorização, são comparados: bandeira, data da venda/documento, soma dos valores, quantidade de parcelas/linhas e texto da adquirente.
+3. A mesma autorização localizada em FBL3N e FBL5N gera ocorrência para revisão. A classificação DUPLICIDADE CONFIRMADA exige coincidência de bandeira, data, valor total, quantidade de linhas e texto da adquirente contra o relatório correspondente. Se houver diferença, a ocorrência informa os campos divergentes e não é classificada como duplicidade confirmada.
+4. Valores são comparados em centavos, com tolerância padrão de R$ 0,00.
+5. Mapeamento de bandeiras:
+   MASTER: FBL5N 123321 / FBL3N 112026
+   VISA:   FBL5N 123324 / FBL3N 112025
+   ELO:    FBL5N 123326 / FBL3N 112028
+   AMEX:   FBL5N 123323 / FBL3N 112023
+6. Texto da FBL3N deve identificar GETNET, STONE ou PAGARME.
+
+UPLOADS
+Todos os campos de upload aceitam CSV e XLSX:
+- SAP FBL3N
+- SAP FBL5N
+- GetNet
+- Stone
+- Pagar.me Filiais (aceita múltiplos arquivos)
+
+VALIDAÇÃO
+O código passou por compilação sintática e testes simulados do motor para:
+- conciliação correta por autorização;
+- bandeira divergente após o match pela autorização;
+- duplicidade confirmada nas duas bases SAP;
+- autorização presente nas duas bases com divergências secundárias;
+- leitura dos formatos CSV e XLSX para adquirentes.
+
+IMPORTANTE
+Os testes simulados não substituem homologação com arquivos reais exportados pelo SAP e pelas adquirentes. Antes de uso operacional, execute um período de teste e valide os cabeçalhos/semântica dos relatórios reais.

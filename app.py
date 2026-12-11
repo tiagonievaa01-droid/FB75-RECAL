@@ -2200,6 +2200,10 @@ pag_validacao_recalendarizacao = st.Page(
     "validacao_recalendarizacao_page.py",
     title="Recalendarização",
 )
+pag_validacao_sap_adq = st.Page(
+    "Validacao_SAP_X_ADQ.py",
+    title="Validação SAP x ADQ",
+)
 
 menus_portal = {
     "Baixas de Vendas": [
@@ -2215,6 +2219,7 @@ menus_portal = {
     ],
     "Recalendarização": [
         pag_validacao_recalendarizacao,
+        pag_validacao_sap_adq,
     ],
 }
 
@@ -2227,6 +2232,7 @@ paginas_modulares = {
     pag_extratos_cartoes,
     pag_provisao_tarifas,
     pag_validacao_recalendarizacao,
+    pag_validacao_sap_adq,
 }
 if nav not in paginas_modulares:
     aplicar_tema_sin()
