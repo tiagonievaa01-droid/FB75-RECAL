@@ -16,7 +16,7 @@ from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo
 try:
     st.set_page_config(
         page_title="Conciliação Multi-Base — S.I.N.",
-        page_icon="🔷",
+        page_icon="favicon_sin.png",
         layout="wide",
         initial_sidebar_state="expanded",
     )

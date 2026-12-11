@@ -15,7 +15,7 @@ from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo
 
 st.set_page_config(
     page_title="S.I.N. Portal CAR — Automação de Cartões",
-    page_icon="🔷",
+    page_icon="favicon_sin.png",
     layout="wide",
     initial_sidebar_state="expanded",
 )

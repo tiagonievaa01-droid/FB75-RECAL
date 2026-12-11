@@ -25,7 +25,7 @@ from tema_sin import (
 try:
     st.set_page_config(
         page_title="Validação de Baixa FBL3N × FBL5N × Adquirentes — S.I.N.",
-        page_icon="🔷",
+        page_icon="favicon_sin.png",
         layout="wide",
         initial_sidebar_state="expanded",
     )

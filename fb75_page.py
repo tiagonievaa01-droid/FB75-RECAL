@@ -17,7 +17,7 @@ from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenti
 try:
     st.set_page_config(
         page_title="S.I.N. Implant System | Automação SAP FB75",
-        page_icon="💠",
+        page_icon="favicon_sin.png",
         layout="wide",
     )
 except Exception:

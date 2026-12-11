@@ -12,7 +12,7 @@ from tema_sin import (
 try:
     st.set_page_config(
         page_title="S.I.N. Implant System | Provisão de Tarifas de Cartão",
-        page_icon="💠",
+        page_icon="favicon_sin.png",
         layout="wide",
     )
 except Exception:

@@ -12,7 +12,7 @@ from tema_sin import (
 try:
     st.set_page_config(
         page_title="S.I.N. Implant System | Validação Recalendarização",
-        page_icon="💠",
+        page_icon="favicon_sin.png",
         layout="wide",
     )
 except Exception:
