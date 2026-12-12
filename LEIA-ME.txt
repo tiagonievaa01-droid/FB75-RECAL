@@ -1,30 +1,23 @@
-S.I.N. PORTAL CAR — ANIMAÇÃO DE LOGOTIPO NO LOGIN
+ATUALIZAÇÃO DO VÍDEO DA MARCA — S.I.N. PORTAL CAR
 
-Este patch substitui somente o módulo ativo de autenticação e adiciona o vídeo:
-- auth_supabase.py
-- sin_login_animation.mp4
-
-O vídeo enviado foi preparado para uso na tela de login:
-- MP4 H.264, 960 x 540, 10 segundos
-- sem áudio
-- aproximadamente 1 MB
-- reprodução automática, sem controles, em loop e inline
+O pacote substitui o vídeo da marca na página de login pelo vídeo fornecido.
+O vídeo é WebM/VP9 com canal de transparência (alpha), reproduzido automaticamente, sem áudio e em loop.
 
 INSTALAÇÃO
-1. Faça uma cópia de segurança do auth_supabase.py que está na raiz do projeto.
-2. Extraia os dois arquivos deste pacote na mesma pasta onde está app.py.
-3. Substitua o auth_supabase.py atual pelo arquivo deste pacote.
-4. Deixe sin_login_animation.mp4 ao lado do auth_supabase.py.
-5. Não substitua app.py, auth_supabase_corrigido.py ou qualquer outro módulo.
-6. Faça commit e push para o branch conectado ao Streamlit Community Cloud.
-7. No Streamlit Cloud, abra Manage app > Reboot app.
-8. Atualize a página do navegador com Ctrl+F5.
+1. Faça backup do auth_supabase.py atual.
+2. Extraia os arquivos deste pacote na raiz do projeto, na mesma pasta de app.py.
+3. Substitua auth_supabase.py.
+4. Adicione/substitua sin_login_animation.webm.
+5. Mantenha sin_logo_simbolo_branco.png e sin_logo_texto_branco.png na mesma pasta como fallback visual.
+6. Faça commit e push para o GitHub; depois reinicie o app no Streamlit Cloud e atualize o navegador com Ctrl+F5.
 
-COMO CONFERIR
-- No auth_supabase.py, procure por "sin_login_animation.mp4".
-- A marca deve ser carregada em um elemento de vídeo com autoplay, muted, loop e playsinline.
-- Se o vídeo não for encontrado, o módulo tenta exibir os PNGs da logo como alternativa.
+O QUE FOI ALTERADO
+- O vídeo ativo da tela de login foi substituído pelo vídeo enviado.
+- Autoplay, muted, loop e playsinline permanecem ativos.
+- Contêiner e vídeo têm fundo transparente, sem borda, sombra, contorno ou raio de borda.
+- Proporção do vídeo atualizada para 16:9 e largura máxima ajustada a 380 px.
 
-OBSERVAÇÃO
-A reprodução automática depende das políticas do navegador/dispositivo. O vídeo está mudo, condição normalmente exigida para autoplay em navegadores modernos.
-A autenticação, cadastro, permissões, integração com Supabase e painel direito não foram alterados neste patch.
+Não é necessário alterar app.py, Supabase ou outros módulos. A lógica de autenticação e permissões foi preservada.
+
+NOTA
+A transparência foi conferida em Chromium sobre um fundo colorido: a cor de fundo aparece através das áreas transparentes do vídeo. Chrome e Edge atualizados são recomendados para a reprodução de WebM com transparência.

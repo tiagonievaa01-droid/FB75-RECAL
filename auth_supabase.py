@@ -328,8 +328,8 @@ def _injetar_estilo_portal_login() -> None:
         .sin-portal-logo-symbol-wrap {width:58px; height:64px; display:flex; align-items:center; justify-content:center; flex:0 0 58px; transform-origin:50% 50%; animation:sin-symbol-loop 3.2s ease-in-out infinite !important; will-change:transform;}
         .sin-portal-logo-symbol {height:52px; width:auto; object-fit:contain; display:block; filter:drop-shadow(0 0 9px rgba(237,140,0,.28));}
         .sin-portal-logo-wordmark {height:25px; width:auto; max-width:112px; object-fit:contain; display:block;}
-        .sin-portal-video-brand {width:min(100%, 360px); margin:0 0 12px; line-height:0; overflow:hidden; border:1px solid rgba(255,255,255,.10); border-radius:12px; background:#07131D; box-shadow:0 8px 24px rgba(0,0,0,.20);}
-        .sin-portal-login-video {display:block; width:100%; height:auto; aspect-ratio:16/9; object-fit:contain; background:#07131D; border:0; outline:0;}
+        .sin-portal-video-brand {width:min(100%, 380px); margin:0 0 12px; padding:0; line-height:0; overflow:visible; border:0 !important; border-radius:0 !important; background:transparent !important; box-shadow:none !important; outline:0 !important;}
+        .sin-portal-login-animation {display:block; width:100%; max-width:100%; height:auto; aspect-ratio:16/9; object-fit:contain; object-position:left center; padding:0; margin:0; background:transparent !important; border:0 !important; border-radius:0 !important; outline:0 !important; box-shadow:none !important; filter:none;}
         @keyframes sin-symbol-loop {0%,100% {transform:translateY(0) rotate(0deg) scale(1);} 24% {transform:translateY(-6px) rotate(7deg) scale(1.06);} 50% {transform:translateY(0) rotate(0deg) scale(1);} 76% {transform:translateY(-3px) rotate(-6deg) scale(1.035);}}
         .sin-portal-acronimo {margin-top:8px;font-size:11px;font-weight:800;letter-spacing:1.7px;color:#E6E8EC;text-transform:uppercase;}
         .sin-portal-titulo {margin:26px 0 8px;font-size:30px;font-weight:800;line-height:1.2;color:#fff !important;}
@@ -367,22 +367,23 @@ def _carregar_video_login_base64(caminho: str, mtime_ns: int, tamanho: int) -> s
 
 
 def _logo_portal_login_animado_html() -> str:
-    """Exibe a animação oficial S.I.N. em vídeo, com reprodução automática em loop."""
+    """Exibe o vídeo S.I.N. em WebM, com transparência real e loop contínuo."""
     pasta = os.path.dirname(os.path.abspath(__file__))
-    caminho_video = os.path.join(pasta, "sin_login_animation.mp4")
+    caminho_animacao = os.path.join(pasta, "sin_login_animation.webm")
 
     try:
-        info = os.stat(caminho_video)
-        video_b64 = _carregar_video_login_base64(
-            caminho_video, info.st_mtime_ns, info.st_size
+        info = os.stat(caminho_animacao)
+        animacao_b64 = _carregar_video_login_base64(
+            caminho_animacao, info.st_mtime_ns, info.st_size
         )
         return (
-            '<div class="sin-portal-video-brand" aria-label="Animação da marca S.I.N.">'
-            '<video class="sin-portal-login-video" autoplay muted loop playsinline '
+            '<div class="sin-portal-video-brand" aria-label="Animação da marca S.I.N. sem fundo">'
+            '<video class="sin-portal-login-animation" autoplay muted loop playsinline '
             'webkit-playsinline preload="auto" disablepictureinpicture '
-            'aria-label="Animação S.I.N. em reprodução contínua">'
-            f'<source src="data:video/mp4;base64,{video_b64}" type="video/mp4">'
-            '</video></div>'
+            'aria-label="Marca S.I.N. animada em vídeo com fundo transparente">'
+            f'<source src="data:video/webm;base64,{animacao_b64}" type="video/webm">'
+            '</video>'
+            '</div>'
         )
     except OSError:
         # Fallback mantém o acesso disponível se o vídeo não estiver junto ao módulo.
@@ -409,7 +410,7 @@ def _renderizar_painel_esquerdo_portal() -> None:
     logo_branco = _logo_portal_login_animado_html()
     html = "\n".join(
         [
-            '<div class="sin-portal-hero" data-login-layout-version="2026-12-11-v3">',
+            '<div class="sin-portal-hero" data-login-layout-version="2026-12-12-video-alpha-v1">',
             logo_branco,
             '<div class="sin-portal-acronimo">SOLUÇÕES <span style="color:#ED8C00">+</span> INOVAÇÕES <span style="color:#ED8C00">=</span> NOVOS SORRISOS</div>',
             '<h1 class="sin-portal-titulo">S.I.N. Portal CAR</h1>',
