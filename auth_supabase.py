@@ -328,6 +328,8 @@ def _injetar_estilo_portal_login() -> None:
         .sin-portal-logo-symbol-wrap {width:58px; height:64px; display:flex; align-items:center; justify-content:center; flex:0 0 58px; transform-origin:50% 50%; animation:sin-symbol-loop 3.2s ease-in-out infinite !important; will-change:transform;}
         .sin-portal-logo-symbol {height:52px; width:auto; object-fit:contain; display:block; filter:drop-shadow(0 0 9px rgba(237,140,0,.28));}
         .sin-portal-logo-wordmark {height:25px; width:auto; max-width:112px; object-fit:contain; display:block;}
+        .sin-portal-video-brand {width:min(100%, 360px); margin:0 0 12px; line-height:0; overflow:hidden; border:1px solid rgba(255,255,255,.10); border-radius:12px; background:#07131D; box-shadow:0 8px 24px rgba(0,0,0,.20);}
+        .sin-portal-login-video {display:block; width:100%; height:auto; aspect-ratio:16/9; object-fit:contain; background:#07131D; border:0; outline:0;}
         @keyframes sin-symbol-loop {0%,100% {transform:translateY(0) rotate(0deg) scale(1);} 24% {transform:translateY(-6px) rotate(7deg) scale(1.06);} 50% {transform:translateY(0) rotate(0deg) scale(1);} 76% {transform:translateY(-3px) rotate(-6deg) scale(1.035);}}
         .sin-portal-acronimo {margin-top:8px;font-size:11px;font-weight:800;letter-spacing:1.7px;color:#E6E8EC;text-transform:uppercase;}
         .sin-portal-titulo {margin:26px 0 8px;font-size:30px;font-weight:800;line-height:1.2;color:#fff !important;}
@@ -357,28 +359,50 @@ def _injetar_estilo_portal_login() -> None:
     )
 
 
-def _logo_portal_login_animado_html() -> str:
-    """Monta o logotipo oficial em duas partes para animar somente o símbolo."""
-    pasta = os.path.dirname(os.path.abspath(__file__))
+@st.cache_data(show_spinner=False)
+def _carregar_video_login_base64(caminho: str, mtime_ns: int, tamanho: int) -> str:
+    """Carrega o vídeo uma vez e mantém o conteúdo em cache entre reruns."""
+    with open(caminho, "rb") as arquivo:
+        return base64.b64encode(arquivo.read()).decode("ascii")
 
-    def _data_uri(nome: str) -> str:
-        caminho = os.path.join(pasta, nome)
-        with open(caminho, "rb") as arquivo:
-            conteudo = base64.b64encode(arquivo.read()).decode("ascii")
-        return f"data:image/png;base64,{conteudo}"
+
+def _logo_portal_login_animado_html() -> str:
+    """Exibe a animação oficial S.I.N. em vídeo, com reprodução automática em loop."""
+    pasta = os.path.dirname(os.path.abspath(__file__))
+    caminho_video = os.path.join(pasta, "sin_login_animation.mp4")
 
     try:
-        simbolo = _data_uri("sin_logo_simbolo_branco.png")
-        texto = _data_uri("sin_logo_texto_branco.png")
+        info = os.stat(caminho_video)
+        video_b64 = _carregar_video_login_base64(
+            caminho_video, info.st_mtime_ns, info.st_size
+        )
         return (
-            '<div class="sin-portal-brand" aria-label="S.I.N. Implant System">'
-            f'<span class="sin-portal-logo-symbol-wrap"><img class="sin-portal-logo-symbol" src="{simbolo}" alt="Símbolo S.I.N."></span>'
-            f'<img class="sin-portal-logo-wordmark" src="{texto}" alt="S.I.N.">'
-            '</div>'
+            '<div class="sin-portal-video-brand" aria-label="Animação da marca S.I.N.">'
+            '<video class="sin-portal-login-video" autoplay muted loop playsinline '
+            'webkit-playsinline preload="auto" disablepictureinpicture '
+            'aria-label="Animação S.I.N. em reprodução contínua">'
+            f'<source src="data:video/mp4;base64,{video_b64}" type="video/mp4">'
+            '</video></div>'
         )
     except OSError:
-        # Fallback mantém o login disponível caso os dois arquivos de apoio não estejam presentes.
-        return obter_logo_sin_html(altura_px=58, variante="branco")
+        # Fallback mantém o acesso disponível se o vídeo não estiver junto ao módulo.
+        def _data_uri(nome: str) -> str:
+            caminho = os.path.join(pasta, nome)
+            with open(caminho, "rb") as arquivo:
+                conteudo = base64.b64encode(arquivo.read()).decode("ascii")
+            return f"data:image/png;base64,{conteudo}"
+
+        try:
+            simbolo = _data_uri("sin_logo_simbolo_branco.png")
+            texto = _data_uri("sin_logo_texto_branco.png")
+            return (
+                '<div class="sin-portal-brand" aria-label="S.I.N. Implant System">'
+                f'<span class="sin-portal-logo-symbol-wrap"><img class="sin-portal-logo-symbol" src="{simbolo}" alt="Símbolo S.I.N."></span>'
+                f'<img class="sin-portal-logo-wordmark" src="{texto}" alt="S.I.N.">'
+                '</div>'
+            )
+        except OSError:
+            return obter_logo_sin_html(altura_px=58, variante="branco")
 
 
 def _renderizar_painel_esquerdo_portal() -> None:

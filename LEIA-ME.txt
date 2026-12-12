@@ -1,33 +1,30 @@
-CORREÇÃO DEFINITIVA — TELA DE LOGIN S.I.N. PORTAL CAR
+S.I.N. PORTAL CAR — ANIMAÇÃO DE LOGOTIPO NO LOGIN
 
-Este patch substitui somente:
-- app.py
+Este patch substitui somente o módulo ativo de autenticação e adiciona o vídeo:
 - auth_supabase.py
+- sin_login_animation.mp4
 
-E adiciona os dois arquivos de imagem usados no logotipo animado:
-- sin_logo_simbolo_branco.png
-- sin_logo_texto_branco.png
+O vídeo enviado foi preparado para uso na tela de login:
+- MP4 H.264, 960 x 540, 10 segundos
+- sem áudio
+- aproximadamente 1 MB
+- reprodução automática, sem controles, em loop e inline
 
-O que esta versão corrige:
-1. app.py prioriza explicitamente a pasta onde ele próprio está localizado ao importar auth_supabase.py.
-2. auth_supabase.py monta o painel esquerdo com a descrição "Automação de Cartão em um só lugar.".
-3. O painel esquerdo preenche melhor a altura da janela e se expande para a esquerda, aproveitando o espaço vazio sem deslocar o conteúdo da coluna direita.
-4. O símbolo S.I.N. tem animação CSS contínua em loop; o lettering permanece estático.
-5. O conteúdo do painel direito, formulário, cadastro, permissões e chamadas Supabase permanecem iguais aos arquivos de origem.
+INSTALAÇÃO
+1. Faça uma cópia de segurança do auth_supabase.py que está na raiz do projeto.
+2. Extraia os dois arquivos deste pacote na mesma pasta onde está app.py.
+3. Substitua o auth_supabase.py atual pelo arquivo deste pacote.
+4. Deixe sin_login_animation.mp4 ao lado do auth_supabase.py.
+5. Não substitua app.py, auth_supabase_corrigido.py ou qualquer outro módulo.
+6. Faça commit e push para o branch conectado ao Streamlit Community Cloud.
+7. No Streamlit Cloud, abra Manage app > Reboot app.
+8. Atualize a página do navegador com Ctrl+F5.
 
-INSTALAÇÃO:
-1. Faça backup de app.py e auth_supabase.py.
-2. Copie os quatro arquivos do patch para a mesma pasta onde está o app.py principal no repositório.
-3. Aceite substituir app.py e auth_supabase.py.
-4. Faça commit e push para o mesmo branch conectado ao Streamlit Community Cloud.
-5. No Streamlit Community Cloud, abra Manage app > Reboot app.
-6. No navegador, faça atualização forçada da página (Ctrl+F5).
+COMO CONFERIR
+- No auth_supabase.py, procure por "sin_login_animation.mp4".
+- A marca deve ser carregada em um elemento de vídeo com autoplay, muted, loop e playsinline.
+- Se o vídeo não for encontrado, o módulo tenta exibir os PNGs da logo como alternativa.
 
-VERIFICAÇÃO:
-- No auth_supabase.py da raiz, procure "Automação de Cartão em um só lugar.".
-- Procure também "data-login-layout-version=\"2026-12-11-v3\"".
-- Se o painel continuar com a frase antiga, o Streamlit está servindo outro repositório/branch/Main file path ou o deploy não foi reiniciado.
-
-IMPORTANTE:
-Não substitua auth_supabase_corrigido.py. O app principal chama auth_supabase.py.
-Não altere Secrets do Streamlit ou configurações do Supabase.
+OBSERVAÇÃO
+A reprodução automática depende das políticas do navegador/dispositivo. O vídeo está mudo, condição normalmente exigida para autoplay em navegadores modernos.
+A autenticação, cadastro, permissões, integração com Supabase e painel direito não foram alterados neste patch.
