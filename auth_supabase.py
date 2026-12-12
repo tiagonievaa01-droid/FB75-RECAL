@@ -317,7 +317,7 @@ def _injetar_estilo_portal_login() -> None:
             min-height:max(580px, calc(100svh - 24px)); height:auto;
             width:calc(100% + clamp(64px, 8vw, 112px));
             margin-left:calc(-1 * clamp(64px, 8vw, 112px)); box-sizing:border-box;
-            padding:clamp(34px, 4.5vh, 54px) 36px 28px clamp(72px, calc(34px + 5vw), 104px);
+            padding:clamp(34px, 4.5vh, 54px) 36px 28px clamp(40px, calc(24px + 3vw), 64px);
             display:flex; flex-direction:column; justify-content:center; position:relative; overflow:hidden;
             color:#fff; border-radius:2px 18px 18px 2px; border-top:4px solid #ED8C00;
             background:radial-gradient(circle at 82% 92%,rgba(194,0,25,.26),transparent 34%),
@@ -328,10 +328,10 @@ def _injetar_estilo_portal_login() -> None:
         .sin-portal-logo-symbol-wrap {width:58px; height:64px; display:flex; align-items:center; justify-content:center; flex:0 0 58px; transform-origin:50% 50%; animation:sin-symbol-loop 3.2s ease-in-out infinite !important; will-change:transform;}
         .sin-portal-logo-symbol {height:52px; width:auto; object-fit:contain; display:block; filter:drop-shadow(0 0 9px rgba(237,140,0,.28));}
         .sin-portal-logo-wordmark {height:25px; width:auto; max-width:112px; object-fit:contain; display:block;}
-        .sin-portal-video-brand {width:min(100%, 380px); margin:0 0 12px; padding:0; line-height:0; overflow:visible; border:0 !important; border-radius:0 !important; background:transparent !important; box-shadow:none !important; outline:0 !important;}
+        .sin-portal-video-brand {width:min(100%, 310px); margin:0 0 10px; margin-left:0; margin-right:auto; padding:0; line-height:0; overflow:visible; border:0 !important; border-radius:0 !important; background:transparent !important; box-shadow:none !important; outline:0 !important;}
         .sin-portal-login-animation {display:block; width:100%; max-width:100%; height:auto; aspect-ratio:16/9; object-fit:contain; object-position:left center; padding:0; margin:0; background:transparent !important; border:0 !important; border-radius:0 !important; outline:0 !important; box-shadow:none !important; filter:none;}
         @keyframes sin-symbol-loop {0%,100% {transform:translateY(0) rotate(0deg) scale(1);} 24% {transform:translateY(-6px) rotate(7deg) scale(1.06);} 50% {transform:translateY(0) rotate(0deg) scale(1);} 76% {transform:translateY(-3px) rotate(-6deg) scale(1.035);}}
-        .sin-portal-acronimo {margin-top:8px;font-size:11px;font-weight:800;letter-spacing:1.7px;color:#E6E8EC;text-transform:uppercase;}
+        .sin-portal-acronimo {display:block; width:max-content; max-width:100%; margin-top:6px; font-size:13px; font-weight:800; letter-spacing:1.25px; line-height:1.4; color:#E6E8EC; text-transform:uppercase; text-align:left;}
         .sin-portal-titulo {margin:26px 0 8px;font-size:30px;font-weight:800;line-height:1.2;color:#fff !important;}
         .sin-portal-desc {margin:0 0 28px;font-size:14px;line-height:1.55;color:#E1E4E8 !important;}
         .sin-portal-feature {display:flex;align-items:center;gap:13px;padding:12px 14px;margin:0 0 10px;border:1px solid rgba(255,255,255,.15);border-radius:11px;background:rgba(255,255,255,.06);}
@@ -410,10 +410,10 @@ def _renderizar_painel_esquerdo_portal() -> None:
     logo_branco = _logo_portal_login_animado_html()
     html = "\n".join(
         [
-            '<div class="sin-portal-hero" data-login-layout-version="2026-12-12-video-alpha-v1">',
+            '<div class="sin-portal-hero" data-login-layout-version="2026-12-12-concilia-layout-v2">',
             logo_branco,
             '<div class="sin-portal-acronimo">SOLUÇÕES <span style="color:#ED8C00">+</span> INOVAÇÕES <span style="color:#ED8C00">=</span> NOVOS SORRISOS</div>',
-            '<h1 class="sin-portal-titulo">S.I.N. Portal CAR</h1>',
+            '<h1 class="sin-portal-titulo">S.I.N. Concilia</h1>',
             '<p class="sin-portal-desc">Automação de Cartão em um só lugar.</p>',
             '<div class="sin-portal-feature"><div class="sin-portal-icon">🛡️</div><div><p class="sin-portal-feat-title">Acesso seguro</p><p class="sin-portal-feat-sub">Acesso individual para pessoas autorizadas.</p></div></div>',
             '<div class="sin-portal-feature"><div class="sin-portal-icon">💳</div><div><p class="sin-portal-feat-title">Conciliação de cartões</p><p class="sin-portal-feat-sub">Validação de adquirentes, recebimentos e tarifas.</p></div></div>',

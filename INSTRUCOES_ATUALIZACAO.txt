@@ -1,0 +1,19 @@
+ATUALIZACAO VISUAL DO LOGIN — S.I.N. CONCILIA
+
+Este pacote altera somente o arquivo auth_supabase.py.
+
+O que mudou no painel esquerdo:
+- Título: S.I.N. Portal CAR -> S.I.N. Concilia.
+- Vídeo reduzido de 380 px para 310 px, preservando o WebM atual e o loop.
+- Slogan SOLUÇÕES + INOVAÇÕES = NOVOS SORRISOS ampliado; sua largura visual passa a ser maior que a do vídeo.
+- Conteúdo alinhado à esquerda e deslocado cerca de 38 px para mais perto da margem do painel.
+
+Todos os demais itens, textos informativos, cartões, painel direito, formulários, autenticação,
+permissões, integração Supabase e arquivo de vídeo permanecem sem alteração.
+
+INSTALAÇÃO:
+1. Extraia o ZIP diretamente na pasta do projeto onde está o app.py.
+2. Quando solicitado, substitua o auth_supabase.py existente.
+3. Não substitua app.py nem outros arquivos.
+4. Faça commit e push para o GitHub e reinicie o Streamlit Cloud.
+5. Atualize o navegador com Ctrl + F5.
