@@ -1,23 +1,24 @@
-ATUALIZAÇÃO DO VÍDEO DA MARCA — S.I.N. PORTAL CAR
+CORREÇÃO DO FUNDO DA ANIMAÇÃO — S.I.N. PORTAL CAR
 
-O pacote substitui o vídeo da marca na página de login pelo vídeo fornecido.
-O vídeo é WebM/VP9 com canal de transparência (alpha), reproduzido automaticamente, sem áudio e em loop.
+O vídeo anterior estava marcado como tendo transparência, mas o fundo escuro continuava incorporado à imagem. Este arquivo corrige o matte e foi exportado como WebM/VP9 com canal alfa real.
+
+O que permanece:
+- Vídeo, não GIF ou imagem animada.
+- 10 segundos, 24 FPS, 960 x 540.
+- Reprodução automática, sem áudio, em loop.
+- Símbolo, lettering, fumaça colorida e efeitos luminosos preservados.
+- Áreas escuras do fundo removidas para o degradê do painel de login aparecer por trás.
 
 INSTALAÇÃO
-1. Faça backup do auth_supabase.py atual.
-2. Extraia os arquivos deste pacote na raiz do projeto, na mesma pasta de app.py.
-3. Substitua auth_supabase.py.
-4. Adicione/substitua sin_login_animation.webm.
-5. Mantenha sin_logo_simbolo_branco.png e sin_logo_texto_branco.png na mesma pasta como fallback visual.
-6. Faça commit e push para o GitHub; depois reinicie o app no Streamlit Cloud e atualize o navegador com Ctrl+F5.
+1. Faça backup do arquivo atual sin_login_animation.webm.
+2. Extraia o novo sin_login_animation.webm na raiz do projeto, na mesma pasta de app.py e auth_supabase.py.
+3. Substitua o arquivo de vídeo anterior quando o GitHub solicitar.
+4. Faça commit e push para o GitHub.
+5. Reinicie o app no Streamlit Cloud e atualize o navegador com Ctrl+F5.
 
-O QUE FOI ALTERADO
-- O vídeo ativo da tela de login foi substituído pelo vídeo enviado.
-- Autoplay, muted, loop e playsinline permanecem ativos.
-- Contêiner e vídeo têm fundo transparente, sem borda, sombra, contorno ou raio de borda.
-- Proporção do vídeo atualizada para 16:9 e largura máxima ajustada a 380 px.
+IMPORTANTE
+- Não substitua auth_supabase.py.
+- Não altere app.py, tema_sin.py, Supabase ou qualquer outro arquivo.
+- O CSS atual do login já deixa o vídeo sem fundo, borda, sombra ou cantos arredondados. A correção necessária era somente no próprio vídeo.
 
-Não é necessário alterar app.py, Supabase ou outros módulos. A lógica de autenticação e permissões foi preservada.
-
-NOTA
-A transparência foi conferida em Chromium sobre um fundo colorido: a cor de fundo aparece através das áreas transparentes do vídeo. Chrome e Edge atualizados são recomendados para a reprodução de WebM com transparência.
+A transparência foi verificada em Chromium: o gradiente do painel aparece por trás das áreas que eram pretas no vídeo original.
