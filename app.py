@@ -4,6 +4,7 @@ import io
 import re
 import math
 import base64
+import hashlib
 import zipfile
 import unicodedata
 import datetime
@@ -1437,11 +1438,41 @@ class AcquirerReconciler:
         return [it for it in self.items if not it["matched"]]
 
 
+def _normalizar_auth_baixa_automatica(valor) -> str:
+    """Normaliza autorização SAP/XLSM, incluindo numéricos com decimais e zeros à esquerda."""
+    bruto = safe_str(valor)
+    if not bruto:
+        return ""
+    bruto = re.sub(r"\s+", "", bruto).upper()
+    sci = bruto.replace(",", ".")
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?[E][+-]?\d+", sci, flags=re.IGNORECASE):
+        try:
+            bruto = str(int(Decimal(sci)))
+        except Exception:
+            pass
+    bruto = re.sub(r"[.,]0+$", "", bruto)
+    if bruto.isdigit():
+        return bruto.lstrip("0") or "0"
+    return bruto
+
+
+def _chave_status_baixa_automatica(autorizacao, data, valor, parcelas, bandeira=""):
+    """Chave composta usada igualmente no cruzamento e na gravação do STATUS no XLSM."""
+    return (
+        _normalizar_auth_baixa_automatica(autorizacao),
+        format_date_br(data, ""),
+        round(abs(parse_brl_float(valor)), 2),
+        max(1, parse_int_safe(parcelas, default=1)),
+        norm_brand(bandeira) if safe_str(bandeira) else "",
+    )
+
+
 def update_xlsm_dados_adquirentes(
     xlsm_bytes: bytes,
     df_novos: pd.DataFrame = None,
     overwrite_status_map: dict = None,
     authorization_overrides: dict = None,
+    status_match_keys=None,
 ) -> bytes:
     ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     ET.register_namespace("", ns_main)
@@ -1502,12 +1533,16 @@ def update_xlsm_dados_adquirentes(
                 return v_el.text or ""
             return ""
 
-        if overwrite_status_map is not None:
+        if overwrite_status_map is not None or status_match_keys is not None:
             for row_el in list(sheet_data):
                 r_num = parse_int_safe(row_el.attrib.get("r"), 0)
                 if r_num <= 4:
                     continue
                 pedido_val = ""
+                data_venda_val = ""
+                valor_val = ""
+                bandeira_val = ""
+                parcelas_val = ""
                 status_trans_val = ""
                 status_atual_val = ""
                 status_cell = None
@@ -1515,25 +1550,56 @@ def update_xlsm_dados_adquirentes(
                 for c_el in list(row_el):
                     ref = c_el.attrib.get("r", "")
                     c_letters = "".join(ch for ch in ref if ch.isalpha())
-                    if c_letters == "C":
+                    if c_letters == "B":
+                        data_venda_val = read_cell_text(c_el)
+                    elif c_letters == "C":
                         pedido_val = read_cell_text(c_el)
                         pedido_cell = c_el
+                    elif c_letters == "E":
+                        valor_val = read_cell_text(c_el)
+                    elif c_letters == "H":
+                        bandeira_val = read_cell_text(c_el)
                     elif c_letters == "J":
                         status_trans_val = read_cell_text(c_el)
+                    elif c_letters == "K":
+                        parcelas_val = read_cell_text(c_el)
                     elif c_letters == "O":
                         status_atual_val = read_cell_text(c_el)
                         status_cell = c_el
 
-                # Corrige a autorização na linha original antes de aplicar o status SAP.
+                # Correção opcional da autorização na linha original antes de validar.
                 auth_corrigida = (authorization_overrides or {}).get(str(r_num))
                 if auth_corrigida:
                     nova_c = make_inline_cell(f"C{r_num}", auth_corrigida)
                     if pedido_cell is not None:
+                        if pedido_cell.attrib.get("s"):
+                            nova_c.attrib["s"] = pedido_cell.attrib["s"]
                         row_el.remove(pedido_cell)
                     row_el.append(nova_c)
                     pedido_val = safe_str(auth_corrigida)
 
                 auth_key = clean_auth(pedido_val)
+                if status_match_keys is not None:
+                    # Novo modo: altera exclusivamente linhas que já estejam como CREDITAR
+                    # e cuja autorização + data + valor total + quantidade de parcelas coincidam.
+                    if norm_text(status_atual_val) != "CREDITAR" or not auth_key:
+                        continue
+                    chave_exata = _chave_status_baixa_automatica(
+                        pedido_val, data_venda_val, valor_val, parcelas_val, bandeira_val
+                    )
+                    chave_sem_bandeira = chave_exata[:4] + ("",)
+                    if chave_exata in status_match_keys or chave_sem_bandeira in status_match_keys:
+                        novo_status = "Baixa Automatica"
+                        new_c = make_inline_cell(f"O{r_num}", novo_status)
+                        if status_cell is not None:
+                            if status_cell.attrib.get("s"):
+                                new_c.attrib["s"] = status_cell.attrib["s"]
+                            row_el.remove(status_cell)
+                        row_el.append(new_c)
+                    # Não encontrado: conserva exatamente o STATUS original (Creditar).
+                    continue
+
+                # Compatibilidade com o fluxo legado de atualização, sem alteração de regra.
                 if auth_key:
                     is_cancelada = (
                         norm_text(status_trans_val) == "CANCELADA"
@@ -2572,116 +2638,451 @@ def pagina_montar_dados_adquirentes():
 def pagina_validacao_baixa_automatica():
     render_sin_header(
         titulo="Validação de Baixa Automática",
-        subtitulo="Atualização da planilha consolidada a partir da exportação SAP FBL5N",
+        subtitulo="Conferência das autorizações do XLSM com as partidas do SAP FBL5N",
     )
     renderizar_resumo_operacional(
-        "Carregue o XLSM da Etapa 1 e o relatório SAP FBL5N do mesmo período. Clique em validar, confira as autorizações que continuarem pendentes e baixe o XLSM atualizado."
+        "Carregue o XLSM e a FBL5N, informe o período e clique em validar. Confira os registros encontrados e as divergências; ao baixar, somente linhas Creditar com autorização, data, valor e parcelas compatíveis mudarão para Baixa Automática."
     )
 
     c_e1, c_e2 = st.columns(2)
     with c_e1:
-        st.markdown('<div class="sin-col-heading">1. Arquivo Consolidado (Etapa 1)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sin-col-heading">1. Arquivo Consolidado (XLSM)</div>', unsafe_allow_html=True)
         f_xlsm_etapa1 = st.file_uploader("Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2")
     with c_e2:
-        st.markdown('<div class="sin-col-heading">2. Relatório SAP FBL5N (Bandeiras)</div>', unsafe_allow_html=True)
-        f_fbl5n = st.file_uploader("Exportação SAP FBL5N (123321, 123324, 123326, 123323)", type=["xlsx", "xls", "csv"], key="fbl5n_e2")
+        st.markdown('<div class="sin-col-heading">2. Relatório SAP FBL5N</div>', unsafe_allow_html=True)
+        f_fbl5n = st.file_uploader("Exportação SAP FBL5N (contas das bandeiras)", type=["xlsx", "xls", "csv"], key="fbl5n_e2")
 
-    executar = st.button("Validar Baixa Automática e Atualizar .XLSM", type="primary") or consumir_reprocessamento("validacao_baixa_automatica")
+    if not (f_xlsm_etapa1 and f_fbl5n):
+        st.info("Carregue os dois arquivos para visualizar o período de validação e iniciar o cruzamento.")
+        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+        return
+
+    xlsm_original = f_xlsm_etapa1.getvalue()
+    fbl5n_bytes = f_fbl5n.getvalue()
+    try:
+        df_xlsm_base = fast_read_excel_xml(
+            xlsm_original, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
+        )
+        if df_xlsm_base is None or df_xlsm_base.empty:
+            raise ValueError("A aba Dados_Adquirentes está vazia ou não foi localizada no XLSM.")
+    except Exception as exc:
+        st.error(f"Não foi possível ler a aba Dados_Adquirentes do XLSM: {exc}")
+        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+        return
+
+    # Sugere o intervalo existente no XLSM; o usuário pode ampliar/reduzir o período.
+    datas_xlsm = []
+    for _, linha in df_xlsm_base.iterrows():
+        data_txt = format_date_br(get_row_val(linha, "TRANSACAO", "DATA VENDA", "DATA DA VENDA"), "")
+        if data_txt:
+            try:
+                datas_xlsm.append(datetime.datetime.strptime(data_txt, "%d/%m/%Y").date())
+            except Exception:
+                continue
+
+    if datas_xlsm:
+        data_min_sugerida = min(datas_xlsm)
+        data_max_sugerida = max(datas_xlsm)
+    else:
+        st.error("Não foram identificadas datas válidas na coluna TRANSACAO do XLSM. Confira a planilha antes de continuar.")
+        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+        return
+
+    assinatura_upload = hashlib.sha256(xlsm_original + b"\0" + fbl5n_bytes).hexdigest()
+    if st.session_state.get("validacao_baixa_auto_upload_signature") != assinatura_upload:
+        st.session_state["validacao_baixa_auto_upload_signature"] = assinatura_upload
+        st.session_state.pop("validacao_baixa_auto_ultimo_resultado", None)
+        st.session_state["validacao_baixa_automatica_overrides"] = {}
+        st.session_state["validacao_baixa_automatica_decisoes"] = {}
+
+    chave_periodo = assinatura_upload[:16]
+    st.caption(f"Arquivos carregados: **{f_xlsm_etapa1.name}** e **{f_fbl5n.name}**")
+    cp1, cp2 = st.columns(2)
+    with cp1:
+        data_inicial = st.date_input(
+            "Data inicial da validação",
+            value=data_min_sugerida,
+            key=f"baixa_auto_data_ini_{chave_periodo}",
+        )
+    with cp2:
+        data_final = st.date_input(
+            "Data final da validação",
+            value=data_max_sugerida,
+            key=f"baixa_auto_data_fim_{chave_periodo}",
+        )
+    st.caption("O período sugerido considera as datas existentes no XLSM. Ajuste o intervalo para limitar o cruzamento.")
+
+    executar = st.button(
+        "Validar FBL5N e Atualizar .XLSM", type="primary", key="validacao_baixa_auto_executar"
+    ) or consumir_reprocessamento("validacao_baixa_automatica")
+
     if executar:
-        if not (f_xlsm_etapa1 and f_fbl5n):
-            st.error("Carregue o arquivo .xlsm da Etapa 1 e a exportação FBL5N.")
+        st.session_state.pop("validacao_baixa_auto_ultimo_resultado", None)
+        if data_inicial > data_final:
+            st.error("A data inicial não pode ser posterior à data final.")
         else:
-            df_fbl5n = (
-                read_csv_smart(f_fbl5n.getvalue())
-                if f_fbl5n.name.lower().endswith(".csv")
-                else fast_read_excel_xml(f_fbl5n.getvalue(), sheet_idx=1, header_row=1)
-            )
+            try:
+                if f_fbl5n.name.lower().endswith(".csv"):
+                    df_fbl5n = read_csv_smart(fbl5n_bytes)
+                else:
+                    try:
+                        df_fbl5n = fast_read_excel_xml(
+                            fbl5n_bytes,
+                            sheet_idx=1,
+                            header_row=1,
+                            auto_header_keywords=["CLIENTE", "CONTA", "MONTANTE", "AUTORIZACAO", "DATA"],
+                        )
+                    except Exception:
+                        df_fbl5n = pd.DataFrame()
+                    if df_fbl5n is None or df_fbl5n.empty:
+                        df_fbl5n = pd.read_excel(io.BytesIO(fbl5n_bytes), dtype=str).fillna("")
 
-            col_conta = next((c for c in df_fbl5n.columns if norm_text(c) in ("CONTA", "CLIENTE", "ACCOUNT")), None)
-            if col_conta:
-                df_f = df_fbl5n[df_fbl5n[col_conta].apply(lambda x: clean_digits(x) in CONTAS_BANDEIRAS_FBL5N)]
-                if not df_f.empty:
-                    df_fbl5n = df_f
+                if df_fbl5n is None or df_fbl5n.empty:
+                    raise ValueError("A exportação FBL5N não apresentou linhas de dados reconhecíveis.")
 
-            cols_chave = [
-                c for c in df_fbl5n.columns
-                if norm_text(c) in ("ATRIBUICAO", "REFERENCIA", "TEXTO", "ZUONR", "XBLNR", "SGTXT")
-            ] or list(df_fbl5n.columns)
+                data_ini_txt = data_inicial.strftime("%d/%m/%Y")
+                data_fim_txt = data_final.strftime("%d/%m/%Y")
 
-            auth_fbl5n_set = set()
-            for col in cols_chave:
-                for val in df_fbl5n[col].dropna():
-                    token = clean_auth(val)
-                    if token:
-                        auth_fbl5n_set.add(token)
-                        auth_fbl5n_set.add(token.lstrip("0"))
-                    for m in re.findall(r"[A-Z0-9]{5,12}", norm_text(val)):
-                        auth_fbl5n_set.add(m)
-                        auth_fbl5n_set.add(m.lstrip("0"))
+                def _auth_norm_baixa(valor):
+                    return _normalizar_auth_baixa_automatica(valor)
 
-            correcoes = obter_correcoes("validacao_baixa_automatica")
-            auth_overrides = {}
-            for row_id in correcoes:
-                if str(row_id).startswith("XLSM|"):
-                    valor_auth = obter_campos_correcao("validacao_baixa_automatica", row_id).get("Autorização XLSM")
-                    if valor_auth:
-                        auth_overrides[str(row_id).split("|", 1)[1]] = valor_auth
-            xlsm_original = f_xlsm_etapa1.getvalue()
-            xlsm_final = update_xlsm_dados_adquirentes(
-                xlsm_original,
-                df_novos=None,
-                overwrite_status_map={k: True for k in auth_fbl5n_set},
-                authorization_overrides=auth_overrides,
-            )
+                def _parse_valor_sap(valor):
+                    """Lê montantes SAP em formatos BR/US e negativos com sinal à direita."""
+                    if isinstance(valor, (int, float)):
+                        return parse_brl_float(valor)
+                    texto = safe_str(valor).replace("\xa0", " ").replace("R$", "").replace("BRL", "").strip()
+                    if not texto:
+                        return 0.0
+                    negativo = False
+                    if texto.endswith("-"):
+                        negativo = True
+                        texto = texto[:-1].strip()
+                    if texto.startswith("-"):
+                        negativo = True
+                        texto = texto[1:].strip()
+                    if texto.startswith("(") and texto.endswith(")"):
+                        negativo = True
+                        texto = texto[1:-1].strip()
+                    texto = re.sub(r"[^0-9.,]", "", texto)
+                    if not texto:
+                        return 0.0
+                    if "," in texto and "." in texto:
+                        texto = texto.replace(".", "").replace(",", ".") if texto.rfind(",") > texto.rfind(".") else texto.replace(",", "")
+                    elif "," in texto:
+                        texto = texto.replace(",", ".") if texto.count(",") == 1 else texto.replace(",", "")
+                    elif texto.count(".") > 1:
+                        texto = texto.replace(".", "")
+                    try:
+                        numero = float(texto)
+                        return -abs(numero) if negativo else numero
+                    except Exception:
+                        return 0.0
 
-            # Lista apenas os registros que continuam como Creditar após o cruzamento.
-            df_xlsm = fast_read_excel_xml(
-                xlsm_final, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
-            )
-            divergencias = []
-            for idx, row in df_xlsm.iterrows():
-                status = norm_text(get_row_val(row, "STATUS"))
-                if status != "CREDITAR":
-                    continue
-                auth = safe_str(get_row_val(row, "PEDIDOS", "PEDIDO"))
-                linha_excel = idx + 5
-                divergencias.append({
-                    "__id": f"XLSM|{linha_excel}",
-                    "Linha Excel": linha_excel,
-                    "Autorização": auth,
-                    "Adquirente": safe_str(get_row_val(row, "ADQUIRENTE")),
-                    "Valor": safe_str(get_row_val(row, "VALOR")),
-                    "Status": status.title(),
-                    "Motivo": "Autorização não localizada na exportação FBL5N; revisar antes de manter como Creditar.",
-                })
+                # Reaplica correções de autorização feitas no painel da própria página.
+                correcoes = obter_correcoes("validacao_baixa_automatica")
+                auth_overrides = {}
+                for row_id in correcoes:
+                    if str(row_id).startswith("XLSM|"):
+                        valor_auth = obter_campos_correcao("validacao_baixa_automatica", row_id).get("Autorização XLSM")
+                        if valor_auth:
+                            auth_overrides[str(row_id).split("|", 1)[1]] = valor_auth
 
-            st.session_state["validacao_baixa_auto_ultimo_resultado"] = {
-                "xlsm_final": xlsm_final,
-                "divergencias": divergencias,
-                "qtd_chaves": len(auth_fbl5n_set),
-            }
+                # Monta as linhas elegíveis do XLSM. Somente STATUS = Creditar participa do processo.
+                linhas_xlsm = []
+                xlsm_sem_data = []
+                for idx, linha in df_xlsm_base.iterrows():
+                    status_atual = norm_text(get_row_val(linha, "STATUS"))
+                    if status_atual != "CREDITAR":
+                        continue
+                    linha_excel = idx + 5
+                    auth_original = get_row_val(linha, "PEDIDOS", "PEDIDO")
+                    auth = auth_overrides.get(str(linha_excel), auth_original)
+                    data_venda = format_date_br(get_row_val(linha, "TRANSACAO", "DATA VENDA", "DATA DA VENDA"), "")
+                    if not data_venda:
+                        xlsm_sem_data.append({
+                            "__id": f"XLSM|{linha_excel}",
+                            "Linha Excel": linha_excel,
+                            "Autorização": safe_str(auth),
+                            "Data XLSM": "Não informada",
+                            "Adquirente": get_row_val(linha, "ADQUIRENTE"),
+                            "Valor XLSM": round(abs(parse_brl_float(get_row_val(linha, "VALOR", "VALOR BRUTO"))), 2),
+                            "Parcelas XLSM": max(1, parse_int_safe(get_row_val(linha, "PARCELAS", "N PARCELAS"), default=1)),
+                            "Bandeira": get_row_val(linha, "BANDEIRA", "PRODUTO"),
+                            "Status": "Creditar",
+                            "Motivo": "Data de venda ausente ou inválida no XLSM; não foi possível confirmar o período.",
+                        })
+                        continue
+                    try:
+                        data_obj = datetime.datetime.strptime(data_venda, "%d/%m/%Y").date()
+                    except Exception:
+                        xlsm_sem_data.append({
+                            "__id": f"XLSM|{linha_excel}",
+                            "Linha Excel": linha_excel,
+                            "Autorização": safe_str(auth),
+                            "Data XLSM": data_venda,
+                            "Adquirente": get_row_val(linha, "ADQUIRENTE"),
+                            "Valor XLSM": round(abs(parse_brl_float(get_row_val(linha, "VALOR", "VALOR BRUTO"))), 2),
+                            "Parcelas XLSM": max(1, parse_int_safe(get_row_val(linha, "PARCELAS", "N PARCELAS"), default=1)),
+                            "Bandeira": get_row_val(linha, "BANDEIRA", "PRODUTO"),
+                            "Status": "Creditar",
+                            "Motivo": "Data de venda inválida no XLSM; não foi possível confirmar o período.",
+                        })
+                        continue
+                    if data_obj < data_inicial or data_obj > data_final:
+                        continue
+                    valor_xlsm = round(abs(parse_brl_float(get_row_val(linha, "VALOR", "VALOR BRUTO"))), 2)
+                    parcelas_xlsm = max(1, parse_int_safe(get_row_val(linha, "PARCELAS", "N PARCELAS"), default=1))
+                    bandeira_xlsm = get_row_val(linha, "BANDEIRA", "PRODUTO")
+                    linhas_xlsm.append({
+                        "__id": f"XLSM|{linha_excel}",
+                        "linha_excel": linha_excel,
+                        "auth": safe_str(auth),
+                        "data": data_venda,
+                        "valor": valor_xlsm,
+                        "parcelas": parcelas_xlsm,
+                        "bandeira": norm_brand(bandeira_xlsm) if safe_str(bandeira_xlsm) else "",
+                        "adquirente": get_row_val(linha, "ADQUIRENTE"),
+                    })
+
+                # Identifica as colunas SAP sem assumir posição fixa na exportação ALV.
+                col_conta = next((c for c in df_fbl5n.columns if norm_text(c) in ("CONTA", "CLIENTE", "CUSTOMER", "ACCOUNT") or "CLIENTE" in norm_text(c)), None)
+                col_auth = next((c for c in df_fbl5n.columns if "AUTORIZ" in norm_text(c)), None)
+                if col_auth is None:
+                    col_auth = next((c for c in df_fbl5n.columns if norm_text(c) in ("ATRIBUICAO", "ASSIGNMENT", "REFERENCIA")), None)
+                col_data = next((c for c in df_fbl5n.columns if "DATA" in norm_text(c) and ("DOC" in norm_text(c) or "DOCUMENT" in norm_text(c))), None)
+                if col_data is None:
+                    col_data = next((c for c in df_fbl5n.columns if "DATA" in norm_text(c)), None)
+                col_valor = next((c for c in df_fbl5n.columns if norm_text(c) in ("MONTANTE EM MOEDA INTERNA", "MONTANTE EM MI", "MONTANTE", "AMOUNT IN LOCAL CURRENCY")), None)
+                if col_valor is None:
+                    col_valor = next((c for c in df_fbl5n.columns if "MONTANTE" in norm_text(c)), None)
+                if col_valor is None:
+                    col_valor = next((c for c in df_fbl5n.columns if norm_text(c) in ("VALOR", "AMOUNT")), None)
+
+                if col_auth is None:
+                    raise ValueError("Não encontrei uma coluna de Nº Autorização na FBL5N. Confira o layout da exportação SAP.")
+                if col_data is None:
+                    raise ValueError("Não encontrei a coluna Data do Documento/Data na FBL5N.")
+                if col_valor is None:
+                    raise ValueError("Não encontrei a coluna Montante/Valor na FBL5N.")
+
+                mapa_bandeira_conta = {
+                    "123323": "Amex", "123324": "Visa", "123321": "Master", "123326": "Elo",
+                }
+                grupos_fbl = {}
+                linhas_fbl_sem_chave = []
+                for idx, linha in df_fbl5n.iterrows():
+                    auth = clean_auth(linha.get(col_auth, ""))
+                    data_fbl = format_date_br(linha.get(col_data, ""), "")
+                    if not auth or not data_fbl:
+                        if data_fbl:
+                            try:
+                                data_sem_auth_obj = datetime.datetime.strptime(data_fbl, "%d/%m/%Y").date()
+                            except Exception:
+                                data_sem_auth_obj = None
+                            if data_sem_auth_obj and data_inicial <= data_sem_auth_obj <= data_final:
+                                linhas_fbl_sem_chave.append({
+                                    "Linha SAP": idx + 2,
+                                    "Autorização": safe_str(linha.get(col_auth, "")),
+                                    "Data FBL5N": data_fbl,
+                                    "Motivo": "Linha FBL5N sem código de autorização; não pode ser conciliada automaticamente.",
+                                })
+                        continue
+                    try:
+                        data_obj = datetime.datetime.strptime(data_fbl, "%d/%m/%Y").date()
+                    except Exception:
+                        continue
+                    if data_obj < data_inicial or data_obj > data_final:
+                        continue
+
+                    conta = clean_digits(linha.get(col_conta, "")) if col_conta else ""
+                    if col_conta and conta and conta not in CONTAS_BANDEIRAS_FBL5N:
+                        continue
+                    bandeira = mapa_bandeira_conta.get(conta, "")
+                    valor_item = round(abs(_parse_valor_sap(linha.get(col_valor, ""))), 2)
+                    if valor_item <= 0:
+                        continue
+
+                    chave_base = (_auth_norm_baixa(auth), data_fbl, bandeira)
+                    grupo = grupos_fbl.setdefault(chave_base, {
+                        "auth": auth,
+                        "data": data_fbl,
+                        "bandeira": bandeira,
+                        "valor": 0.0,
+                        "parcelas": 0,
+                        "linhas_sap": [],
+                    })
+                    grupo["valor"] = round(grupo["valor"] + valor_item, 2)
+                    grupo["parcelas"] += 1
+                    grupo["linhas_sap"].append(idx + 2)
+
+                grupos_por_auth = {}
+                for chave_base, grupo in grupos_fbl.items():
+                    grupos_por_auth.setdefault(chave_base[0], []).append((chave_base, grupo))
+
+                encontrados = []
+                divergencias = list(xlsm_sem_data)
+                chaves_fbl_utilizadas = set()
+                status_match_keys = set()
+
+                for linha_x in linhas_xlsm:
+                    auth_n = _auth_norm_baixa(linha_x["auth"])
+                    grupos_auth = grupos_por_auth.get(auth_n, []) if auth_n else []
+                    candidatos_data = [(k, g) for k, g in grupos_auth if g["data"] == linha_x["data"]]
+                    candidatos_bandeira = [
+                        (k, g) for k, g in candidatos_data
+                        if not linha_x["bandeira"] or not g["bandeira"] or norm_brand(g["bandeira"]) == linha_x["bandeira"]
+                    ]
+                    candidatos_valor = [
+                        (k, g) for k, g in candidatos_bandeira
+                        if abs(round(g["valor"], 2) - linha_x["valor"]) <= 0.05
+                    ]
+                    candidatos_ok = [
+                        (k, g) for k, g in candidatos_valor
+                        if int(g["parcelas"]) == int(linha_x["parcelas"])
+                    ]
+                    candidatos_ok = [(k, g) for k, g in candidatos_ok if k not in chaves_fbl_utilizadas]
+
+                    if len(candidatos_ok) == 1:
+                        chave_fbl, grupo = candidatos_ok[0]
+                        chaves_fbl_utilizadas.add(chave_fbl)
+                        chave_status = _chave_status_baixa_automatica(
+                            linha_x["auth"], linha_x["data"], linha_x["valor"], linha_x["parcelas"], linha_x["bandeira"]
+                        )
+                        # Quando a FBL5N não traz Conta/Cliente, a chave fica sem bandeira.
+                        if not grupo["bandeira"]:
+                            chave_status = chave_status[:4] + ("",)
+                        status_match_keys.add(chave_status)
+                        encontrados.append({
+                            "Linha XLSM": linha_x["linha_excel"],
+                            "Autorização": linha_x["auth"],
+                            "Data": linha_x["data"],
+                            "Bandeira": linha_x["bandeira"] or grupo["bandeira"] or "Não informada",
+                            "Adquirente": linha_x["adquirente"],
+                            "Valor XLSM": linha_x["valor"],
+                            "Valor FBL5N": grupo["valor"],
+                            "Parcelas XLSM": linha_x["parcelas"],
+                            "Linhas FBL5N": grupo["parcelas"],
+                            "Linhas SAP": ", ".join(map(str, grupo["linhas_sap"])),
+                            "Resultado": "Encontrado — Baixa Automática",
+                        })
+                        continue
+
+                    if not auth_n:
+                        motivo = "Código de autorização vazio no XLSM."
+                    elif not grupos_auth:
+                        motivo = "Autorização não localizada na FBL5N dentro do período informado."
+                    elif not candidatos_data:
+                        datas_disponiveis = sorted({g["data"] for _, g in grupos_auth})
+                        motivo = "Autorização localizada, mas com data diferente. Datas FBL5N: " + ", ".join(datas_disponiveis[:5])
+                    elif not candidatos_bandeira:
+                        motivo = "Autorização e data localizadas, mas a bandeira/conta SAP diverge."
+                    elif not candidatos_valor:
+                        valores = sorted({round(g["valor"], 2) for _, g in candidatos_bandeira})
+                        motivo = "Autorização e data localizadas, mas o valor total diverge. Valores FBL5N: " + ", ".join(f"R$ {v:,.2f}" for v in valores[:5])
+                    elif not candidatos_ok:
+                        parcelas_fbl = sorted({int(g["parcelas"]) for _, g in candidatos_valor})
+                        motivo = "Autorização, data e valor localizados, mas a quantidade de parcelas/linhas diverge. Linhas FBL5N: " + ", ".join(map(str, parcelas_fbl))
+                    else:
+                        motivo = "Mais de uma correspondência possível ou grupo FBL5N já utilizado por outra linha XLSM. Revisar duplicidade."
+
+                    divergencias.append({
+                        "__id": linha_x["__id"],
+                        "Linha Excel": linha_x["linha_excel"],
+                        "Autorização": linha_x["auth"],
+                        "Data XLSM": linha_x["data"],
+                        "Adquirente": linha_x["adquirente"],
+                        "Valor XLSM": linha_x["valor"],
+                        "Parcelas XLSM": linha_x["parcelas"],
+                        "Bandeira": linha_x["bandeira"],
+                        "Status": "Creditar",
+                        "Motivo": motivo,
+                    })
+
+                fbl5n_sem_xlsm = []
+                for chave_base, grupo in grupos_fbl.items():
+                    if chave_base in chaves_fbl_utilizadas:
+                        continue
+                    fbl5n_sem_xlsm.append({
+                        "Autorização": grupo["auth"],
+                        "Data FBL5N": grupo["data"],
+                        "Bandeira": grupo["bandeira"] or "Não identificada",
+                        "Valor FBL5N": grupo["valor"],
+                        "Linhas FBL5N": grupo["parcelas"],
+                        "Linhas SAP": ", ".join(map(str, grupo["linhas_sap"])),
+                        "Motivo": "Grupo encontrado na FBL5N sem correspondência completa no XLSM dentro do período.",
+                    })
+                fbl5n_sem_xlsm.extend(linhas_fbl_sem_chave)
+
+                xlsm_final = update_xlsm_dados_adquirentes(
+                    xlsm_original,
+                    df_novos=None,
+                    authorization_overrides=auth_overrides,
+                    status_match_keys=status_match_keys,
+                )
+
+                # Releitura do arquivo final comprova que somente linhas elegíveis tiveram o STATUS alterado.
+                df_xlsm_final = fast_read_excel_xml(
+                    xlsm_final, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
+                )
+                qtd_baixa_auto = int((df_xlsm_final.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "BAIXA AUTOMATICA").sum()) if not df_xlsm_final.empty else 0
+                qtd_creditar = int((df_xlsm_final.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "CREDITAR").sum()) if not df_xlsm_final.empty else 0
+
+                st.session_state["validacao_baixa_auto_ultimo_resultado"] = {
+                    "xlsm_final": xlsm_final,
+                    "encontrados": encontrados,
+                    "divergencias": divergencias,
+                    "fbl5n_sem_xlsm": fbl5n_sem_xlsm,
+                    "qtd_chaves": len(grupos_fbl),
+                    "qtd_baixa_auto": qtd_baixa_auto,
+                    "qtd_creditar": qtd_creditar,
+                    "data_ini": data_ini_txt,
+                    "data_fim": data_fim_txt,
+                }
+            except Exception as exc:
+                st.error(f"Falha ao validar a FBL5N: {exc}")
 
     resultado_e2 = st.session_state.get("validacao_baixa_auto_ultimo_resultado")
     if resultado_e2:
-        st.success(f"Validação concluída! {resultado_e2['qtd_chaves']} chaves de autorização indexadas a partir da FBL5N.")
-        df_div_e2 = pd.DataFrame(resultado_e2["divergencias"])
+        st.caption(f"Última validação: {resultado_e2.get('data_ini', '')} a {resultado_e2.get('data_fim', '')}")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Encontrados", len(resultado_e2.get("encontrados", [])))
+        m2.metric("Divergências XLSM", len(resultado_e2.get("divergencias", [])))
+        m3.metric("Linhas atualizadas para Baixa Automática", len(resultado_e2.get("encontrados", [])))
+
+        df_encontrados = pd.DataFrame(resultado_e2.get("encontrados", []))
+        if not df_encontrados.empty:
+            st.markdown("#### Registros encontrados — serão atualizados para Baixa Automática")
+            st.dataframe(df_encontrados, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum registro passou por todos os critérios de autorização, data, valor e parcelas.")
+
+        df_div_e2 = pd.DataFrame(resultado_e2.get("divergencias", []))
         if not df_div_e2.empty:
-            st.warning(f"{len(df_div_e2)} registro(s) permaneceram com Status = Creditar.")
+            st.warning(f"{len(df_div_e2)} registro(s) do XLSM não encontraram correspondência completa e permanecerão como Creditar.")
             df_div_e2_pendentes = renderizar_painel_tratamento(
                 df_div_e2,
                 chave_pagina="validacao_baixa_automatica",
                 campos_corrigiveis=["Autorização XLSM"],
-                colunas_resumo=["Linha Excel", "Autorização", "Adquirente", "Motivo"],
+                colunas_resumo=["Linha Excel", "Autorização", "Data XLSM", "Motivo"],
             )
             if df_div_e2_pendentes.empty:
-                st.success("Todas as divergências desta execução foram justificadas e retiradas das pendências.")
+                st.success("Todas as divergências desta execução foram justificadas e retiradas das pendências da sessão. O STATUS continua Creditar até uma conciliação válida.")
             else:
-                st.dataframe(df_div_e2_pendentes.drop(columns=[c for c in df_div_e2_pendentes.columns if c.startswith("__")], errors="ignore"), use_container_width=True, hide_index=True)
+                st.dataframe(
+                    df_div_e2_pendentes.drop(columns=[c for c in df_div_e2_pendentes.columns if c.startswith("__")], errors="ignore"),
+                    use_container_width=True,
+                    hide_index=True,
+                )
         else:
-            st.success("Todas as autorizações elegíveis foram localizadas na FBL5N.")
+            st.success("Todas as linhas Creditar elegíveis do XLSM encontraram correspondência completa na FBL5N.")
+
+        df_fbl_sem = pd.DataFrame(resultado_e2.get("fbl5n_sem_xlsm", []))
+        if not df_fbl_sem.empty:
+            with st.expander(f"Registros da FBL5N sem correspondência no XLSM ({len(df_fbl_sem)})", expanded=False):
+                st.dataframe(df_fbl_sem, use_container_width=True, hide_index=True)
 
         st.download_button(
-            label="⬇️ Baixar .XLSM Final (Baixa Automática / Creditar Atualizados)",
+            label="⬇️ Baixar .XLSM atualizado (somente Creditar encontrados)",
             data=resultado_e2["xlsm_final"],
             file_name="Indicadores_SAP_x_Adquirentes_FINAL_FBL5N.xlsm",
             mime="application/vnd.ms-excel.sheet.macroEnabled.12",
