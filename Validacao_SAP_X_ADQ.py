@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 
 import pandas as pd
 import streamlit as st
+from instrucoes_uso import renderizar_botao_instrucoes
 
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 from tema_sin import (
@@ -2909,5 +2910,9 @@ if not _executado_via_app:
     with st.sidebar:
         renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
+
+# O botão de instruções aparece também quando esta página é chamada pelo app.py.
+with st.sidebar:
+    renderizar_botao_instrucoes("validacao_sap_adq")
 
 render_pagina_validacao_sap_adq()

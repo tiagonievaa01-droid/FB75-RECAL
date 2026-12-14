@@ -11,6 +11,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
+from instrucoes_uso import renderizar_botao_instrucoes
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
 # Isso evita conflitos com cópias de auth_supabase.py em outros diretórios do ambiente.
@@ -2413,13 +2414,11 @@ pag_validacao_sap_adq = st.Page(
 )
 
 menus_portal = {
-    "BAIXA DE VENDAS": [
+    "Conciliação e Recalendarização de Cartão": [
         pag_principal,
         pag_validacao_equals,
         pag_fb75,
         pag_validacao_sap,
-    ],
-    "RECALENDARIZAÇÃO": [
         pag_validacao_recalendarizacao,
         pag_validacao_sap_adq,
     ],
@@ -2444,8 +2443,14 @@ paginas_modulares = {
 if nav not in paginas_modulares:
     aplicar_tema_sin()
     st.markdown(SIN_EXTRA_CSS, unsafe_allow_html=True)
+    chave_instrucoes = {
+        pag_principal: "montar_dados",
+        pag_validacao_equals: "validacao_equals",
+        pag_validacao_sap: "validacao_sap",
+    }.get(nav)
     with st.sidebar:
         renderizar_logo_sidebar(altura_px=44)
+        renderizar_botao_instrucoes(chave_instrucoes)
     renderizar_controle_usuario_sidebar()
 
 nav.run()

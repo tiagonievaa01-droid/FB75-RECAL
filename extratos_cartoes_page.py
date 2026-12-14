@@ -10,6 +10,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 import pandas as pd
 import streamlit as st
+from instrucoes_uso import renderizar_botao_instrucoes
 
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 from tema_sin import (
@@ -1520,6 +1521,7 @@ if resultado:
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
+    renderizar_botao_instrucoes("extratos_cartoes")
     renderizar_controle_usuario_sidebar()
 
 renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Extratos de Cartões")

@@ -8,6 +8,7 @@ from decimal import Decimal
 
 import pandas as pd
 import streamlit as st
+from instrucoes_uso import renderizar_botao_instrucoes
 
 # No topo do fb75_page.py (junto aos imports):
 from relatorio_fb75_sin import renderizar_central_relatorios_fb75
@@ -951,6 +952,7 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
 # --- BARRA LATERAL ---
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
+    renderizar_botao_instrucoes("fb75")
     renderizar_controle_usuario_sidebar()
     aplicar_tema_sin()    
 

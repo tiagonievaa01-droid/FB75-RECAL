@@ -1,6 +1,7 @@
 import base64
 import zlib
 import streamlit as st
+from instrucoes_uso import renderizar_botao_instrucoes
 import streamlit.components.v1 as components
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 from tema_sin import (
@@ -1411,4 +1412,5 @@ renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Baixa de R
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
+    renderizar_botao_instrucoes("baixa_recebimento")
     renderizar_controle_usuario_sidebar()
