@@ -1,20 +1,20 @@
-ALTERAÇÃO DE ORDEM DOS MENUS — S.I.N. PORTAL CAR
+PATCH PONTUAL — MONTAR DADOS ADQUIRENTES
 
-Substitua somente o arquivo app.py atual por este app.py.
-Não é necessário substituir Validacao_SAP_X_ADQ.py nem qualquer outro módulo.
+Este pacote contém somente o app.py atualizado. A alteração foi limitada à lógica da página Montar Dados Adquirentes.
 
-Nova ordem no menu lateral:
-1. BAIXA DE VENDAS
-   - Montar Dados Adquirentes
-   - Validação Equals
-   - Lançamento FB75
-   - Validação SAP
-2. RECALENDARIZAÇÃO
-   - Recalendarização
-   - Validação SAP x ADQ
-3. CONCILIAÇÃO RECEBÍVEIS
-   - Baixa de Recebimento
-   - Extratos de Cartões
-   - Provisão de Tarifas de Cartão
+INSTALAÇÃO
+1. Faça uma cópia de segurança do app.py atual.
+2. Copie o app.py deste pacote para a pasta raiz do projeto FB75-RECAL-main, substituindo o arquivo existente.
+3. Não substitua nem exclua nenhum outro arquivo do projeto.
+4. Faça commit e push para o GitHub e aguarde a atualização do Streamlit Cloud.
 
-A mudança altera somente a ordem e os nomes dos grupos no menu do app.py.
+REGRAS ADICIONADAS
+- PayGo aceita somente status cujo conteúdo seja CONFIRMADA ou CANCELADA (sem aceitar sinônimos ou status pendentes).
+- São aceitas somente as bandeiras Amex, Elo, Master e Visa. Relatórios/linhas sem bandeira válida são ignorados; quando PayGo não tem bandeira, só é aproveitado se a adquirente fornecer uma bandeira válida em um pareamento seguro.
+- Novo fallback de PayGo para GetNet quando autorização/NSU não localizar: mesma data e valor, com parcelas ou cartão como confirmação adicional; se cartão e parcelas existirem nos dois lados, ambos precisam ser compatíveis. Empates ambíguos não são associados automaticamente.
+- GetNet EC 4374468 tratado como filial de Belo Horizonte, com a mesma regra dedicada da filial Bauru (EC 4374425) e vínculo SAP 800921.
+
+VALIDAÇÃO
+- app.py compilado com sucesso.
+- Testes sintéticos passaram para status estrito, lista de bandeiras, fallback composto, bloqueio de pares ambíguos, e tratamento dos ECs 4374425 e 4374468.
+- A homologação final depende de executar a página com os arquivos reais PayGo/GetNet do período, pois não foram fornecidos os CSVs/XLSX de origem nesta etapa.
