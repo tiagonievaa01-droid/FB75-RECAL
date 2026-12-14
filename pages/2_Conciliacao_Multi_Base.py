@@ -350,6 +350,38 @@ def _cards_match(card_a: str, card_b: str) -> bool:
     return False
 
 
+def _nsu_match(eq: dict, alvo: dict) -> bool:
+    """Confirma NSU usando os mesmos critérios já utilizados na busca do registro."""
+    nsu_principais = eq.get("nsus_equals") or ([eq.get("nsu", "")] if eq.get("nsu") else [])
+    nsus_alvo = [alvo.get("nsu", ""), alvo.get("nsu_alt", "")]
+
+    for nsu_eq in nsu_principais:
+        if not nsu_eq:
+            continue
+        nsu_eq = _clean_digits(nsu_eq)
+        nsu_eq_sem_zero = nsu_eq.lstrip("0")
+        for nsu_alvo in nsus_alvo:
+            nsu_alvo = _clean_digits(nsu_alvo)
+            if not nsu_alvo:
+                continue
+            if nsu_alvo == nsu_eq or (
+                nsu_eq_sem_zero and nsu_alvo.lstrip("0") == nsu_eq_sem_zero
+            ):
+                return True
+            if len(nsu_alvo) >= 6 and len(nsu_eq) >= 6 and (
+                nsu_alvo.startswith(nsu_eq[:10]) or nsu_eq.startswith(nsu_alvo[:10])
+            ):
+                return True
+    return False
+
+
+def _autorizacao_match_par(eq: dict, alvo: dict) -> bool:
+    """Confirma a autorização entre Equals e a linha localizada na base de destino."""
+    auth_eq = eq.get("auth", "")
+    auth_alvo = [alvo.get("auth", ""), alvo.get("cod_autorizacao", ""), alvo.get("pedidos", "")]
+    return bool(auth_eq and any(_auth_match(auth_eq, auth) for auth in auth_alvo if auth))
+
+
 def _detect_csv_format(file_bytes: bytes):
     for enc in ("utf-8-sig", "cp1252", "latin1"):
         try:
@@ -663,6 +695,12 @@ def _extrair_transacoes_xlsm(df_xlsm: pd.DataFrame) -> list:
         return itens
 
     for idx, r in df_xlsm.iterrows():
+        # A página Equals deve considerar exclusivamente a coluna Status = Creditar.
+        # Não usar STATUS TRANSACAO como substituto: a planilha pode conter outros status.
+        status_credito = _norm_text(_get_row_val(r, "STATUS"))
+        if status_credito != "CREDITAR":
+            continue
+
         pedidos = _clean_auth(_get_row_val(r, "PEDIDOS", "PEDIDO", contains_keywords=["PEDIDO"]))
         cod_aut = _clean_auth(
             _get_row_val(
@@ -908,19 +946,7 @@ def _buscar_par_registro(eq: dict, pool: list):
         return False
 
     def _nsu_ok(cand):
-        cands_nsu = [cand.get("nsu", ""), cand.get("nsu_alt", "")]
-        for n_eq in nsus_eq:
-            if not n_eq:
-                continue
-            n_eq_nz = n_eq.lstrip("0")
-            for cn in cands_nsu:
-                if not cn:
-                    continue
-                if cn == n_eq or (n_eq_nz and cn.lstrip("0") == n_eq_nz):
-                    return True
-                if len(cn) >= 6 and len(n_eq) >= 6 and (cn.startswith(n_eq[:10]) or n_eq.startswith(cn[:10])):
-                    return True
-        return False
+        return _nsu_match(eq, cand)
 
     cands_auth = [c for c in pool if not c["matched"] and _auth_ok(c)]
     if cands_auth:
@@ -966,10 +992,21 @@ def _conferir_atributos(eq: dict, alvo: dict, nome_base: str) -> list:
         diffs.append(f"{nome_base} Parcelas (Equals: {eq['parcelas']}x vs {alvo['parcelas']}x)")
     if eq["data_venda"] and alvo["data_venda"] and eq["data_venda"] != alvo["data_venda"]:
         diffs.append(f"{nome_base} Data (Equals: {eq['data_venda']} vs {alvo['data_venda']})")
-    if not _cards_match(eq["cartao"], alvo["cartao"]):
-        diffs.append(f"{nome_base} Cartão (Equals: {eq['cartao'] or '-'} vs {alvo['cartao'] or '-'})")
     if eq["auth"] and alvo["auth"] and not _auth_match(eq["auth"], alvo["auth"]):
         diffs.append(f"{nome_base} Cod. Autorização (Equals: {eq['auth']} vs {alvo['auth']})")
+
+    cartao_divergente = not _cards_match(eq.get("cartao", ""), alvo.get("cartao", ""))
+    if cartao_divergente:
+        # Única exceção: autorização e NSU precisam coincidir e todas as demais
+        # validações existentes precisam estar aprovadas. Nenhum outro critério
+        # é flexibilizado; nesse cenário, prevalece o cartão da adquirente.
+        autorizacao_ok = _autorizacao_match_par(eq, alvo)
+        nsu_ok = _nsu_match(eq, alvo)
+        if not (autorizacao_ok and nsu_ok and not diffs):
+            diffs.append(
+                f"{nome_base} Cartão (Equals: {eq.get('cartao') or '-'} vs {alvo.get('cartao') or '-'})"
+            )
+
     return diffs
 
 
@@ -1087,6 +1124,12 @@ def render_pagina_conciliacao_multibase():
                 )
                 if df_xlsm_raw is None or df_xlsm_raw.empty:
                     df_xlsm_raw = _fast_read_excel_xml(f_xlsm_mb.getvalue(), sheet_idx=1, header_row=1)
+                if not any(_norm_text(col) == "STATUS" for col in df_xlsm_raw.columns):
+                    st.error(
+                        "A planilha XLSM carregada não possui a coluna 'Status' na aba Dados_Adquirentes. "
+                        "A Validação Equals exige essa coluna para filtrar exclusivamente os registros 'Creditar'."
+                    )
+                    return
                 pool_xlsm = _extrair_transacoes_xlsm(df_xlsm_raw)
 
             df_getnet_raw = (
@@ -1116,7 +1159,9 @@ def render_pagina_conciliacao_multibase():
                 df_stone=df_stone_raw,
             )
 
-            tem_xlsm = len(pool_xlsm) > 0
+            # XLSM conta como fonte carregada mesmo quando nenhum registro possui
+            # Status = Creditar; nesse caso a comparação deve sinalizar as ausências.
+            tem_xlsm = bool(f_xlsm_mb)
             tem_adq = len(pool_adq) > 0
 
             conciliados_rows = []
@@ -1146,6 +1191,14 @@ def render_pagina_conciliacao_multibase():
                     or "-"
                 )
 
+                # Para exibição na validação, priorizar sempre o cartão vindo da
+                # adquirente; na ausência, usar o registro XLSM e por último Equals.
+                cartao_adquirente = (
+                    (hit_adq.get("cartao", "") if hit_adq else "")
+                    or (hit_xlsm.get("cartao", "") if hit_xlsm else "")
+                    or eq.get("cartao", "")
+                )
+
                 base_info = {
                     "Arquivo_Equals": eq["origem_arquivo"],
                     "Linhas_Equals": eq.get("qtd_linhas_equals", 1),
@@ -1156,7 +1209,7 @@ def render_pagina_conciliacao_multibase():
                     "NSU_Adquirente": hit_adq["nsu"] if hit_adq else (hit_xlsm["nsu"] if hit_xlsm else "-"),
                     "Bandeira": eq["bandeira"],
                     "Parcelas": eq["parcelas"],
-                    "Cartao": eq["cartao"],
+                    "Cartao": cartao_adquirente,
                     "Valor": eq["valor"],
                     "Chave_XLSM": chave_xlsm,
                     "Chave_Adquirente": chave_adq,
