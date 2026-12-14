@@ -12,6 +12,7 @@ import pandas as pd
 import streamlit as st
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar, renderizar_rodape_sin
+from tratamento_divergencias import renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento
 
 try:
     st.set_page_config(
@@ -617,6 +618,7 @@ def _extrair_transacoes_equals(df_eq: pd.DataFrame, nome_arquivo: str) -> list:
             continue
 
         linhas_raw.append({
+            "__id": f"EQUALS|{nome_arquivo}|{idx + 2}",
             "origem_arquivo": nome_arquivo,
             "linha": idx + 2,
             "adquirente": adq,
@@ -646,6 +648,7 @@ def _extrair_transacoes_equals(df_eq: pd.DataFrame, nome_arquivo: str) -> list:
         chave_grp = item["auth"]
         if chave_grp not in agrupados:
             agrupados[chave_grp] = {
+                "__id": item.get("__id", ""),
                 "origem_arquivo": item["origem_arquivo"],
                 "linha": item["linha"],
                 "linhas_origem": [item["linha"]],
@@ -733,6 +736,7 @@ def _extrair_transacoes_xlsm(df_xlsm: pd.DataFrame) -> list:
             continue
 
         itens.append({
+            "__id": f"XLSM|{idx + 5}",
             "linha": idx + 5,
             "pedidos": pedidos,
             "cod_autorizacao": cod_aut,
@@ -801,6 +805,7 @@ def _extrair_transacoes_adquirentes(
             if not auth and not nsu and valor <= 0:
                 continue
             itens.append({
+                "__id": f"ADQ|GetNet|{idx + 2}",
                 "adquirente": "GetNet",
                 "linha": idx + 2,
                 "data_venda": dt_venda,
@@ -868,6 +873,7 @@ def _extrair_transacoes_adquirentes(
             if not auth and not nsu and valor <= 0:
                 continue
             itens.append({
+                "__id": f"ADQ|Pagarme|{fp.name}|{idx + 2}",
                 "adquirente": "Pagarme",
                 "linha": idx + 2,
                 "data_venda": dt_venda,
@@ -904,6 +910,7 @@ def _extrair_transacoes_adquirentes(
             if not auth and not nsu and valor <= 0:
                 continue
             itens.append({
+                "__id": f"ADQ|Stone|{idx + 2}",
                 "adquirente": "Stone",
                 "linha": idx + 2,
                 "data_venda": dt_venda,
@@ -1025,6 +1032,10 @@ def render_pagina_conciliacao_multibase():
         titulo="Conciliação Multi-Base — Equals × XLSM × Adquirentes",
         subtitulo="Validação cruzada (Bandeira, Parcelas, Valores, Data, Cartão, Autorização e NSU) e Compilação CSV Equals",
     )
+    renderizar_resumo_operacional(
+        "Envie os CSVs da Equals e as bases de comparação disponíveis. Clique em “Validar Bases” e confira as abas de "
+        "transações validadas e divergências; corrija ou justifique cada pendência antes de seguir."
+    )
 
     c1, c2, c3 = st.columns(3, gap="medium")
     with c1:
@@ -1063,7 +1074,7 @@ def render_pagina_conciliacao_multibase():
             key="mb_stone_file",
         )
 
-    if st.button("Validar Bases e Compilar CSV Equals", type="primary", key="mb_btn_processar"):
+    if st.button("Validar Bases e Compilar CSV Equals", type="primary", key="mb_btn_processar") or consumir_reprocessamento("validacao_equals"):
         if not f_equals_list:
             st.error("Envie ao menos um arquivo CSV da Equals para iniciar a validação e compilação.")
             return
@@ -1159,6 +1170,36 @@ def render_pagina_conciliacao_multibase():
                 df_stone=df_stone_raw,
             )
 
+            # Correções selecionadas na tela são reaplicadas aos mesmos registros
+            # extraídos e a validação é executada novamente.
+            overrides_mb = obter_correcoes("validacao_equals")
+            mapa_campos_mb = {
+                "Autorização": "auth", "NSU": "nsu", "Cartão": "cartao",
+                "Data": "data_venda", "Valor": "valor", "Bandeira": "bandeira", "Parcelas": "parcelas",
+            }
+            for lista_itens in (transacoes_equals, pool_xlsm, pool_adq):
+                for item in lista_itens:
+                    ajustes_item = obter_campos_correcao("validacao_equals", item.get("__id", ""))
+                    for campo_composto, valor_ov in ajustes_item.items():
+                        campo_base = campo_composto.split(" · ")[-1] if " · " in campo_composto else ""
+                        alvo = mapa_campos_mb.get(campo_base)
+                        if not alvo or str(valor_ov).strip() == "":
+                            continue
+                        if alvo == "valor":
+                            try:
+                                valor_ov = round(abs(_parse_brl_float(valor_ov)), 2)
+                            except Exception:
+                                pass
+                        elif alvo == "parcelas":
+                            valor_ov = _parse_int_safe(valor_ov, default=1)
+                        elif alvo in ("auth", "nsu"):
+                            valor_ov = _clean_auth(valor_ov) if alvo == "auth" else _clean_digits(valor_ov)
+                        elif alvo == "bandeira":
+                            valor_ov = _norm_brand(valor_ov)
+                        elif alvo == "data_venda":
+                            valor_ov = _format_date_br(valor_ov, "")
+                        item[alvo] = valor_ov
+
             # XLSM conta como fonte carregada mesmo quando nenhum registro possui
             # Status = Creditar; nesse caso a comparação deve sinalizar as ausências.
             tem_xlsm = bool(f_xlsm_mb)
@@ -1200,6 +1241,10 @@ def render_pagina_conciliacao_multibase():
                 )
 
                 base_info = {
+                    "__id": eq.get("__id", f"EQUALS|{eq.get('origem_arquivo', '')}|{eq.get('linha', 0)}"),
+                    "__id_equals": eq.get("__id", f"EQUALS|{eq.get('origem_arquivo', '')}|{eq.get('linha', 0)}"),
+                    "__id_xlsm": hit_xlsm.get("__id", "") if hit_xlsm else "",
+                    "__id_adq": hit_adq.get("__id", "") if hit_adq else "",
                     "Arquivo_Equals": eq["origem_arquivo"],
                     "Linhas_Equals": eq.get("qtd_linhas_equals", 1),
                     "Adquirente": adq_display,
@@ -1225,6 +1270,7 @@ def render_pagina_conciliacao_multibase():
                 for x_sobra in pool_xlsm:
                     if not x_sobra["matched"]:
                         divergencias_rows.append({
+                            "__id": x_sobra.get("__id", f"XLSM|{x_sobra.get('linha', 0)}"),
                             "Arquivo_Equals": "-",
                             "Linhas_Equals": 0,
                             "Adquirente": x_sobra["adquirente"] or "-",
@@ -1245,6 +1291,7 @@ def render_pagina_conciliacao_multibase():
                 for a_sobra in pool_adq:
                     if not a_sobra["matched"]:
                         divergencias_rows.append({
+                            "__id": a_sobra.get("__id", f"ADQ|{a_sobra.get('adquirente', '')}|{a_sobra.get('linha', 0)}"),
                             "Arquivo_Equals": "-",
                             "Linhas_Equals": 0,
                             "Adquirente": a_sobra["adquirente"],
@@ -1266,57 +1313,87 @@ def render_pagina_conciliacao_multibase():
             qtd_div = len(divergencias_rows)
             val_total_eq = sum(item["valor"] for item in transacoes_equals)
             perc_ok = (qtd_ok / total_eq * 100.0) if total_eq > 0 else 0.0
-
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Arquivos Equals Compilados", f"{len(dfs_equals_raw)} ({len(df_equals_compilado)} linhas)")
-            k2.metric("100% Conciliados", f"{qtd_ok} / {total_eq} ({perc_ok:.1f}%)")
-            k3.metric("Valor Total Equals", f"R$ {val_total_eq:,.2f}")
-            k4.metric("Divergências Encontradas", f"{qtd_div}")
-
             stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+            st.session_state["mb_ultimo_resultado"] = {
+                "total_eq": total_eq,
+                "qtd_ok": qtd_ok,
+                "qtd_div": qtd_div,
+                "val_total_eq": val_total_eq,
+                "perc_ok": perc_ok,
+                "arquivos_compilados": len(dfs_equals_raw),
+                "linhas_compiladas": len(df_equals_compilado),
+                "csv_compilado_bytes": csv_compilado_bytes,
+                "conciliados_rows": conciliados_rows,
+                "divergencias_rows": divergencias_rows,
+                "stamp": stamp,
+            }
 
-            if qtd_div == 0 and total_eq > 0:
-                st.success(
-                    "✅ Validação 100% concluída! Todas as transações da Equals conversam perfeitamente com o .XLSM e as Adquirentes."
-                )
-            elif qtd_div > 0:
-                st.warning(
-                    f"⚠️ Foram encontradas {qtd_div} divergência(s) entre Equals, .XLSM e Adquirentes. Confira a aba de Divergências abaixo."
-                )
-
-            st.download_button(
-                label=f"⬇️ Baixar Arquivo Equals Consolidado (.csv) — {len(df_equals_compilado)} registros",
-                data=csv_compilado_bytes,
-                file_name=f"Equals_Consolidado_{stamp}.csv",
-                mime="text/csv",
-                type="primary",
-                key="mb_dl_equals_csv",
+    resultado_mb = st.session_state.get("mb_ultimo_resultado")
+    if resultado_mb:
+        total_eq = resultado_mb["total_eq"]
+        conciliados_rows = resultado_mb["conciliados_rows"]
+        divergencias_rows = resultado_mb["divergencias_rows"]
+        df_div_out = pd.DataFrame(divergencias_rows)
+        df_div_ativas = df_div_out.copy()
+        if not df_div_ativas.empty:
+            df_div_ativas = renderizar_painel_tratamento(
+                df_div_ativas,
+                chave_pagina="validacao_equals",
+                campos_corrigiveis=lambda row: (
+                    (["Equals · Autorização", "Equals · NSU", "Equals · Cartão", "Equals · Data", "Equals · Valor", "Equals · Bandeira", "Equals · Parcelas"]
+                     + (["XLSM · Autorização", "XLSM · NSU", "XLSM · Cartão", "XLSM · Data", "XLSM · Valor", "XLSM · Bandeira", "XLSM · Parcelas"] if row.get("__id_xlsm") else [])
+                     + (["Adquirente · Autorização", "Adquirente · NSU", "Adquirente · Cartão", "Adquirente · Data", "Adquirente · Valor", "Adquirente · Bandeira", "Adquirente · Parcelas"] if row.get("__id_adq") else []))
+                    if str(row.get("__id", "")).startswith("EQUALS|") else
+                    (["XLSM · Autorização", "XLSM · NSU", "XLSM · Cartão", "XLSM · Data", "XLSM · Valor", "XLSM · Bandeira", "XLSM · Parcelas"]
+                     if str(row.get("__id", "")).startswith("XLSM|") else
+                     ["Adquirente · Autorização", "Adquirente · NSU", "Adquirente · Cartão", "Adquirente · Data", "Adquirente · Valor", "Adquirente · Bandeira", "Adquirente · Parcelas"])
+                ),
+                colunas_resumo=["Cod_Autorizacao", "Adquirente", "Divergencias"],
             )
+        qtd_div_ativas = len(df_div_ativas)
 
-            tab_ok, tab_div = st.tabs([
-                f"✅ Transações Validadas ({qtd_ok})",
-                f"⚠️ Divergências ({qtd_div})",
-            ])
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Arquivos Equals Compilados", f"{resultado_mb['arquivos_compilados']} ({resultado_mb['linhas_compiladas']} linhas)")
+        k2.metric("100% Conciliados", f"{resultado_mb['qtd_ok']} / {total_eq} ({resultado_mb['perc_ok']:.1f}%)")
+        k3.metric("Valor Total Equals", f"R$ {resultado_mb['val_total_eq']:,.2f}")
+        k4.metric("Divergências em aberto", f"{qtd_div_ativas}")
 
-            with tab_ok:
-                if conciliados_rows:
-                    st.dataframe(pd.DataFrame(conciliados_rows), use_container_width=True)
-                else:
-                    st.info("Nenhuma transação validada sem divergências.")
+        if qtd_div_ativas == 0 and total_eq > 0:
+            st.success("✅ Nenhuma divergência em aberto. Confira também as justificativas registradas nesta sessão, quando houver.")
+        elif qtd_div_ativas > 0:
+            st.warning(f"⚠️ Foram encontradas {qtd_div_ativas} divergência(s) em aberto entre Equals, XLSM e adquirentes.")
 
-            with tab_div:
-                if divergencias_rows:
-                    df_div_out = pd.DataFrame(divergencias_rows)
-                    st.dataframe(df_div_out, use_container_width=True)
-                    st.download_button(
-                        label="⬇️ Baixar Relatório de Divergências (.xlsx)",
-                        data=_df_to_xlsx_bytes(df_div_out, sheet_name="Divergencias_Equals"),
-                        file_name=f"Divergencias_Equals_{stamp}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        key="mb_dl_div_xlsx",
-                    )
-                else:
-                    st.success("Nenhuma divergência encontrada.")
+        st.download_button(
+            label=f"⬇️ Baixar Arquivo Equals Consolidado (.csv) — {resultado_mb['linhas_compiladas']} registros",
+            data=resultado_mb["csv_compilado_bytes"],
+            file_name=f"Equals_Consolidado_{resultado_mb['stamp']}.csv",
+            mime="text/csv",
+            type="primary",
+            key="mb_dl_equals_csv",
+        )
+
+        tab_ok, tab_div = st.tabs([
+            f"✅ Transações Validadas ({len(conciliados_rows)})",
+            f"⚠️ Divergências ({qtd_div_ativas})",
+        ])
+        with tab_ok:
+            if conciliados_rows:
+                st.dataframe(pd.DataFrame(conciliados_rows).drop(columns=["__id"], errors="ignore"), use_container_width=True)
+            else:
+                st.info("Nenhuma transação validada sem divergências.")
+        with tab_div:
+            if not df_div_ativas.empty:
+                st.dataframe(df_div_ativas.drop(columns=[c for c in df_div_ativas.columns if c.startswith("__")], errors="ignore"), use_container_width=True)
+                st.download_button(
+                    label=f"⬇️ Baixar Relatório de Divergências (.xlsx) — {qtd_div_ativas} registros",
+                    data=_df_to_xlsx_bytes(df_div_ativas.drop(columns=[c for c in df_div_ativas.columns if c.startswith("__")], errors="ignore"), sheet_name="Divergencias_Equals"),
+                    file_name=f"Divergencias_Equals_{resultado_mb['stamp']}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="mb_dl_div_xlsx",
+                )
+            else:
+                st.success("Nenhuma divergência pendente. Os itens justificados foram ignorados nesta sessão.")
+
 
 
 # ==============================================================================

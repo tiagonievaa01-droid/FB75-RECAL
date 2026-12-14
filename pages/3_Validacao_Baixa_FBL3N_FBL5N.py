@@ -21,6 +21,10 @@ from tema_sin import (
     renderizar_logo_sidebar,
     renderizar_rodape_sin,
 )
+from tratamento_divergencias import (
+    renderizar_resumo_operacional, renderizar_painel_tratamento,
+    obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
+)
 
 try:
     st.set_page_config(
@@ -2417,6 +2421,9 @@ def render_pagina_validacao_baixa():
         titulo="Validação de Baixa — Adquirentes × (FBL3N ⊕ FBL5N)",
         subtitulo="Conferência 100% complementar entre <strong>Adquirentes</strong> (GetNet, Stone, Pagar.me Filiais) e <strong>SAP FBL3N / FBL5N</strong> (o que está na FBL5N não estará na FBL3N e vice-versa)",
     )
+    renderizar_resumo_operacional(
+        "Envie os relatórios FBL3N e FBL5N e os extratos disponíveis das adquirentes do mesmo período. Clique em validar, revise os itens conciliados e trate as divergências antes de exportar o relatório."
+    )
 
     with st.expander("📋 Regras de Parametrização Contábil e Filtro de Status", expanded=False):
         df_regras = pd.DataFrame([
@@ -2498,7 +2505,7 @@ def render_pagina_validacao_baixa():
             "tanto com **100% conciliado** quanto caso existam **divergências**."
         )
 
-    if st.button("Validar Baixa (Adquirentes × [FBL3N ⊕ FBL5N])", type="primary", key="vb_btn_validar"):
+    if st.button("Validar Baixa (Adquirentes × [FBL3N ⊕ FBL5N])", type="primary", key="vb_btn_validar") or consumir_reprocessamento("validacao_sap"):
         if not f_fbl3n or not f_fbl5n:
             st.error("Envie os dois relatórios do SAP: **FBL3N** e **FBL5N**.")
             return
@@ -2548,6 +2555,63 @@ def render_pagina_validacao_baixa():
             itens_3n = _extrair_fbl3n(df_fbl3n_raw)
             itens_5n = _extrair_fbl5n(df_fbl5n_raw)
 
+            # Reaplica correções sobre a cópia em memória dos mesmos arquivos carregados.
+            correcoes_sap = obter_correcoes("validacao_sap")
+            campos_sap = {
+                "Autorização Adquirente": (itens_adq, "auth", "auth"),
+                "Bandeira Adquirente": (itens_adq, "bandeira", "brand"),
+                "Data da venda Adquirente": (itens_adq, "data_venda", "date"),
+                "Valor da Adquirente": (itens_adq, "valor_bruto", "value"),
+                "Parcelas Adquirente": (itens_adq, "parcelas", "int"),
+                "Autorização FBL3N": (itens_3n, "auth", "auth"),
+                "Bandeira FBL3N": (itens_3n, "bandeira", "brand"),
+                "Data Documento FBL3N": (itens_3n, "data_doc", "date"),
+                "Valor FBL3N": (itens_3n, "valor", "value"),
+                "Texto Adquirente FBL3N": (itens_3n, "adquirente_texto", "text"),
+                "Autorização FBL5N": (itens_5n, "auth", "auth"),
+                "Bandeira FBL5N": (itens_5n, "bandeira", "brand"),
+                "Data Documento FBL5N": (itens_5n, "data_doc", "date"),
+                "Valor FBL5N": (itens_5n, "valor", "value"),
+            }
+            # Congela a identidade de origem antes de corrigir autorização/bandeira,
+            # para que várias correções da mesma linha sejam aplicadas em conjunto.
+            for lista_origem in (itens_adq, itens_3n, itens_5n):
+                for item_origem in lista_origem:
+                    auth_base = _clean_auth(item_origem.get("auth", ""))
+                    item_origem["__id_correcao"] = f"SAP|{item_origem.get('bandeira', '')}|{auth_base}"
+                    item_origem["__auth_correcao"] = auth_base
+
+            for nome_campo, (lista_itens, chave_item, tipo_campo) in campos_sap.items():
+                for item in lista_itens:
+                    auth_origem = _clean_auth(item.get("auth", ""))
+                    auth_chave_original = item.get("__auth_correcao") or auth_origem
+                    id_origem = item.get("__id_correcao") or f"SAP|{item.get('bandeira', '')}|{auth_chave_original}"
+                    ajustes_origem = obter_campos_correcao("validacao_sap", id_origem)
+                    # Mantém o fallback pela autorização original para diferenças de bandeira
+                    # ou correções de autorização que alterem a chave corrente do registro.
+                    if nome_campo not in ajustes_origem and auth_chave_original:
+                        for chave_override in correcoes_sap:
+                            if str(chave_override).endswith("|" + auth_chave_original):
+                                ajustes_fallback = obter_campos_correcao("validacao_sap", str(chave_override))
+                                if nome_campo in ajustes_fallback:
+                                    ajustes_origem = ajustes_fallback
+                                    break
+                    valor_corrigido = str(ajustes_origem.get(nome_campo, "")).strip()
+                    if not valor_corrigido:
+                        continue
+                    if tipo_campo == "auth":
+                        item[chave_item] = _clean_auth(valor_corrigido)
+                    elif tipo_campo == "brand":
+                        item[chave_item] = _norm_brand(valor_corrigido)
+                    elif tipo_campo == "date":
+                        item[chave_item] = _format_date_br(valor_corrigido, "")
+                    elif tipo_campo == "value":
+                        item[chave_item] = round(abs(_parse_sap_float(valor_corrigido)), 2)
+                    elif tipo_campo == "int":
+                        item[chave_item] = max(1, _parse_int_safe(valor_corrigido, default=1))
+                    else:
+                        item[chave_item] = valor_corrigido
+
             if not itens_adq:
                 st.error(
                     "Nenhuma transação válida (Aprovado, Confirmada, Transação executada com sucesso ou Cancelada) "
@@ -2566,6 +2630,10 @@ def render_pagina_validacao_baixa():
                 itens_fbl3n=itens_3n,
                 itens_fbl5n=itens_5n,
             )
+            for div in resultado.get("divergencias", []):
+                auth_raw_id = _norm_text(div.get("Cod_Autorizacao", ""))
+                auth_id = "" if (not auth_raw_id or "SEM COD" in auth_raw_id) else _clean_auth(div.get("Cod_Autorizacao", ""))
+                div["__id"] = f"SAP|{div.get('Bandeira', '')}|{auth_id}"
             st.session_state["vb_ultimo_resultado"] = resultado
             st.session_state["vb_stats_status"] = stats_status
             st.session_state["vb_arquivos_info"] = {
@@ -2706,7 +2774,23 @@ def render_pagina_validacao_baixa():
                     type="primary",
                     key="vb_dl_pdf_div",
                 )
-                st.dataframe(pd.DataFrame(resultado["divergencias"]), use_container_width=True, hide_index=True)
+                df_div_sap = pd.DataFrame(resultado["divergencias"])
+                df_div_pendentes = renderizar_painel_tratamento(
+                    df_div_sap,
+                    chave_pagina="validacao_sap",
+                    campos_corrigiveis=lambda row: [
+                        "Autorização Adquirente", "Bandeira Adquirente", "Data da venda Adquirente",
+                        "Valor da Adquirente", "Parcelas Adquirente", "Autorização FBL3N",
+                        "Bandeira FBL3N", "Data Documento FBL3N", "Valor FBL3N",
+                        "Texto Adquirente FBL3N", "Autorização FBL5N", "Bandeira FBL5N",
+                        "Data Documento FBL5N", "Valor FBL5N",
+                    ] if (_clean_auth(row.get("Cod_Autorizacao", "")) and "SEM COD" not in _norm_text(row.get("Cod_Autorizacao", ""))) else [],
+                    colunas_resumo=["Bandeira", "Cod_Autorizacao", "Base_SAP", "Motivo_Divergencia"],
+                )
+                if df_div_pendentes.empty:
+                    st.success("Todas as divergências foram justificadas e retiradas das pendências.")
+                else:
+                    st.dataframe(df_div_pendentes.drop(columns=[c for c in df_div_pendentes.columns if c.startswith("__")], errors="ignore"), use_container_width=True, hide_index=True)
             else:
                 st.success("Nenhuma divergência encontrada! FBL3N, FBL5N e Adquirentes estão 100% conciliados.")
 

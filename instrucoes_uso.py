@@ -15,24 +15,40 @@ _INSTRUCOES = {
 PÁGINA: MONTAR DADOS ADQUIRENTES
 
 OBJETIVO
-Consolidar os arquivos das adquirentes com a Base ID SAP e, em uma segunda etapa, atualizar o controle de baixa automática com a exportação FBL5N.
+Consolidar os arquivos das adquirentes com a Base ID SAP e gerar a planilha XLSM que será utilizada nas etapas seguintes do fluxo.
 
-ETAPA 1 — MONTAGEM DOS DADOS
-1. Abra a aba “Etapa 1 - Montagem Dados Adquirentes”.
-2. Carregue a Planilha Base (.xlsm) e a Base ID SAP (.xlsx). Esses dois arquivos são necessários.
-3. Carregue os extratos disponíveis: Pagar.me (um ou mais CSVs), PayGo (CSV), Stone (Report .xlsx), GetNet (CARTÕES .xlsx) e ControlPay (Vendas Analítico .xlsx), quando aplicável.
-4. Clique em “Processar Bases e Gerar .XLSM”.
-5. Aguarde o processamento, confira os avisos e baixe o arquivo XLSM disponibilizado.
-
-ETAPA 2 — VALIDAÇÃO DE BAIXA AUTOMÁTICA
-1. Abra a aba “Etapa 2 - Validação de Baixa Automática”.
-2. Carregue o XLSM gerado na Etapa 1.
-3. Carregue a exportação SAP FBL5N referente às contas de cartão indicadas na tela.
-4. Clique em “Validar Baixa Automática e Atualizar .XLSM”.
-5. Baixe o XLSM final atualizado e utilize-o nas etapas seguintes do fluxo.
+COMO UTILIZAR
+1. Carregue a Planilha Base (.xlsm) e a Base ID SAP (.xlsx). Esses dois arquivos são necessários.
+2. Carregue os extratos disponíveis: Pagar.me (um ou mais CSVs), PayGo (CSV), Stone (Report .xlsx), GetNet (CARTÕES .xlsx) e ControlPay (Vendas Analítico .xlsx), quando aplicável.
+3. Clique em “Processar Bases e Gerar .XLSM”.
+4. Aguarde o processamento dos arquivos e dos cruzamentos por adquirente/estabelecimento e Base ID SAP.
+5. Confira os indicadores, alertas de ID 800921 e eventuais divergências exibidas na tela.
+6. Clique em “Baixar .XLSM Consolidado (Etapa 1)” para obter a planilha gerada.
 
 ATENÇÃO
-Use arquivos do mesmo período de conciliação. Verifique os alertas antes de encaminhar a planilha à próxima etapa. Não substitua a planilha original sem guardar uma cópia de segurança.
+Use arquivos do mesmo período de conciliação. Guarde uma cópia da planilha original e revise os alertas antes de encaminhar o XLSM para a próxima etapa.
+""",
+    },
+    "validacao_baixa_automatica": {
+        "nome": "03_Validacao_Baixa_Automatica",
+        "titulo": "Validação de Baixa Automática",
+        "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
+PÁGINA: VALIDAÇÃO DE BAIXA AUTOMÁTICA
+
+OBJETIVO
+Atualizar a planilha XLSM consolidada da Etapa 1 com base nas autorizações identificadas na exportação SAP FBL5N, classificando os registros conforme a baixa automática.
+
+COMO UTILIZAR
+1. Na seção “Arquivo Consolidado (Etapa 1)”, carregue o arquivo .XLSM gerado na página “Montar Dados Adquirentes”.
+2. Na seção “Relatório SAP FBL5N (Bandeiras)”, carregue a exportação SAP FBL5N do mesmo período. São aceitos XLSX, XLS e CSV.
+3. Confira se o relatório corresponde às contas de cartão indicadas no campo de upload: 123321, 123324, 123326 e 123323.
+4. Clique em “Validar Baixa Automática e Atualizar .XLSM”.
+5. Aguarde a leitura das referências/autorização do relatório FBL5N e a atualização da planilha consolidada.
+6. Confira a mensagem de conclusão e a quantidade de chaves de autorização identificadas.
+7. Clique em “Baixar .XLSM Final (Baixa Automática / Creditar Atualizados)” para obter a planilha atualizada.
+
+ATENÇÃO
+Utilize o XLSM produzido na Etapa 1 e uma extração FBL5N referente ao mesmo período. Confira se o relatório foi exportado com as colunas de atribuição, referência ou texto utilizadas para identificar as autorizações. Preserve uma cópia do XLSM original antes de substituir ou encaminhar o arquivo final.
 """,
     },
     "validacao_equals": {
@@ -61,7 +77,7 @@ Carregue arquivos do mesmo período e confira os motivos apresentados antes de p
 """,
     },
     "fb75": {
-        "nome": "03_Lancamento_FB75",
+        "nome": "04_Lancamento_FB75",
         "titulo": "Lançamento FB75",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
 PÁGINA: LANÇAMENTO FB75
@@ -90,7 +106,7 @@ Somente os registros aprovados pela conciliação são incluídos no script. Ana
 """,
     },
     "validacao_sap": {
-        "nome": "04_Validacao_SAP",
+        "nome": "05_Validacao_SAP",
         "titulo": "Validação SAP",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
 PÁGINA: VALIDAÇÃO SAP
@@ -112,7 +128,7 @@ A página exige as duas extrações SAP e pelo menos um arquivo de adquirente. U
 """,
     },
     "recalendarizacao": {
-        "nome": "05_Recalendarizacao",
+        "nome": "06_Recalendarizacao",
         "titulo": "Recalendarização",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
 PÁGINA: RECALENDARIZAÇÃO DE CARTÕES
@@ -144,7 +160,7 @@ Trabalhe com arquivos do mesmo período. Para um piloto, a própria página reco
 """,
     },
     "validacao_sap_adq": {
-        "nome": "06_Validacao_SAP_x_ADQ",
+        "nome": "07_Validacao_SAP_x_ADQ",
         "titulo": "Validação SAP x ADQ",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
 PÁGINA: VALIDAÇÃO SAP x ADQ
@@ -169,7 +185,7 @@ Envie os relatórios SAP e das adquirentes referentes ao mesmo período. Diverg�
 """,
     },
     "baixa_recebimento": {
-        "nome": "07_Baixa_de_Recebimento",
+        "nome": "08_Baixa_de_Recebimento",
         "titulo": "Baixa de Recebimento",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
 PÁGINA: BAIXA DE RECEBIMENTOS DE CARTÕES
@@ -201,7 +217,7 @@ Os arquivos são processados no navegador desta página. Revise os valores, as p
 """,
     },
     "extratos_cartoes": {
-        "nome": "08_Extratos_de_Cartoes",
+        "nome": "09_Extratos_de_Cartoes",
         "titulo": "Extratos de Cartões",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
 PÁGINA: EXTRATOS DE CARTÕES
@@ -224,7 +240,7 @@ Carregue os arquivos completos do mesmo mês e confira os avisos de reconhecimen
 """,
     },
     "provisao_tarifas": {
-        "nome": "09_Provisao_de_Tarifas",
+        "nome": "10_Provisao_de_Tarifas",
         "titulo": "Provisão de Tarifas de Cartão",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
 PÁGINA: PROVISÃO DE TARIFAS DE CARTÃO

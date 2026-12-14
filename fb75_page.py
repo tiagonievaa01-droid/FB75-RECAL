@@ -9,6 +9,9 @@ from decimal import Decimal
 import pandas as pd
 import streamlit as st
 from instrucoes_uso import renderizar_botao_instrucoes
+from tratamento_divergencias import (
+    renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
+)
 
 # No topo do fb75_page.py (junto aos imports):
 from relatorio_fb75_sin import renderizar_central_relatorios_fb75
@@ -41,6 +44,9 @@ renderizar_cabecalho_sin(
     titulo="Automação SAP ECC — Conciliação & Baixa de Cartões (FB75)",
     subtitulo="Cruzamento <strong>Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv)</strong> com atribuição por previsão de pagamento e trava de semáforo verde",
     badge="S.I.N. Implant System • Contas a Receber",
+)
+renderizar_resumo_operacional(
+    "Carregue a planilha XLSM e o CSV da operadora do mesmo período. Confira o mapeamento automático das colunas e veja quais vendas foram conciliadas; somente os itens aprovados liberam o arquivo para execução no SAP."
 )
 
 
@@ -1006,6 +1012,9 @@ if arquivo_xlsm and not arquivo_csv:
     st.info("Carregue também o **Arquivo CSV da Operadora (.csv)** ao lado para iniciar o batimento e liberar a baixa.")
 
 if arquivo_xlsm and arquivo_csv:
+    # Esta página reprocessa automaticamente a cada rerun enquanto os dois
+    # arquivos permanecem carregados; consome apenas o sinalizador do painel.
+    consumir_reprocessamento("fb75")
     excel = pd.ExcelFile(arquivo_xlsm)
 
     idx_padrao = 0
@@ -1033,6 +1042,27 @@ if arquivo_xlsm and arquivo_csv:
     cols_xlsm_list = list(df_adq.columns)
     col_xlsm_adquirente = encontrar_coluna_xlsm(cols_xlsm_list, ["ADQUIRENTE"])
     col_xlsm_ref_host2 = encontrar_coluna_xlsm(cols_xlsm_list, ["REF. HOST2", "REF HOST2", "REF.HOST2"])
+
+    # Reaplica correções na cópia em memória da planilha antes do cruzamento.
+    mapa_colunas_fb75 = {
+        "Autorização XLSM": "PEDIDOS",
+        "Data da venda XLSM": "TRANSACAO",
+        "Valor XLSM": "VALOR",
+        "Bandeira XLSM": "BANDEIRA",
+        "Parcelas XLSM": "PARCELAS",
+    }
+    if col_xlsm_adquirente:
+        mapa_colunas_fb75["Adquirente XLSM"] = col_xlsm_adquirente
+    if col_xlsm_ref_host2:
+        mapa_colunas_fb75["Comprovante XLSM"] = col_xlsm_ref_host2
+    correcoes_fb75 = obter_correcoes("fb75")
+    for idx_fb75 in df_adq.index:
+        id_fb75 = f"XLSM|{idx_fb75 + 1}"
+        ajustes_fb75 = obter_campos_correcao("fb75", id_fb75)
+        for campo_fb75, valor_fb75 in ajustes_fb75.items():
+            coluna_alvo = mapa_colunas_fb75.get(campo_fb75)
+            if coluna_alvo in df_adq.columns and str(valor_fb75).strip():
+                df_adq.at[idx_fb75, coluna_alvo] = valor_fb75
 
     # Mapeamento automatico das 8 colunas do CSV conforme De-Para oficial
     cols_csv = list(df_csv_raw.columns)
@@ -1160,6 +1190,7 @@ if arquivo_xlsm and arquivo_csv:
             motivos.append("PEDIDOS / Nº de autorização não encontrado no CSV")
             lote_divergente.append(
                 {
+                    "__id": f"XLSM|{linha_excel}",
                     "Linha_Excel": linha_excel,
                     "Cliente_SAP": cliente,
                     "Pedido_Autorizacao": pedido_raw,
@@ -1253,6 +1284,7 @@ if arquivo_xlsm and arquivo_csv:
         if motivos:
             lote_divergente.append(
                 {
+                    "__id": f"XLSM|{linha_excel}",
                     "Linha_Excel": linha_excel,
                     "Cliente_SAP": cliente,
                     "Pedido_Autorizacao": pedido_raw,
@@ -1399,15 +1431,28 @@ if arquivo_xlsm and arquivo_csv:
                     f"Foram encontrados **{len(df_div)}** registro(s) com divergência. "
                     "Esses itens foram bloqueados do robô SAP. Exporte a planilha abaixo para investigar os motivos."
                 )
-                st.dataframe(df_div, use_container_width=True)
-
-                excel_div_bytes = gerar_excel_divergencias(df_div)
-                st.download_button(
-                    label=f"📊 Exportar Divergências em Excel ({len(df_div)} registros) — divergencias_conciliacao.xlsx",
-                    data=excel_div_bytes,
-                    file_name=f"divergencias_conciliacao_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                df_div_pendentes = renderizar_painel_tratamento(
+                    df_div,
+                    chave_pagina="fb75",
+                    campos_corrigiveis=[
+                        "Autorização XLSM", "Data da venda XLSM", "Valor XLSM",
+                        "Bandeira XLSM", "Parcelas XLSM", "Adquirente XLSM", "Comprovante XLSM",
+                    ],
+                    colunas_resumo=["Linha_Excel", "Pedido_Autorizacao", "Motivo_Divergencia"],
                 )
+                df_div_exibir = df_div_pendentes.drop(columns=[c for c in df_div_pendentes.columns if c.startswith("__")], errors="ignore")
+                if df_div_exibir.empty:
+                    st.success("Todas as divergências foram justificadas e retiradas das pendências.")
+                else:
+                    st.dataframe(df_div_exibir, use_container_width=True)
+
+                    excel_div_bytes = gerar_excel_divergencias(df_div_exibir)
+                    st.download_button(
+                        label=f"📊 Exportar Divergências em Excel ({len(df_div_exibir)} registros) — divergencias_conciliacao.xlsx",
+                        data=excel_div_bytes,
+                        file_name=f"divergencias_conciliacao_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
 
 # No final da função/página fb75_page.py (após o botão de download do .vbs):
 renderizar_central_relatorios_fb75()
