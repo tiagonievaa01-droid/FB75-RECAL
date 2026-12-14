@@ -17,6 +17,9 @@ from tratamento_divergencias import (
     renderizar_resumo_operacional, renderizar_painel_tratamento,
     obter_correcoes, obter_campos_correcao, consumir_reprocessamento, criar_id_divergencia,
 )
+from fluxo_sequencial import (
+    exigir_etapa, registrar_etapa, gerar_token_execucao, invalidar_fluxo_desde,
+)
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
 # Isso evita conflitos com cópias de auth_supabase.py em outros diretórios do ambiente.
@@ -702,6 +705,53 @@ def build_sap_index(sap_bytes: bytes):
         if "@" in em and em not in s_em:
             s_em[em] = info
     return s_doc, s_nom, s_n35, s_em
+
+
+@st.cache_data(show_spinner=False)
+def build_sap_lookup_by_id(sap_bytes: bytes) -> dict:
+    """Índice explícito Cliente SAP -> dados cadastrais para corrigir IDs 800921."""
+    df_sap = fast_read_excel_xml(sap_bytes, sheet_idx=1, header_row=1)
+    lookup = {}
+    if df_sap is None or df_sap.empty:
+        return lookup
+    for _, row in df_sap.iterrows():
+        cliente = parse_int_safe(row.get("Cliente"), 0)
+        if cliente <= 0:
+            continue
+        cpf_cnpj = clean_digits(row.get("CPF/CNPJ")) or clean_digits(row.get("CNPJ"))
+        doc_pad = cpf_cnpj.zfill(11) if 0 < len(cpf_cnpj) <= 11 else (cpf_cnpj.zfill(14) if 11 < len(cpf_cnpj) <= 14 else cpf_cnpj)
+        lookup[str(cliente)] = (
+            cliente,
+            safe_str(row.get("Nome 1")),
+            doc_pad,
+            safe_str(row.get("Local")) or "-",
+            UF_MAP.get(safe_str(row.get("Rg")).upper(), "-"),
+        )
+    return lookup
+
+
+def gerar_alertas_id_800921(df_novos: pd.DataFrame) -> list[dict]:
+    """Lista todas as linhas geradas com SAP 800921, inclusive exceções forçadas."""
+    alertas = []
+    if df_novos is None or df_novos.empty or "SAP" not in df_novos.columns:
+        return alertas
+    for idx, row in df_novos.iterrows():
+        if parse_int_safe(row.get("SAP"), 0) != 800921:
+            continue
+        alertas.append({
+            "__row_idx": int(idx),
+            "Plataforma": safe_str(row.get("PLATAFORMA")),
+            "Adquirente": safe_str(row.get("ADQUIRENTE")),
+            "Status_Transacao": safe_str(row.get("STATUS TRANSACAO")),
+            "Cod_Autorizacao": safe_str(row.get("PEDIDOS")),
+            "NSU": safe_str(row.get("REF. HOST")),
+            "Cliente_Extrato": safe_str(row.get("NOME CLIENTE")),
+            "CPF_CNPJ": safe_str(row.get("CPF/CNPJ")),
+            "Bandeira": safe_str(row.get("BANDEIRA")),
+            "Valor": round(abs(parse_brl_float(row.get("VALOR"))), 2),
+            "ID_Atribuido": 800921,
+        })
+    return alertas
 
 
 def resolve_sap_id(sap_index, doc="", nome="", email=""):
@@ -1789,6 +1839,15 @@ def pagina_montar_dados_adquirentes():
         f_getnet = st.file_uploader("Extrato GetNet (CARTÕES .xlsx)", type=["xlsx"])
         f_cp = st.file_uploader("ControlPay (Vendas Analítico .xlsx)", type=["xlsx"])
 
+    # Mantém as bases principais em memória para que a correção dos IDs SAP
+    # possa gerar novamente o XLSM sem exigir novo upload.
+    if f_xlsm:
+        st.session_state["montagem_base_xlsm_bytes"] = f_xlsm.getvalue()
+        st.session_state["montagem_base_xlsm_nome"] = f_xlsm.name
+    if f_sap:
+        st.session_state["montagem_base_sap_bytes"] = f_sap.getvalue()
+        st.session_state["montagem_base_sap_nome"] = f_sap.name
+
     if st.button("Processar Bases e Gerar .XLSM", type="primary") or consumir_reprocessamento("montar_dados"):
         if not (f_xlsm and f_sap):
             st.error("Envie ao menos a planilha base .xlsm e a Base ID SAP (.xlsx).")
@@ -2561,6 +2620,8 @@ def pagina_montar_dados_adquirentes():
                     })
 
                 df_novos = pd.DataFrame(registros)
+                # Inclui também os 800921 definidos por regras especiais (filiais/terminal de teste).
+                alertas_800921 = gerar_alertas_id_800921(df_novos)
                 xlsm_out = update_xlsm_dados_adquirentes(f_xlsm.getvalue(), df_novos=df_novos)
 
                 qtd_conf = int((df_novos["STATUS TRANSACAO"] == "Confirmada").sum()) if not df_novos.empty else 0
@@ -2577,6 +2638,14 @@ def pagina_montar_dados_adquirentes():
                     "qtd_canc": qtd_canc,
                     "val_conf": val_conf,
                     "val_canc": val_canc,
+                    "run_token": gerar_token_execucao(
+                        f_xlsm.getvalue(), f_sap.getvalue(),
+                        [fp.getvalue() for fp in (f_pagarme or [])],
+                        f_paygo.getvalue() if f_paygo else b"",
+                        f_stone.getvalue() if f_stone else b"",
+                        f_getnet.getvalue() if f_getnet else b"",
+                        f_cp.getvalue() if f_cp else b"",
+                    ),
                 }
 
     # Resultado fica salvo na sessão para que decisões por linha permaneçam
@@ -2611,17 +2680,120 @@ def pagina_montar_dados_adquirentes():
             )
             df_div_exibir = df_div_pendentes.drop(columns=[c for c in df_div_pendentes.columns if c.startswith("__")], errors="ignore")
             if df_div_exibir.empty:
-                st.success("Todas as divergências desta execução foram justificadas e retiradas das pendências.")
+                st.success("Todas as divergências desta execução foram justificadas e retiradas da fila de análise.")
+                st.caption("A justificativa fica registrada, mas não substitui a conciliação 100% exigida para liberar a próxima página.")
             st.dataframe(df_div_exibir, use_container_width=True)
         else:
             st.success("Nenhuma divergência entre os arquivos de adquirentes foi identificada.")
 
-        if resultado_montagem["alertas_800921"]:
+        df_novos_resultado = resultado_montagem.get("df_novos", pd.DataFrame()).copy()
+        alertas_atuais = gerar_alertas_id_800921(df_novos_resultado)
+        resultado_montagem["alertas_800921"] = alertas_atuais
+        qtd_ids_pendentes = len(alertas_atuais)
+
+        if alertas_atuais:
             st.warning(
-                f"⚠️ {len(resultado_montagem['alertas_800921'])} transação(ões) sem vínculo na Base ID SAP receberam o ID **800921** "
-                "(incluindo os casos de filiais/terminal de teste previstos nas regras do portal):"
+                f"⚠️ {qtd_ids_pendentes} transação(ões) ainda estão com ID SAP **800921**. "
+                "Informe o ID correto da Base ID SAP na própria linha e clique em Reprocessar."
             )
-            st.dataframe(pd.DataFrame(resultado_montagem["alertas_800921"]), use_container_width=True)
+            linhas_editor = []
+            indices_editor = []
+            for alerta in alertas_atuais:
+                idx_df = alerta["__row_idx"]
+                linha = df_novos_resultado.loc[idx_df]
+                linhas_editor.append({
+                    "Plataforma": alerta["Plataforma"],
+                    "Adquirente": alerta["Adquirente"],
+                    "Autorização": alerta["Cod_Autorizacao"],
+                    "NSU": alerta["NSU"],
+                    "Cliente / Extrato": alerta["Cliente_Extrato"],
+                    "Valor": alerta["Valor"],
+                    "ID_Atribuido": 800921,
+                    "ID SAP Correto": "",
+                })
+                indices_editor.append(idx_df)
+            df_editor_ids = pd.DataFrame(linhas_editor, index=indices_editor)
+            df_editor_ids = st.data_editor(
+                df_editor_ids,
+                use_container_width=True,
+                hide_index=True,
+                num_rows="fixed",
+                disabled=["Plataforma", "Adquirente", "Autorização", "NSU", "Cliente / Extrato", "Valor", "ID_Atribuido"],
+                column_config={
+                    "ID SAP Correto": st.column_config.TextColumn(
+                        "ID SAP Correto",
+                        help="Digite o código Cliente exatamente como consta na Base ID SAP (.xlsx).",
+                        max_chars=20,
+                    )
+                },
+                key=f"montagem_editor_ids_800921_{resultado_montagem.get('run_token', 'execucao')}",
+            )
+
+            if st.button("Aplicar IDs e reprocessar XLSM", type="primary", key="montagem_reprocessar_ids_800921"):
+                sap_bytes = st.session_state.get("montagem_base_sap_bytes")
+                xlsm_base_bytes = st.session_state.get("montagem_base_xlsm_bytes")
+                if not sap_bytes or not xlsm_base_bytes:
+                    st.error("As bases XLSM e Base ID SAP não estão disponíveis nesta sessão. Recarregue os dois arquivos e processe novamente.")
+                else:
+                    lookup_ids = build_sap_lookup_by_id(sap_bytes)
+                    correcoes_ids = {}
+                    ids_invalidos = []
+                    for idx_df, linha_editada in df_editor_ids.iterrows():
+                        id_digitado = clean_digits(linha_editada.get("ID SAP Correto", ""))
+                        if not id_digitado:
+                            continue
+                        # A Base ID SAP é indexada como número; remove zeros à esquerda
+                        # para aceitar a digitação com ou sem formatação visual.
+                        id_lookup = id_digitado.lstrip("0") or "0"
+                        if id_lookup == "800921" or id_lookup not in lookup_ids:
+                            ids_invalidos.append(id_digitado)
+                            continue
+                        correcoes_ids[int(idx_df)] = lookup_ids[id_lookup]
+
+                    if ids_invalidos:
+                        st.error(
+                            "Os IDs informados não foram encontrados na Base ID SAP ou são o próprio 800921: "
+                            + ", ".join(ids_invalidos)
+                        )
+                    elif not correcoes_ids:
+                        st.error("Informe ao menos um ID SAP correto para reprocessar.")
+                    else:
+                        df_atualizado = df_novos_resultado.copy()
+                        for idx_df, info_sap in correcoes_ids.items():
+                            sap_id, sap_nome, sap_doc, cidade, estado = info_sap
+                            df_atualizado.at[idx_df, "SAP"] = sap_id
+                            df_atualizado.at[idx_df, "NOME CLIENTE"] = sap_nome
+                            if sap_doc:
+                                df_atualizado.at[idx_df, "CPF/CNPJ"] = sap_doc
+                            df_atualizado.at[idx_df, "OBSERVAÇÃO LOCAL"] = cidade
+                            df_atualizado.at[idx_df, "ESTADO"] = estado
+                            descricao_atual = safe_str(df_atualizado.at[idx_df, "DESCRIÇÃO"])
+                            partes_descricao = [
+                                parte.strip() for parte in descricao_atual.split(" — ")
+                                if parte.strip() and "NAO LOCALIZADO BASE SAP" not in norm_text(parte)
+                            ]
+                            df_atualizado.at[idx_df, "DESCRIÇÃO"] = " — ".join(partes_descricao) if partes_descricao else "-"
+
+                        novo_xlsm = update_xlsm_dados_adquirentes(xlsm_base_bytes, df_novos=df_atualizado)
+                        resultado_montagem["df_novos"] = df_atualizado
+                        resultado_montagem["xlsm_out"] = novo_xlsm
+                        resultado_montagem["alertas_800921"] = gerar_alertas_id_800921(df_atualizado)
+                        resultado_montagem["run_token"] = gerar_token_execucao(
+                            resultado_montagem.get("run_token", ""),
+                            sorted((idx, info[0]) for idx, info in correcoes_ids.items()),
+                        )
+                        resultado_montagem["qtd_conf"] = int((df_atualizado["STATUS TRANSACAO"] == "Confirmada").sum()) if not df_atualizado.empty else 0
+                        resultado_montagem["qtd_canc"] = int((df_atualizado["STATUS TRANSACAO"] == "Cancelada").sum()) if not df_atualizado.empty else 0
+                        resultado_montagem["val_conf"] = float(df_atualizado.loc[df_atualizado["STATUS TRANSACAO"] == "Confirmada", "VALOR"].sum()) if not df_atualizado.empty else 0.0
+                        resultado_montagem["val_canc"] = float(df_atualizado.loc[df_atualizado["STATUS TRANSACAO"] == "Cancelada", "VALOR"].sum()) if not df_atualizado.empty else 0.0
+                        st.session_state["montagem_dados_ultimo_resultado"] = resultado_montagem
+                        st.success("IDs SAP aplicados e XLSM reprocessado. Confira se ainda existe algum registro com 800921.")
+                        st.rerun()
+
+            if len(gerar_alertas_id_800921(resultado_montagem.get("df_novos", pd.DataFrame()))) > 0:
+                st.caption("Repita o preenchimento e o reprocessamento quantas vezes forem necessárias até zerar os IDs 800921.")
+        else:
+            st.success("Todos os registros possuem ID SAP definido. Nenhuma linha permanece com 800921.")
 
         st.download_button(
             label="⬇️ Baixar .XLSM Consolidado (Etapa 1)",
@@ -2631,11 +2803,37 @@ def pagina_montar_dados_adquirentes():
             key="montagem_dados_download_xlsm",
         )
 
+        df_novos_final = resultado_montagem.get("df_novos", pd.DataFrame())
+        qtd_ids_800921_final = len(gerar_alertas_id_800921(df_novos_final))
+        # Para liberar a etapa seguinte, não basta justificar: a execução original
+        # precisa ter zero divergências e zero IDs provisórios 800921.
+        qtd_divergencias_abertas = len(resultado_montagem.get("divergencias_batimento", []))
+        montagem_100 = (
+            bool(resultado_montagem.get("run_token"))
+            and not df_novos_final.empty
+            and qtd_ids_800921_final == 0
+            and qtd_divergencias_abertas == 0
+        )
+        registrar_etapa(
+            "montar_dados",
+            montagem_100,
+            detalhe=(
+                "Montagem concluída sem IDs 800921 nem divergências pendentes."
+                if montagem_100 else
+                f"Pendente: {qtd_ids_800921_final} ID(s) 800921 e {qtd_divergencias_abertas} divergência(s) identificada(s) na execução."
+            ),
+            token=resultado_montagem.get("run_token"),
+        )
+        if montagem_100:
+            st.success("✅ Etapa 1 concluída. Validação Equals está liberada no menu.")
+        else:
+            st.warning("🔒 A próxima página permanece bloqueada até zerar todos os IDs 800921 e reprocessar com zero divergências.")
 
     renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Montagem de Dados Adquirentes")
 
 
 def pagina_validacao_baixa_automatica():
+    exigir_etapa("validacao_baixa_automatica")
     render_sin_header(
         titulo="Validação de Baixa Automática",
         subtitulo="Conferência das autorizações do XLSM com as partidas do SAP FBL5N",
@@ -2659,6 +2857,16 @@ def pagina_validacao_baixa_automatica():
 
     xlsm_original = f_xlsm_etapa1.getvalue()
     fbl5n_bytes = f_fbl5n.getvalue()
+    xlsm_montagem_liberado = st.session_state.get("montagem_dados_ultimo_resultado", {}).get("xlsm_out")
+    if xlsm_montagem_liberado and xlsm_original != xlsm_montagem_liberado:
+        registrar_etapa(
+            "validacao_baixa_automatica", False,
+            "O XLSM enviado não corresponde ao arquivo aprovado na Montagem de Dados.",
+            gerar_token_execucao(xlsm_original, fbl5n_bytes),
+        )
+        st.error("Use o XLSM baixado da página Montar Dados Adquirentes. O arquivo enviado não é o mesmo que passou pela etapa anterior.")
+        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+        return
     try:
         df_xlsm_base = fast_read_excel_xml(
             xlsm_original, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
@@ -3037,6 +3245,10 @@ def pagina_validacao_baixa_automatica():
                     "qtd_creditar": qtd_creditar,
                     "data_ini": data_ini_txt,
                     "data_fim": data_fim_txt,
+                    "run_token": gerar_token_execucao(
+                        xlsm_original, fbl5n_bytes, data_ini_txt, data_fim_txt,
+                        sorted(auth_overrides.items()),
+                    ),
                 }
             except Exception as exc:
                 st.error(f"Falha ao validar a FBL5N: {exc}")
@@ -3088,6 +3300,25 @@ def pagina_validacao_baixa_automatica():
             mime="application/vnd.ms-excel.sheet.macroEnabled.12",
             key="validacao_baixa_auto_download",
         )
+
+        qtd_pendencias_baixa = (
+            len(resultado_e2.get("divergencias", [])) + len(resultado_e2.get("fbl5n_sem_xlsm", []))
+        )
+        baixa_100 = (
+            bool(resultado_e2.get("run_token"))
+            and qtd_pendencias_baixa == 0
+            and len(resultado_e2.get("encontrados", [])) > 0
+        )
+        registrar_etapa(
+            "validacao_baixa_automatica",
+            baixa_100,
+            detalhe=("FBL5N e XLSM conciliados sem divergências." if baixa_100 else f"{qtd_pendencias_baixa} divergência(s)/registro(s) sem vínculo."),
+            token=resultado_e2.get("run_token"),
+        )
+        if baixa_100:
+            st.success("✅ Validação de Baixa Automática concluída em 100%. Lançamento FB75 está liberado.")
+        else:
+            st.warning("🔒 A próxima página permanece bloqueada até todos os registros do período serem conciliados, sem divergências.")
 
     renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
 

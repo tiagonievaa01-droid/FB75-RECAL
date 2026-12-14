@@ -1,0 +1,44 @@
+S.I.N. PORTAL CAR — LIBERAÇÃO SEQUENCIAL DAS PÁGINAS
+
+OBJETIVO
+As páginas de conciliação e validação passam a operar em sequência. A página seguinte só é liberada quando a etapa anterior for executada e atingir 100% de conciliação, sem divergências e sem pendências obrigatórias.
+
+ORDEM DO FLUXO
+1. Montar Dados Adquirentes
+2. Validação Equals
+3. Validação de Baixa Automática
+4. Lançamento FB75
+5. Validação SAP
+6. Recalendarização
+7. Validação SAP x ADQ
+
+CORREÇÃO DOS IDs SAP 800921 — MONTAR DADOS
+- Toda linha apresentada com ID_Atribuido = 800921 aparece em uma grade de edição, ao lado do ID atribuído.
+- Informe o ID Cliente correto exatamente como consta na Base ID SAP carregada.
+- Clique em “Aplicar IDs e reprocessar XLSM”.
+- O portal valida o ID informado, atualiza os dados cadastrais da linha e gera novamente o XLSM usando as bases já carregadas.
+- Se ainda houver linhas com 800921, repita o procedimento até zerar.
+- A etapa só libera a Validação Equals quando houver registros processados, nenhum ID 800921 e nenhuma divergência do cruzamento.
+
+REGRAS DE BLOQUEIO
+- Ao entrar em uma página antes de concluir as etapas anteriores, o portal apresenta o aviso de bloqueio e interrompe a página antes dos campos de upload e execução.
+- Se uma etapa for refeita com dados diferentes ou apresentar divergência, as etapas posteriores são bloqueadas e devem ser executadas novamente.
+- As justificativas de divergência não substituem a conciliação integral para liberar a próxima etapa.
+- O controle é mantido na sessão ativa do Streamlit. Uma nova sessão/login exige percorrer o fluxo novamente.
+
+RECALENDARIZAÇÃO
+O módulo de recalendarização é executado em HTML incorporado e não retorna ao Streamlit um resultado estruturado para validação automática. Depois de conferir no próprio módulo que todas as linhas foram processadas e não há divergências, o operador deve clicar em “Confirmar recalendarização concluída em 100%” para liberar Validação SAP x ADQ. Não confirme enquanto houver pendências.
+
+ARQUIVOS QUE PRECISAM ESTAR NO PROJETO
+Além dos arquivos atualizados, é obrigatório manter o novo módulo fluxo_sequencial.py na raiz, ao lado de app.py.
+Arquivos atualizados nesta alteração:
+- app.py
+- fluxo_sequencial.py (novo)
+- pages/2_Conciliacao_Multi_Base.py
+- fb75_page.py
+- pages/3_Validacao_Baixa_FBL3N_FBL5N.py
+- validacao_recalendarizacao_page.py
+- Validacao_SAP_X_ADQ.py
+
+PUBLICAÇÃO
+Para evitar dependências faltantes, prefira substituir o projeto inteiro pelo conteúdo deste ZIP. Não altere os arquivos da área Conciliação Recebíveis; eles permanecem fora desta alteração.
