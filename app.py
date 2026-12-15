@@ -2140,6 +2140,69 @@ def _chave_status_baixa_automatica(autorizacao, data, valor, parcelas, bandeira=
     )
 
 
+def _serializar_xml_preservando_namespaces(root, xml_original: bytes) -> bytes:
+    """Serializa XML OOXML preservando os prefixos e declarações do elemento raiz.
+
+    O ElementTree padrão renomeia prefixos (por exemplo, mc -> ns1) e elimina
+    declarações que só são referenciadas como texto em mc:Ignorable. O Excel
+    exige que esses prefixos continuem declarados; caso contrário, pode abrir o
+    XLSM como corrompido e tentar reparar/remover extensões do arquivo.
+    """
+    tag_raiz_original = re.search(
+        rb'<(?![!?])(?:[A-Za-z_][A-Za-z0-9_.-]*:)?[A-Za-z_][A-Za-z0-9_.-]*(?:\s+(?:"[^"]*"|\'[^\']*\'|[^\'">])*)?>',
+        xml_original,
+        flags=re.DOTALL,
+    )
+    namespaces_originais = []
+    if tag_raiz_original:
+        tag_bytes = tag_raiz_original.group(0)
+        for match in re.finditer(
+            rb'\sxmlns(?::([A-Za-z_][A-Za-z0-9_.-]*))?\s*=\s*(?:"([^"]*)"|\'([^\']*)\')',
+            tag_bytes,
+        ):
+            prefixo = (match.group(1) or b'').decode('utf-8')
+            uri_bytes = match.group(2) if match.group(2) is not None else match.group(3)
+            uri = (uri_bytes or b'').decode('utf-8')
+            if (prefixo, uri) not in namespaces_originais:
+                namespaces_originais.append((prefixo, uri))
+            # Registra os prefixos originais para que atributos/elementos
+            # conhecidos não sejam renomeados para ns0, ns1 etc.
+            if prefixo != 'xml' and not re.fullmatch(r'ns\d+', prefixo or ''):
+                ET.register_namespace(prefixo, uri)
+
+    serializado = ET.tostring(root, encoding='utf-8', xml_declaration=True)
+    tag_raiz_nova = re.search(
+        rb'<(?![!?])(?:[A-Za-z_][A-Za-z0-9_.-]*:)?[A-Za-z_][A-Za-z0-9_.-]*(?:\s+(?:"[^"]*"|\'[^\']*\'|[^\'">])*)?>',
+        serializado,
+        flags=re.DOTALL,
+    )
+    if not tag_raiz_nova or not namespaces_originais:
+        return serializado
+
+    tag_nova = tag_raiz_nova.group(0)
+    declarados = set()
+    for match in re.finditer(
+        rb'\sxmlns(?::([A-Za-z_][A-Za-z0-9_.-]*))?\s*=\s*(?:"([^"]*)"|\'([^\']*)\')',
+        tag_nova,
+    ):
+        declarados.add((match.group(1) or b'').decode('utf-8'))
+
+    faltantes = []
+    for prefixo, uri in namespaces_originais:
+        if prefixo not in declarados:
+            nome_attr = 'xmlns' if not prefixo else f'xmlns:{prefixo}'
+            valor_attr = html.escape(uri, quote=True)
+            faltantes.append(f'{nome_attr}="{valor_attr}"'.encode('utf-8'))
+
+    if faltantes:
+        # Insere as declarações ausentes antes do fechamento da tag raiz.
+        pos_fechamento = tag_raiz_nova.end() - 1
+        injecao = b' ' + b' '.join(faltantes)
+        serializado = serializado[:tag_raiz_nova.start()] + tag_nova[:-1] + injecao + b'>' + serializado[tag_raiz_nova.end():]
+
+    return serializado
+
+
 def update_xlsm_dados_adquirentes(
     xlsm_bytes: bytes,
     df_novos: pd.DataFrame = None,
@@ -2154,7 +2217,8 @@ def update_xlsm_dados_adquirentes(
     updated_related_xml = {}
 
     with zipfile.ZipFile(io.BytesIO(xlsm_bytes), "r") as zin:
-        wb_xml = ET.fromstring(zin.read("xl/workbook.xml"))
+        workbook_xml_original = zin.read("xl/workbook.xml")
+        wb_xml = ET.fromstring(workbook_xml_original)
         rels_xml = ET.fromstring(zin.read("xl/_rels/workbook.xml.rels"))
         rid_map = {rel.attrib["Id"]: rel.attrib["Target"] for rel in rels_xml}
         target_sheet = None
@@ -2181,7 +2245,7 @@ def update_xlsm_dados_adquirentes(
                 if view.tag.endswith("}workbookView") and target_index is not None:
                     view.attrib["activeTab"] = str(target_index)
                     view.attrib["firstSheet"] = str(target_index)
-            updated_workbook_xml = ET.tostring(wb_xml, encoding="utf-8", xml_declaration=True)
+            updated_workbook_xml = _serializar_xml_preservando_namespaces(wb_xml, workbook_xml_original)
 
         shared = []
         if "xl/sharedStrings.xml" in zin.namelist():
@@ -2190,7 +2254,8 @@ def update_xlsm_dados_adquirentes(
                 if si.tag.endswith("}si"):
                     shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
 
-        sheet_root = ET.fromstring(zin.read(target_sheet))
+        sheet_xml_original = zin.read(target_sheet)
+        sheet_root = ET.fromstring(sheet_xml_original)
         sheet_data = next(el for el in sheet_root.iter() if el.tag.endswith("}sheetData"))
 
         def col_letter(idx: int) -> str:
@@ -2400,7 +2465,7 @@ def update_xlsm_dados_adquirentes(
                     if table_xml_raw != zin.read(table_path):
                         updated_related_xml[table_path] = table_xml_raw
 
-        updated_sheet_xml = ET.tostring(sheet_root, encoding="utf-8", xml_declaration=True)
+        updated_sheet_xml = _serializar_xml_preservando_namespaces(sheet_root, sheet_xml_original)
         with zipfile.ZipFile(in_mem, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
                 if item.filename == target_sheet:
