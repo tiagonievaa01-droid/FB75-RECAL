@@ -1,0 +1,36 @@
+ATUALIZACAO S.I.N. PORTAL CAR - REGRAS DE MONTAGEM DE DADOS
+
+Alteracao incremental: substituir somente o arquivo app.py pela versao incluída neste pacote.
+Nenhum SQL, Secret, página independente ou outro módulo foi alterado.
+
+REGRAS IMPLEMENTADAS
+
+1) PAYGO
+- Ignora NSU e autorização de origem para identificar a venda.
+- Exige data, valor (tolerância de até R$ 0,05), parcelas, cartão (BIN visível + últimos 4 dígitos) e bandeira.
+- GetNet EC 1426773 (final 773): usa a GetNet como fonte oficial.
+- GetNet EC 9529899 (final 899): usa a linha como indicador de rota e valida a venda na Stone.
+- Também permite localizar na Stone quando não há marcador de EC disponível, sem aceitar correspondência ambígua.
+- ControlPay recupera dados do cliente pelo mesmo conjunto operacional. O código SAP é localizado na Base ID SAP.
+
+2) PAGAR.ME MATRIZ
+- Valida exclusivamente contra a Stone.
+- Exige os 10 primeiros dígitos do NSU, código de autorização, data, valor, parcelas e bandeira.
+- Não compara o número de cartão da Matriz por causa da máscara.
+- Grava no XLSM o número do cartão da Stone.
+- Código SAP do cliente é localizado diretamente na Base ID SAP.
+
+3) PAGAR.ME FILIAIS
+- Segue de forma independente.
+- Não cruza transações com GetNet, Stone ou ControlPay.
+- Valida o cliente diretamente na Base ID SAP.
+
+SEGURANCA DO BATIMENTO
+- Correspondências ambíguas não são aprovadas automaticamente.
+- Os critérios obrigatórios permanecem estritos.
+- Nenhuma outra página foi intencionalmente alterada.
+
+PUBLICACAO
+- Substitua somente app.py no repositório GitHub.
+- Não precisa executar SQL novamente nem alterar Secrets.
+- Depois de publicar, valide com extratos reais de PayGo, GetNet, Stone, Pagar.me Matriz, Pagar.me Filiais, ControlPay e Base ID SAP.
