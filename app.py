@@ -217,6 +217,11 @@ def clean_digits(v) -> str:
     return re.sub(r"\D", "", s)
 
 
+def clean_nsu10(v) -> str:
+    """Normaliza NSU para comparação usando somente os 10 primeiros dígitos."""
+    return clean_digits(v)[:10]
+
+
 def parse_scientific_id_parts(v) -> tuple:
     """
     Decodifica identificadores longos em notação científica (ex.: '4,38...+13' ou '6,12...+17')
@@ -351,14 +356,12 @@ def _comparar_atributos_cruzados(
             valores = [valores]
         chaves = set()
         for valor in valores:
-            dig = clean_digits(valor)
+            dig = clean_nsu10(valor)
             if not dig:
                 continue
             chaves.add(dig)
             if dig.lstrip("0"):
                 chaves.add(dig.lstrip("0"))
-            if len(dig) > 10:
-                chaves.add(dig[:10])
         return chaves
 
     nsu_a = nsu_chaves(nsu_origem)
@@ -960,6 +963,10 @@ def index_controlpay(cp_bytes: bytes):
         if nsu:
             by_nsu[nsu] = ent
             by_nsu[nsu.lstrip("0")] = ent
+            nsu10 = clean_nsu10(nsu)
+            if nsu10:
+                by_nsu.setdefault(nsu10, ent)
+                by_nsu.setdefault(nsu10.lstrip("0"), ent)
     return by_auth, by_nsu, entries
 
 
@@ -1255,7 +1262,7 @@ class AcquirerReconciler:
         acq = item["acq"]
         auth = item["auth"]
         auth_nz = auth.lstrip("0")
-        nsu = item["nsu"]
+        nsu = clean_nsu10(item.get("nsu", ""))
         nsu_nz = nsu.lstrip("0")
         dt_br = item["dt_br"]
         val = item["val"]
@@ -1263,9 +1270,6 @@ class AcquirerReconciler:
         if auth and nsu:
             self.by_acq_auth_nsu.setdefault((acq, auth, nsu), []).append(item)
             self.by_acq_auth_nsu.setdefault((acq, auth_nz, nsu_nz), []).append(item)
-            if len(nsu) > 10:
-                self.by_acq_auth_nsu.setdefault((acq, auth, nsu[:10]), []).append(item)
-                self.by_acq_auth_nsu.setdefault((acq, auth_nz, nsu[:10]), []).append(item)
 
         if auth and dt_br:
             self.by_acq_auth_dt_val.setdefault((acq, auth, dt_br, val), []).append(item)
@@ -1274,8 +1278,6 @@ class AcquirerReconciler:
         if nsu and dt_br:
             self.by_acq_nsu_dt_val.setdefault((acq, nsu, dt_br, val), []).append(item)
             self.by_acq_nsu_dt_val.setdefault((acq, nsu_nz, dt_br, val), []).append(item)
-            if len(nsu) > 10:
-                self.by_acq_nsu_dt_val.setdefault((acq, nsu[:10], dt_br, val), []).append(item)
 
         if auth:
             self.by_acq_auth.setdefault((acq, auth), []).append(item)
@@ -1284,8 +1286,6 @@ class AcquirerReconciler:
         if nsu:
             self.by_acq_nsu.setdefault((acq, nsu), []).append(item)
             self.by_acq_nsu.setdefault((acq, nsu_nz), []).append(item)
-            if len(nsu) > 10:
-                self.by_acq_nsu.setdefault((acq, nsu[:10]), []).append(item)
 
     def rebuild_indexes(self):
         """Reconstrói os índices após uma correção manual aplicada aos itens em memória."""
@@ -1370,13 +1370,11 @@ class AcquirerReconciler:
 
         nsus = []
         for n in nsu_candidates:
-            cn = clean_digits(n)
+            cn = clean_nsu10(n)
             if cn and cn not in nsus:
                 nsus.append(cn)
                 if cn.lstrip("0") and cn.lstrip("0") not in nsus:
                     nsus.append(cn.lstrip("0"))
-                if len(cn) > 10 and cn[:10] not in nsus:
-                    nsus.append(cn[:10])
 
         val_abs = round(abs(val), 2) if val is not None else None
         hit = None
@@ -1461,6 +1459,177 @@ class AcquirerReconciler:
         if hit:
             hit["matched"] = True
         return hit
+
+    def match_paygo_by_operational_fields(
+        self,
+        acq_required: str,
+        dt_br: str,
+        val: float,
+        parcelas,
+        card: str,
+        brand: str,
+        st_class: str = "",
+    ):
+        """PayGo: ignora NSU/autorização de origem e localiza a venda por Data + Valor + Parcelas + Cartão + Bandeira.
+
+        Só aceita candidato único e que já possua código de autorização na adquirente,
+        pois é esse código que será gravado no XLSM.
+        """
+        data_ref = format_date_br(dt_br, "")
+        valor_ref = round(abs(parse_brl_float(val)), 2)
+        parcelas_ref = parse_int_safe(parcelas, default=0)
+        cartao_ref = safe_str(card)
+        bandeira_ref = norm_brand(brand)
+
+        if (
+            not data_ref
+            or valor_ref <= 0
+            or parcelas_ref <= 0
+            or not clean_digits(cartao_ref)
+            or not is_supported_brand(bandeira_ref)
+        ):
+            return None
+
+        acq_ref = norm_adquirente(acq_required) if safe_str(acq_required) else "GetNet"
+        if acq_ref not in ("GetNet", "Stone"):
+            return None
+
+        candidatos = []
+        for it in self.items:
+            if it.get("matched") or it.get("acq") != acq_ref:
+                continue
+            if it.get("is_bauru_4374425") or it.get("is_bh_4374468", False) or it.get("is_terminal_teste_16292261", False):
+                continue
+            if acq_ref == "GetNet" and it.get("ec") not in (EC_GETNET_PAYGO, ""):
+                continue
+            if not clean_auth(it.get("auth")):
+                continue
+            if format_date_br(it.get("dt_br"), "") != data_ref:
+                continue
+
+            diferenca_valor = abs(float(it.get("val", 0) or 0) - valor_ref)
+            if diferenca_valor > 0.05:
+                continue
+
+            parcelas_cand = parse_int_safe(it.get("parcelas"), default=0)
+            if parcelas_cand <= 0 or parcelas_cand != parcelas_ref:
+                continue
+
+            card_origem_digits = clean_digits(cartao_ref)
+            card_adq_digits = clean_digits(it.get("card", ""))
+            if len(card_origem_digits) < 4 or len(card_adq_digits) < 4:
+                continue
+            if min(len(card_origem_digits), len(card_adq_digits)) >= 10:
+                cartoes_compativeis = (
+                    card_origem_digits[:6], card_origem_digits[-4:]
+                ) == (
+                    card_adq_digits[:6], card_adq_digits[-4:]
+                )
+            elif min(len(card_origem_digits), len(card_adq_digits)) >= 8:
+                cartoes_compativeis = (
+                    card_origem_digits[:4], card_origem_digits[-4:]
+                ) == (
+                    card_adq_digits[:4], card_adq_digits[-4:]
+                )
+            else:
+                cartoes_compativeis = card_origem_digits[-4:] == card_adq_digits[-4:]
+            if not cartoes_compativeis:
+                continue
+
+            bandeira_cand = norm_brand(it.get("bandeira", ""))
+            if not is_supported_brand(bandeira_cand) or bandeira_cand != bandeira_ref:
+                continue
+
+            if st_class and it.get("status") and it.get("status") != st_class:
+                continue
+
+            qualidade = (
+                0 if diferenca_valor <= 0.01 else 1,
+                0 if acq_ref == "GetNet" and it.get("ec") == EC_GETNET_PAYGO else 1,
+            )
+            candidatos.append((qualidade, it))
+
+        if not candidatos:
+            return None
+        candidatos.sort(key=lambda x: x[0])
+        melhor_qualidade = candidatos[0][0]
+        melhores = [item for qualidade, item in candidatos if qualidade == melhor_qualidade]
+        if len(melhores) != 1:
+            return None
+
+        melhor = melhores[0]
+        melhor["matched"] = True
+        return melhor
+
+    def match_pagarme_matriz_by_authorization(
+        self,
+        auth_candidates: list,
+        dt_br: str,
+        val: float,
+        parcelas,
+        brand: str,
+        st_class: str = "",
+    ):
+        """Pagar.me Matriz: não compara NSU nem cartão; prioriza Stone e valida Autorização + Data + Valor + Parcelas + Bandeira."""
+        auths = []
+        for raw_auth in auth_candidates or []:
+            auth = clean_auth(raw_auth)
+            if auth and auth not in ("0", "00", "000000"):
+                for variante in (auth, auth.lstrip("0")):
+                    if variante and variante not in auths:
+                        auths.append(variante)
+        data_ref = format_date_br(dt_br, "")
+        valor_ref = round(abs(parse_brl_float(val)), 2)
+        parcelas_ref = parse_int_safe(parcelas, default=0)
+        bandeira_ref = norm_brand(brand)
+
+        if not auths or not data_ref or valor_ref <= 0 or parcelas_ref <= 0 or not is_supported_brand(bandeira_ref):
+            return None
+
+        # A Matriz costuma mascarar/fornecer cartão diferente. O pareamento é
+        # feito exclusivamente contra a Stone, e o cartão da Stone é o que vai ao XLSM.
+        for acq_ref in ("Stone",):
+            candidatos = []
+            for it in self.items:
+                if it.get("matched") or it.get("acq") != acq_ref:
+                    continue
+                if it.get("is_bauru_4374425") or it.get("is_bh_4374468", False) or it.get("is_terminal_teste_16292261", False):
+                    continue
+                if acq_ref == "GetNet" and it.get("ec") not in (EC_GETNET_GATEWAY_9529899, ""):
+                    continue
+                auth_cand = clean_auth(it.get("auth", ""))
+                if not auth_cand or not any(auth_cand.lstrip("0") == a.lstrip("0") for a in auths):
+                    continue
+                if format_date_br(it.get("dt_br"), "") != data_ref:
+                    continue
+                diferenca_valor = abs(float(it.get("val", 0) or 0) - valor_ref)
+                if diferenca_valor > 0.05:
+                    continue
+                parcelas_cand = parse_int_safe(it.get("parcelas"), default=0)
+                if parcelas_cand <= 0 or parcelas_cand != parcelas_ref:
+                    continue
+                bandeira_cand = norm_brand(it.get("bandeira", ""))
+                if not is_supported_brand(bandeira_cand) or bandeira_cand != bandeira_ref:
+                    continue
+                if st_class and it.get("status") and it.get("status") != st_class:
+                    continue
+                # Não usar o cartão da Pagar.me Matriz. Exigimos somente que a
+                # adquirente possua o cartão que será gravado no XLSM.
+                if not clean_digits(it.get("card", "")):
+                    continue
+                qualidade = (0 if diferenca_valor <= 0.01 else 1,)
+                candidatos.append((qualidade, it))
+
+            if candidatos:
+                candidatos.sort(key=lambda x: x[0])
+                melhor_qualidade = candidatos[0][0]
+                melhores = [item for qualidade, item in candidatos if qualidade == melhor_qualidade]
+                if len(melhores) != 1:
+                    return None
+                melhor = melhores[0]
+                melhor["matched"] = True
+                return melhor
+        return None
 
     def match_getnet_by_val_brand_card(
         self,
@@ -1670,6 +1839,7 @@ def update_xlsm_dados_adquirentes(
     ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     ET.register_namespace("", ns_main)
     in_mem = io.BytesIO()
+    updated_related_xml = {}
 
     with zipfile.ZipFile(io.BytesIO(xlsm_bytes), "r") as zin:
         wb_xml = ET.fromstring(zin.read("xl/workbook.xml"))
@@ -1832,7 +2002,8 @@ def update_xlsm_dados_adquirentes(
 
         if df_novos is not None and not df_novos.empty:
             existing_rows = [parse_int_safe(r.attrib.get("r"), 0) for r in sheet_data]
-            next_r = max(existing_rows) + 1 if existing_rows else 5
+            old_last_row = max(existing_rows) if existing_rows else 4
+            next_r = old_last_row + 1 if existing_rows else 5
             cols_order = [
                 "PLATAFORMA", "TRANSACAO", "PEDIDOS", "ADQUIRENTE", "VALOR", "REF. HOST",
                 "REF. HOST2", "BANDEIRA", "CARTAO", "STATUS TRANSACAO", "PARCELAS",
@@ -1846,11 +2017,84 @@ def update_xlsm_dados_adquirentes(
                     r_el.append(make_inline_cell(f"{col_letter(c_idx)}{next_r}", row_data.get(col_name, "")))
                 next_r += 1
 
+            # Atualiza a dimensão da worksheet para que Excel/openpyxl reconheçam
+            # as linhas recém-inseridas (inclusive quando o arquivo original é XLSM).
+            new_last_row = next_r - 1
+            dimension_el = next((el for el in sheet_root if el.tag.endswith("}dimension")), None)
+
+            def _expand_range_ref(ref_value: str, old_end_row: int, new_end_row: int) -> str:
+                ref_value = safe_str(ref_value)
+                m_ref = re.fullmatch(r"(\$?[A-Z]+\$?\d+):(\$?[A-Z]+\$?)(\d+)", ref_value)
+                if not m_ref:
+                    return ref_value
+                end_row_ref = parse_int_safe(m_ref.group(3), 0)
+                if end_row_ref == old_end_row and new_end_row > old_end_row:
+                    return f"{m_ref.group(1)}:{m_ref.group(2)}{new_end_row}"
+                return ref_value
+
+            if dimension_el is not None:
+                dimension_el.attrib["ref"] = _expand_range_ref(
+                    dimension_el.attrib.get("ref", ""), old_last_row, new_last_row
+                )
+
+            # Expande também a Tabela do Excel vinculada à aba Dados_Adquirentes.
+            # Sem isso, o XML pode conter a nova linha, mas a tabela continua
+            # limitada ao intervalo antigo e alguns leitores não exibem o registro.
+            target_dir = target_sheet.rsplit("/", 1)[0]
+            target_file = target_sheet.rsplit("/", 1)[-1]
+            sheet_rels_path = f"{target_dir}/_rels/{target_file}.rels"
+
+            def _resolve_zip_target(base_dir: str, relative_target: str) -> str:
+                parts = []
+                for part in (base_dir + "/" + safe_str(relative_target)).replace("\\", "/").split("/"):
+                    if part in ("", "."):
+                        continue
+                    if part == "..":
+                        if parts:
+                            parts.pop()
+                    else:
+                        parts.append(part)
+                return "/".join(parts)
+
+            if sheet_rels_path in zin.namelist():
+                sheet_rels_root = ET.fromstring(zin.read(sheet_rels_path))
+                for rel_el in sheet_rels_root:
+                    if not rel_el.attrib.get("Type", "").endswith("/table"):
+                        continue
+                    table_path = _resolve_zip_target(
+                        target_dir, rel_el.attrib.get("Target", "")
+                    )
+                    if table_path not in zin.namelist():
+                        continue
+                    table_xml_raw = zin.read(table_path)
+                    table_root = ET.fromstring(table_xml_raw)
+                    ref_values = []
+                    if table_root.attrib.get("ref"):
+                        ref_values.append(table_root.attrib["ref"])
+                    for table_child in table_root.iter():
+                        if table_child is table_root:
+                            continue
+                        ref_value = table_child.attrib.get("ref")
+                        if ref_value:
+                            ref_values.append(ref_value)
+
+                    for old_ref in sorted(set(ref_values), key=len, reverse=True):
+                        new_ref = _expand_range_ref(old_ref, old_last_row, new_last_row)
+                        if new_ref != old_ref:
+                            table_xml_raw = table_xml_raw.replace(
+                                f'ref="{old_ref}"'.encode("utf-8"),
+                                f'ref="{new_ref}"'.encode("utf-8"),
+                            )
+                    if table_xml_raw != zin.read(table_path):
+                        updated_related_xml[table_path] = table_xml_raw
+
         updated_sheet_xml = ET.tostring(sheet_root, encoding="utf-8", xml_declaration=True)
         with zipfile.ZipFile(in_mem, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
                 if item.filename == target_sheet:
                     zout.writestr(item, updated_sheet_xml)
+                elif item.filename in updated_related_xml:
+                    zout.writestr(item, updated_related_xml[item.filename])
                 elif item.filename == "xl/workbook.xml" and updated_workbook_xml is not None:
                     zout.writestr(item, updated_workbook_xml)
                 else:
@@ -1899,7 +2143,7 @@ def build_registro(
     plat_norm = "Filiais" if norm_text(acq_norm) == "PAGARME" else safe_str(plataforma)
 
     ped_final = clean_auth(auth_code)
-    ref1_final = clean_auth(nsu)
+    ref1_final = clean_nsu10(nsu)
     ref2_final = clean_auth(ref_host2_override) or ref1_final
 
     data_lanc_br = format_date_br(data_lanc, datetime.date.today().strftime("%d/%m/%Y"))
@@ -2317,7 +2561,8 @@ def pagina_montar_dados_adquirentes():
                             if cp_hit:
                                 break
                         if not cp_hit and nsu_val:
-                            cp_hit = cp_nsu.get(nsu_val) or cp_nsu.get(nsu_val.lstrip("0"))
+                            nsu_match = clean_nsu10(nsu_val)
+                            cp_hit = cp_nsu.get(nsu_val) or cp_nsu.get(nsu_val.lstrip("0")) or cp_nsu.get(nsu_match) or cp_nsu.get(nsu_match.lstrip("0"))
 
                         if cp_hit:
                             doc_val = doc_val or cp_hit["doc"]
@@ -2425,92 +2670,31 @@ def pagina_montar_dados_adquirentes():
                 # Os índices de autorização/NSU precisam refletir os valores corrigidos.
                 reconciler.rebuild_indexes()
 
-                # PASS 1 (Estrito): PayGo e Pagar.Me Matriz buscam par exato por Auth/NSU ou Data+Valor
+                # PASS 1 (PayGo): NSU e autorização da origem não são confiáveis para identificar a venda.
+                # Localiza a adquirente somente por Data + Valor + Parcelas + Cartão + Bandeira.
                 for item_pg in paygo_rows:
-                    item_pg["hit"] = reconciler.match(
-                        acq_required=item_pg["acq_req"],
-                        source_platform="PayGo",
-                        auth_candidates=item_pg["auth_cands"],
-                        nsu_candidates=item_pg["nsu_cands"],
-                        dt_br=item_pg["dt_venda_br"],
-                        val=item_pg["valor"],
-                        st_class=item_pg["st_class"],
-                        strict_only=True,
-                    )
-                for item_pm in pagarme_matriz_rows:
-                    item_pm["hit"] = reconciler.match(
-                        acq_required=item_pm["acq_req"],
-                        source_platform="Pagar.Me",
-                        auth_candidates=item_pm["auth_cands"],
-                        nsu_candidates=[item_pm["nsu_val"]],
-                        dt_br=item_pm["dt_venda_br"],
-                        val=item_pm["valor"],
-                        st_class=item_pm["st_class"],
-                        strict_only=True,
+                    item_pg["hit"] = reconciler.match_paygo_by_operational_fields(
+                        acq_required=item_pg.get("acq_req", "GetNet"),
+                        dt_br=item_pg.get("dt_venda_br", ""),
+                        val=item_pg.get("valor", 0),
+                        parcelas=item_pg.get("parcelas_pg", 0),
+                        card=item_pg.get("cartao_pg", ""),
+                        brand=item_pg.get("bandeira_pg", ""),
+                        st_class=item_pg.get("st_class", ""),
                     )
 
-                # PASS 2A (Prioridade Código de Autorização Pagar.Me Matriz -> GetNet/Stone,
-                # inclusive venda de R$ 1,00 na GetNet mesmo com NSU diferente)
+                # PASS 2 (Pagar.me Matriz): autorização + data + valor + parcelas + bandeira.
+                # NSU e cartão da Matriz são deliberadamente ignorados; a associação é
+                # exclusivamente com Stone e o cartão oficial da Stone vai ao XLSM.
                 for item_pm in pagarme_matriz_rows:
-                    if item_pm["hit"] is None:
-                        item_pm["hit"] = reconciler.match(
-                            acq_required=item_pm["acq_req"],
-                            source_platform="Pagar.Me",
-                            auth_candidates=item_pm["auth_cands"],
-                            nsu_candidates=[item_pm["nsu_val"]],
-                            dt_br=item_pm["dt_venda_br"],
-                            val=item_pm["valor"],
-                            st_class=item_pm["st_class"],
-                            auth_only_mode=True,
-                        )
-
-                # PASS 2B (Fallback Auth/NSU isolado para PayGo)
-                for item_pg in paygo_rows:
-                    if item_pg["hit"] is None:
-                        item_pg["hit"] = reconciler.match(
-                            acq_required=item_pg["acq_req"],
-                            source_platform="PayGo",
-                            auth_candidates=item_pg["auth_cands"],
-                            nsu_candidates=item_pg["nsu_cands"],
-                            dt_br=item_pg["dt_venda_br"],
-                            val=item_pg["valor"],
-                            st_class=item_pg["st_class"],
-                            strict_only=False,
-                        )
-
-                # PASS 3 (Regra EC 1426773 GetNet x PayGo):
-                # Cruza sempre por Valor + Bandeira + Número do Cartão.
-                for item_pg in paygo_rows:
-                    if item_pg["hit"] is None and item_pg["acq_req"] == "GetNet":
-                        item_pg["hit"] = reconciler.match_getnet_by_val_brand_card(
-                            val=item_pg["valor"],
-                            brand=item_pg["bandeira_pg"],
-                            card=item_pg["cartao_pg"],
-                            dt_br=item_pg["dt_venda_br"],
-                            st_class=item_pg["st_class"],
-                            prefer_ec_1426773=True,
-                        )
-                        if item_pg["hit"] is None:
-                            item_pg["hit"] = reconciler.match_getnet_by_val_brand_card(
-                                val=item_pg["valor"],
-                                brand=item_pg["bandeira_pg"],
-                                card=item_pg["cartao_pg"],
-                                dt_br=item_pg["dt_venda_br"],
-                                st_class=item_pg["st_class"],
-                                prefer_ec_1426773=False,
-                            )
-
-                # PASS 4 (Fallback composto PayGo -> GetNet): quando autorização/NSU
-                # não localizam a venda, tenta Data + Valor + Parcelas e Cartão quando disponível.
-                for item_pg in paygo_rows:
-                    if item_pg["hit"] is None and item_pg["acq_req"] == "GetNet":
-                        item_pg["hit"] = reconciler.match_getnet_by_paygo_composite(
-                            val=item_pg["valor"],
-                            dt_br=item_pg["dt_venda_br"],
-                            parcelas=item_pg.get("parcelas_pg", 0),
-                            card=item_pg["cartao_pg"],
-                            brand=item_pg["bandeira_pg"],
-                        )
+                    item_pm["hit"] = reconciler.match_pagarme_matriz_by_authorization(
+                        auth_candidates=item_pm.get("auth_cands", []),
+                        dt_br=item_pm.get("dt_venda_br", ""),
+                        val=item_pm.get("valor", 0),
+                        parcelas=item_pm.get("parcelas_csv", 0),
+                        brand=item_pm.get("brand_csv", ""),
+                        st_class=item_pm.get("st_class", ""),
+                    )
 
                 # ==========================================================
                 # ETAPA B: CONSOLIDAÇÃO PAYGO (PLATAFORMA = 'PayGo' SEMPRE)
@@ -2531,22 +2715,22 @@ def pagina_montar_dados_adquirentes():
                             "Adquirente_PayGo": item_pg["acq_req"] or "Vazia",
                             "Data_Venda": item_pg["dt_venda_br"],
                             "Cod_Autorizacao": item_pg["pedido_pg"] or item_pg["ref_h1"],
-                            "NSU": item_pg["ref_h1"] or item_pg["ref_h2"],
+                            "NSU": clean_nsu10(item_pg.get("nsu_col", "")),
                             "Cartao": item_pg["cartao_pg"],
                             "Bandeira": norm_brand(item_pg["bandeira_pg"]),
                             "Valor": round(item_pg["valor"], 2),
                             "Status": item_pg["st_class"],
-                            "Motivo": "Ausente no extrato Stone / GetNet (não lançado no XLSM)",
+                            "Motivo": "Não localizado por Data + Valor + Parcelas + Cartão + Bandeira; NSU e autorização PayGo não são usados no batimento.",
                         })
                         continue
 
-                    # Registra divergências de atributos mesmo quando autorização/NSU
+                    # Confere novamente os atributos operacionais que identificaram a venda.
                     # já localizaram a venda entre PayGo e a adquirente.
                     motivos_par = _comparar_atributos_cruzados(
-                        auth_origem=item_pg.get("pedido_pg", ""),
+                        auth_origem="",  # A autorização oficial vem da adquirente.
                         auth_adquirente=acq_hit.get("auth", ""),
-                        nsu_origem=[item_pg.get("nsu_col", ""), item_pg.get("ref_h1", ""), item_pg.get("ref_h2", "")],
-                        nsu_adquirente=[acq_hit.get("nsu", ""), acq_hit.get("cv", "")],
+                        nsu_origem="",  # NSU/REF.HOST PayGo não é critério de associação.
+                        nsu_adquirente="",
                         cartao_origem=item_pg.get("cartao_pg", ""),
                         cartao_adquirente=acq_hit.get("card", ""),
                         data_origem=item_pg.get("dt_venda_br", ""),
@@ -2565,7 +2749,7 @@ def pagina_montar_dados_adquirentes():
                             "__id_adq": f"ACQ|{acq_hit.get('acq', '')}|{acq_hit.get('idx', '')}",
                             "Origem": f"PayGo × {acq_hit.get('acq', 'Adquirente')}",
                             "Cod_Autorizacao": item_pg.get("pedido_pg", "") or acq_hit.get("auth", ""),
-                            "NSU": item_pg.get("nsu_col", "") or item_pg.get("ref_h1", ""),
+                            "NSU": clean_nsu10(item_pg.get("nsu_col", "")),
                             "Cartao_PayGo": item_pg.get("cartao_pg", ""),
                             "Cartao_Adquirente": acq_hit.get("card", ""),
                             "Data_PayGo": item_pg.get("dt_venda_br", ""),
@@ -2580,8 +2764,10 @@ def pagina_montar_dados_adquirentes():
                         })
 
                     acq_final = acq_hit["acq"]
-                    auth_search = item_pg["pedido_pg"] or item_pg["ref_h1"] or item_pg["ref_h2"]
-                    auth_final = acq_hit["auth"] or auth_search
+                    auth_final = clean_auth(acq_hit.get("auth", ""))
+                    if not auth_final:
+                        # Sem autorização oficial da adquirente, não lançar a linha.
+                        continue
                     cartao_final = acq_hit["card"] or item_pg["cartao_pg"]
                     ref1_final = acq_hit["cv"] or item_pg["ref_h1"]
                     ref2_final = acq_hit["cv"] or item_pg["ref_h2"] or ref1_final
@@ -2617,9 +2803,8 @@ def pagina_montar_dados_adquirentes():
                         cp_hit = (
                             cp_auth.get(auth_final)
                             or cp_auth.get(auth_final.lstrip("0"))
-                            or cp_auth.get(auth_search)
-                            or cp_auth.get(item_pg["pedido_pg"])
                             or cp_nsu.get(clean_digits(ref2_final))
+                            or cp_nsu.get(clean_nsu10(ref2_final))
                         )
 
                     # 3) Regra exclusiva EC 1426773 (GetNet x PayGo)
@@ -2687,22 +2872,22 @@ def pagina_montar_dados_adquirentes():
                             "Adquirente_CSV": item_pm["acq_req"] or "Não informada",
                             "Data_Venda": item_pm["dt_venda_br"],
                             "Cod_Autorizacao": item_pm["auth_code"],
-                            "NSU": item_pm["nsu_val"],
+                            "NSU": clean_nsu10(item_pm.get("nsu_val", "")),
                             "Cartao": item_pm["card_csv"],
                             "Bandeira": norm_brand(get_row_val(r, "Card_Brand")),
                             "Valor": round(item_pm["valor"], 2),
                             "Status": item_pm["st_class"],
-                            "Motivo": "Ausente no extrato Stone / GetNet (não lançado no XLSM)",
+                            "Motivo": "Não localizado por autorização + data + valor + parcelas + bandeira na adquirente.",
                         })
                         continue
 
                     motivos_par_pm = _comparar_atributos_cruzados(
                         auth_origem=item_pm.get("auth_code", ""),
                         auth_adquirente=acq_hit.get("auth", ""),
-                        nsu_origem=item_pm.get("nsu_val", ""),
-                        nsu_adquirente=[acq_hit.get("nsu", ""), acq_hit.get("cv", "")],
-                        cartao_origem=item_pm.get("card_csv", ""),
-                        cartao_adquirente=acq_hit.get("card", ""),
+                        nsu_origem="",  # NSU da Matriz não participa do batimento.
+                        nsu_adquirente="",
+                        cartao_origem="",  # Número de cartão da Matriz é deliberadamente desconsiderado.
+                        cartao_adquirente="",
                         data_origem=item_pm.get("dt_venda_br", ""),
                         data_adquirente=acq_hit.get("dt_br", ""),
                         valor_origem=item_pm.get("valor", 0),
@@ -2719,7 +2904,7 @@ def pagina_montar_dados_adquirentes():
                             "__id_adq": f"ACQ|{acq_hit.get('acq', '')}|{acq_hit.get('idx', '')}",
                             "Origem": f"Pagar.me × {acq_hit.get('acq', 'Adquirente')}",
                             "Cod_Autorizacao": item_pm.get("auth_code", "") or acq_hit.get("auth", ""),
-                            "NSU": item_pm.get("nsu_val", ""),
+                            "NSU": clean_nsu10(item_pm.get("nsu_val", "")),
                             "Cartao_Pagarme": item_pm.get("card_csv", ""),
                             "Cartao_Adquirente": acq_hit.get("card", ""),
                             "Data_Pagarme": item_pm.get("dt_venda_br", ""),
@@ -2734,8 +2919,11 @@ def pagina_montar_dados_adquirentes():
                         })
 
                     acq_final = acq_hit["acq"]
-                    auth_final = acq_hit["auth"] if acq_final == "GetNet" else (acq_hit["auth"] or item_pm["auth_code"])
-                    cartao_final = acq_hit["card"] or item_pm["card_csv"]
+                    auth_final = clean_auth(acq_hit.get("auth", ""))
+                    cartao_final = safe_str(acq_hit.get("card", ""))
+                    if not auth_final or not cartao_final:
+                        # A Matriz não substitui o dado oficial da adquirente.
+                        continue
                     ref1_final = acq_hit["cv"] or item_pm["nsu_val"]
                     ref2_final = acq_hit["cv"] or ref1_final
                     doc_final = item_pm["doc_val"] or acq_hit["doc"]
@@ -2863,7 +3051,7 @@ def pagina_montar_dados_adquirentes():
                         "Adquirente_CSV": sobra["acq"],
                         "Data_Venda": sobra["dt_br"],
                         "Cod_Autorizacao": sobra["auth"],
-                        "NSU": sobra["cv"],
+                        "NSU": clean_nsu10(sobra.get("cv", "")),
                         "Cartao": sobra["card"],
                         "Bandeira": sobra["brand_norm"],
                         "Valor": round(sobra["val"], 2),
@@ -2973,11 +3161,11 @@ def pagina_montar_dados_adquirentes():
                 campos_corrigiveis=lambda row: (
                     (["Autorização adquirente", "NSU adquirente", "Cartão adquirente", "Data adquirente", "Bandeira adquirente", "Parcelas adquirente", "Valor PayGo"]
                      if row.get("__id_adq") else
-                     ["Autorização PayGo", "NSU PayGo", "Cartão PayGo", "Data PayGo", "Valor PayGo", "Bandeira PayGo", "Parcelas PayGo"])
+                     ["Cartão PayGo", "Data PayGo", "Valor PayGo", "Bandeira PayGo", "Parcelas PayGo"])
                     if str(row.get("__id", "")).startswith("PAYGO|") else
                     ((["Autorização adquirente", "NSU adquirente", "Cartão adquirente", "Data adquirente", "Bandeira adquirente", "Parcelas adquirente", "Valor Pagar.me"]
                       if row.get("__id_adq") else
-                      ["Autorização Pagar.me", "NSU Pagar.me", "Cartão Pagar.me", "Data Pagar.me", "Valor Pagar.me", "Bandeira Pagar.me", "Parcelas Pagar.me"])
+                      ["Autorização Pagar.me", "Data Pagar.me", "Valor Pagar.me", "Bandeira Pagar.me", "Parcelas Pagar.me"])
                      if str(row.get("__id", "")).startswith("PAGARME|") else
                      (["Autorização adquirente", "NSU adquirente", "Cartão adquirente", "Data adquirente", "Valor adquirente", "Bandeira adquirente", "Parcelas adquirente"]
                       if str(row.get("__id", "")).startswith("ACQ|") else []))
@@ -3028,7 +3216,7 @@ def pagina_montar_dados_adquirentes():
                 column_config={
                     "ID SAP Correto": st.column_config.TextColumn(
                         "ID SAP Correto",
-                        help="Digite o código Cliente exatamente como consta na Base ID SAP (.xlsx ou .csv).",
+                        help="Digite o código Cliente da Base ID SAP. Ao reprocessar, o SAP, nome, documento e dados cadastrais serão gravados automaticamente no novo XLSM.",
                         max_chars=20,
                     )
                 },
@@ -3109,7 +3297,7 @@ def pagina_montar_dados_adquirentes():
                             f"Relatorio_Semanal_{resultado_montagem.get('periodo_inicio', '')}_corrigido.xlsm",
                             novo_xlsm, "application/vnd.ms-excel.sheet.macroEnabled.12",
                         )
-                        st.success("IDs SAP aplicados e XLSM reprocessado. Confira se ainda existe algum registro com 800921.")
+                        st.success("IDs SAP validados na Base ID SAP, aplicados às linhas correspondentes e gravados no XLSM reprocessado. Confira se ainda existe algum registro com 800921.")
                         st.rerun()
 
             if len(gerar_alertas_id_800921(resultado_montagem.get("df_novos", pd.DataFrame()))) > 0:
