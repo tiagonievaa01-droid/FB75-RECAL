@@ -1163,6 +1163,129 @@ def _resumo_arquivo_equals(rotulo: str, arquivos) -> bool:
     return True
 
 
+def _montar_tabela_dinamica_equals_adquirente_bandeira(conciliados_rows, divergencias_abertas):
+    """Monta um resumo exclusivamente visual, agrupado por adquirente e bandeira."""
+    colunas_saida = [
+        "Adquirente", "Bandeira", "Transações conciliadas", "Linhas Equals",
+        "Valor conciliado (R$)", "Divergências abertas", "Valor em divergência (R$)",
+    ]
+
+    def preparar_registros(registros):
+        df = pd.DataFrame(registros or [])
+        if df.empty:
+            return pd.DataFrame(columns=[
+                "Adquirente", "Bandeira", "Valor_num", "Linhas_num"
+            ])
+
+        def numero_seguro(valor):
+            if valor is None or pd.isna(valor):
+                return 0.0
+            try:
+                return float(valor)
+            except (TypeError, ValueError):
+                try:
+                    return float(_parse_brl_float(valor) or 0.0)
+                except Exception:
+                    return 0.0
+
+        def normalizar_adquirente(valor):
+            texto = _safe_str(valor)
+            chave = _norm_text(texto)
+            if "GETNET" in chave:
+                return "GetNet"
+            if "STONE" in chave:
+                return "Stone"
+            if "PAGARME" in chave or "PAGAR ME" in chave or "PAGAR.ME" in chave:
+                return "Pagar.me Filiais"
+            return texto or "Não identificada"
+
+        df["Adquirente"] = df.get("Adquirente", pd.Series(index=df.index, dtype="object")).map(normalizar_adquirente)
+        df["Bandeira"] = (
+            df.get("Bandeira", pd.Series(index=df.index, dtype="object"))
+            .fillna("").astype(str).str.strip().replace("", "Não identificada")
+        )
+        df["Valor_num"] = df.get("Valor", pd.Series(0, index=df.index)).map(numero_seguro)
+        df["Linhas_num"] = pd.to_numeric(
+            df.get("Linhas_Equals", pd.Series(0, index=df.index)), errors="coerce"
+        ).fillna(0)
+        return df[["Adquirente", "Bandeira", "Valor_num", "Linhas_num"]]
+
+    df_ok = preparar_registros(conciliados_rows)
+    df_div = preparar_registros(divergencias_abertas)
+
+    if df_ok.empty and df_div.empty:
+        return pd.DataFrame(columns=colunas_saida)
+
+    if not df_ok.empty:
+        resumo_ok = (
+            df_ok.groupby(["Adquirente", "Bandeira"], dropna=False)
+            .agg(
+                **{
+                    "Transações conciliadas": ("Valor_num", "size"),
+                    "Linhas Equals": ("Linhas_num", "sum"),
+                    "Valor conciliado (R$)": ("Valor_num", "sum"),
+                }
+            )
+        )
+    else:
+        resumo_ok = pd.DataFrame(columns=[
+            "Transações conciliadas", "Linhas Equals", "Valor conciliado (R$)"
+        ], index=pd.MultiIndex.from_arrays([[], []], names=["Adquirente", "Bandeira"]))
+
+    if not df_div.empty:
+        resumo_div = (
+            df_div.groupby(["Adquirente", "Bandeira"], dropna=False)
+            .agg(
+                **{
+                    "Divergências abertas": ("Valor_num", "size"),
+                    "Valor em divergência (R$)": ("Valor_num", "sum"),
+                }
+            )
+        )
+    else:
+        resumo_div = pd.DataFrame(columns=[
+            "Divergências abertas", "Valor em divergência (R$)"
+        ], index=pd.MultiIndex.from_arrays([[], []], names=["Adquirente", "Bandeira"]))
+
+    resumo = resumo_ok.join(resumo_div, how="outer").reset_index()
+    colunas_numericas = [
+        "Transações conciliadas", "Linhas Equals", "Valor conciliado (R$)",
+        "Divergências abertas", "Valor em divergência (R$)",
+    ]
+    for coluna in colunas_numericas:
+        if coluna not in resumo:
+            resumo[coluna] = 0
+        resumo[coluna] = pd.to_numeric(resumo[coluna], errors="coerce").fillna(0)
+    resumo["Transações conciliadas"] = resumo["Transações conciliadas"].astype(int)
+    resumo["Linhas Equals"] = resumo["Linhas Equals"].astype(int)
+    resumo["Divergências abertas"] = resumo["Divergências abertas"].astype(int)
+
+    # Linhas de detalhe por bandeira, subtotal por adquirente e total geral.
+    linhas_tabela = []
+    for adquirente in sorted(resumo["Adquirente"].astype(str).unique()):
+        grupo = resumo[resumo["Adquirente"].astype(str) == adquirente].sort_values("Bandeira")
+        for _, item in grupo.iterrows():
+            linhas_tabela.append({
+                "Adquirente": adquirente,
+                "Bandeira": str(item["Bandeira"]),
+                **{coluna: int(item[coluna]) if coluna in ("Transações conciliadas", "Linhas Equals", "Divergências abertas") else float(item[coluna]) for coluna in colunas_numericas},
+            })
+        subtotal = {coluna: grupo[coluna].sum() for coluna in colunas_numericas}
+        linhas_tabela.append({
+            "Adquirente": adquirente,
+            "Bandeira": "TOTAL ADQUIRENTE",
+            **{coluna: int(subtotal[coluna]) if coluna in ("Transações conciliadas", "Linhas Equals", "Divergências abertas") else float(subtotal[coluna]) for coluna in colunas_numericas},
+        })
+
+    total = {coluna: resumo[coluna].sum() for coluna in colunas_numericas}
+    linhas_tabela.append({
+        "Adquirente": "TOTAL GERAL",
+        "Bandeira": "—",
+        **{coluna: int(total[coluna]) if coluna in ("Transações conciliadas", "Linhas Equals", "Divergências abertas") else float(total[coluna]) for coluna in colunas_numericas},
+    })
+    return pd.DataFrame(linhas_tabela, columns=colunas_saida)
+
+
 # ============================================================================
 # RENDERIZAÇÃO DA PÁGINA — VALIDAÇÃO DOS ARQUIVOS EQUALS
 # ============================================================================
@@ -1697,6 +1820,34 @@ def render_pagina_conciliacao_multibase():
         k2.metric("100% Conciliados", f"{resultado_mb['qtd_ok']} / {total_eq} ({resultado_mb['perc_ok']:.1f}%)")
         k3.metric("Valor Total Equals", f"R$ {resultado_mb['val_total_eq']:,.2f}")
         k4.metric("Divergências em aberto", f"{qtd_div_ativas}")
+
+        # Visão gerencial em formato de tabela dinâmica: adquirente × bandeira.
+        # Este bloco apenas consolida os dados já produzidos pelo motor de validação.
+        tabela_adquirente_bandeira = _montar_tabela_dinamica_equals_adquirente_bandeira(
+            conciliados_rows, df_div_ativas.to_dict("records") if not df_div_ativas.empty else []
+        )
+        st.markdown("#### Fechamento por adquirente e bandeira")
+        st.caption(
+            "Resumo agrupado por adquirente e bandeira, com quantidade de transações conciliadas, "
+            "linhas de origem Equals, valores conciliados e divergências ainda em aberto. "
+            "Os subtotais são apresentados por adquirente e no total geral."
+        )
+        if not tabela_adquirente_bandeira.empty:
+            cfg = {
+                "Transações conciliadas": st.column_config.NumberColumn("Transações conciliadas", format="%d"),
+                "Linhas Equals": st.column_config.NumberColumn("Linhas Equals", format="%d"),
+                "Valor conciliado (R$)": st.column_config.NumberColumn("Valor conciliado (R$)", format="R$ %.2f"),
+                "Divergências abertas": st.column_config.NumberColumn("Divergências abertas", format="%d"),
+                "Valor em divergência (R$)": st.column_config.NumberColumn("Valor em divergência (R$)", format="R$ %.2f"),
+            }
+            st.dataframe(
+                tabela_adquirente_bandeira,
+                column_config=cfg,
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("Ainda não há dados para montar o fechamento por adquirente e bandeira.")
 
         qtd_div_original = int(resultado_mb.get("qtd_div", 0) or 0)
         ids_divergencias_resultado = (

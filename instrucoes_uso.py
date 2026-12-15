@@ -4,6 +4,8 @@ O botão de download é renderizado na barra lateral para não alterar o layout
 principal de cada módulo.
 """
 
+from pathlib import Path
+
 import streamlit as st
 
 
@@ -98,13 +100,16 @@ PORTAIS OFICIAIS PARA ENVIO MANUAL
    b. Quando a informação correta for conhecida, selecione “Corrigir”, informe o valor correto e reprocesse.
    c. Quando a divergência não exigir alteração, selecione “Justificar” e registre o motivo.
    d. Para motivos repetidos, utilize a seleção em lote e aplique a mesma justificativa aos registros selecionados.
-   e. Justificativas não transformam divergências em conciliações aprovadas. A etapa só é concluída quando os critérios de validação forem atendidos e não houver pendências que impeçam a liberação.
+   e. Justificativas não transformam divergências em conciliações aprovadas. Elas ficam registradas separadamente e não aumentam a quantidade de transações conciliadas.
+   f. Depois de corrigir ou justificar todas as divergências, confira se o painel informa “Nenhuma divergência pendente”.
+   g. Quando todas as divergências restantes estiverem justificadas, clique em “Reprocessar validação e liberar próxima etapa”. O portal executará novamente o cruzamento com os mesmos arquivos.
+   h. Se o reprocessamento não encontrar pendências em aberto e todas as divergências remanescentes estiverem justificadas, a próxima página será liberada com ressalvas registradas para auditoria. Se houver qualquer divergência sem tratamento, o bloqueio será mantido.
 
 4. EXPORTAR O RESULTADO
    a. Após a validação, confira a aba “Transações Validadas” e o relatório de divergências, quando houver.
    b. Baixe “Arquivo Equals Consolidado (.csv)”.
    c. O arquivo reúne todos os dias enviados em um único CSV e mantém a estrutura original das colunas para utilização no SAP.
-   d. Só avance para a próxima etapa quando a página indicar conclusão e liberação do fluxo.
+   d. Só avance para a próxima etapa quando a página indicar conclusão e liberação do fluxo. A liberação pode ocorrer sem divergências originais ou, mediante reprocessamento explícito, com todas as divergências remanescentes justificadas e sem pendências abertas.
 
 RECUPERAÇÃO DOS ARQUIVOS
 Os uploads são registrados pelo mecanismo de recuperação do portal. Se a sessão for interrompida, entre novamente com o mesmo usuário e confira o aviso de recuperação. Os arquivos só poderão ser restaurados se o backup tiver sido confirmado no Supabase antes da interrupção.
@@ -308,10 +313,55 @@ O CSV é o arquivo destinado à carga no SAP e já contém a Atribuição como t
 }
 
 
+SHAREPOINT_MANUAIS_EQUALS_URL = (
+    "https://sinimplante.sharepoint.com/:f:/s/Financeiro/"
+    "IgBRH_bG5HNCTpDOqP-8ArPcAVexpJa-UjxOi9iDqtm9jWA?e=8mWby2"
+)
+
+
 def renderizar_botao_instrucoes(chave_pagina: str) -> None:
-    """Adiciona o download do guia da página atual à barra lateral."""
+    """Renderiza o manual PDF demonstrativo e a pasta de manuais para a página Equals.
+
+    As demais páginas preservam o comportamento anterior de download do TXT.
+    """
     dados = _INSTRUCOES.get(chave_pagina)
     if not dados:
+        return
+
+    if chave_pagina == "validacao_equals":
+        caminho_pdf = Path(__file__).resolve().parent / "manuais" / "Manual_Validacao_Equals_Demonstrativo.pdf"
+        col_pdf, col_sharepoint = st.columns([1, 1], gap="small")
+        with col_pdf:
+            if caminho_pdf.is_file():
+                st.download_button(
+                    label="📘 Baixar manual PDF demonstrativo",
+                    data=caminho_pdf.read_bytes(),
+                    file_name="Manual_Validacao_Equals_Demonstrativo.pdf",
+                    mime="application/pdf",
+                    help="Baixe a versão demonstrativa do passo a passo da Validação Equals.",
+                    use_container_width=True,
+                    key="download_manual_pdf_validacao_equals",
+                )
+            else:
+                st.warning("O PDF demonstrativo não foi localizado na pasta manuais do projeto.")
+        with col_sharepoint:
+            if hasattr(st, "link_button"):
+                st.link_button(
+                    "📂 Abrir pasta de manuais no SharePoint",
+                    url=SHAREPOINT_MANUAIS_EQUALS_URL,
+                    help="Abre a pasta compartilhada indicada para armazenar os manuais S.I.N.",
+                    use_container_width=True,
+                )
+            else:
+                st.markdown(
+                    f'<a href="{SHAREPOINT_MANUAIS_EQUALS_URL}" target="_blank" '
+                    'rel="noopener noreferrer">📂 Abrir pasta de manuais no SharePoint</a>',
+                    unsafe_allow_html=True,
+                )
+        st.caption(
+            "Manual demonstrativo v0.1. O botão do SharePoint abre a pasta de destino; "
+            "após publicar o PDF aprovado, o link poderá ser substituído pelo endereço direto do documento."
+        )
         return
 
     st.download_button(

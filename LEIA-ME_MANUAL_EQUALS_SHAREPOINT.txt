@@ -1,0 +1,37 @@
+S.I.N. PORTAL CAR - MANUAL DEMONSTRATIVO DA VALIDACAO EQUALS
+
+CONTEUDO DO PACOTE
+- instrucoes_uso.py
+- manuais/Manual_Validacao_Equals_Demonstrativo.pdf
+
+INSTALACAO
+1. Abra a pasta raiz do projeto FB75-RECAL no GitHub/Codespaces.
+2. Substitua o arquivo instrucoes_uso.py existente pelo arquivo deste pacote.
+3. Copie a pasta manuais para a raiz do projeto, mantendo o nome e o caminho:
+   manuais/Manual_Validacao_Equals_Demonstrativo.pdf
+4. Reinicie/atualize o Streamlit.
+
+O QUE MUDA
+- Na pagina Validação Equals, o controle de instrucoes passa a apresentar:
+  a) Baixar manual PDF demonstrativo.
+  b) Abrir pasta de manuais no SharePoint.
+- O segundo botao usa o link de pasta fornecido pelo usuario.
+- As demais paginas continuam com o comportamento anterior de baixar o TXT.
+- A pagina pages/2_Conciliacao_Multi_Base.py e o app.py nao precisam ser substituidos.
+
+IMPORTANTE SOBRE O SHAREPOINT
+O link fornecido aponta para uma PASTA compartilhada, nao para um arquivo PDF especifico.
+O botao do portal abre essa pasta. O PDF demonstrativo deve ser enviado manualmente para
+ela, pois esta atualizacao nao faz upload remoto para o SharePoint.
+Quando o PDF definitivo estiver publicado, copie o link direto do ARQUIVO PDF e envie-o
+para que o botao possa abrir o documento diretamente em uma nova aba.
+
+STATUS DO DOCUMENTO
+O PDF e uma versao demonstrativa v0.1, criada com o manual de marca S.I.N. e com base
+no funcionamento da pagina identificado no codigo. Ele nao substitui procedimento
+formal aprovado. Revise o conteudo com a equipe responsavel antes de publicar como
+manual oficial.
+
+ESCOPO PRESERVADO
+Nenhuma regra do motor Equals, cruzamento, correcoes, justificativas, reprocessamento,
+liberacao sequencial, pagina de montagem ou app.py foi alterada neste pacote.
