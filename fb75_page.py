@@ -23,6 +23,7 @@ from recuperacao_execucao import (
 
 # No topo do fb75_page.py (junto aos imports):
 from relatorio_fb75_sin import renderizar_central_relatorios_fb75
+from historico_fb75 import consultar_historico_fb75, registrar_historico_fb75, renderizar_historico_fb75
 
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 
@@ -1404,8 +1405,14 @@ else:
 
     consumir_reprocessamento("fb75")
     excel = pd.ExcelFile(io.BytesIO(arquivo_xlsm.getvalue()))
-    idx_padrao = next((i for i, nome in enumerate(excel.sheet_names) if normalizar_chave_coluna(nome) == "DADOS ADQUIRENTES"), 0)
-    aba_selecionada = st.selectbox("Aba de origem no Excel", excel.sheet_names, index=idx_padrao, key="fb75_aba_origem")
+    aba_selecionada = next(
+        (nome for nome in excel.sheet_names if normalizar_chave_coluna(nome) == "DADOS ADQUIRENTES"),
+        None,
+    )
+    if not aba_selecionada:
+        st.error("O Relatório Semanal Consolidado não contém a aba obrigatória Dados_Adquirentes.")
+        st.stop()
+    st.caption("Aba de origem fixa: **Dados_Adquirentes**.")
     df_adq = carregar_aba_com_cabecalho(io.BytesIO(arquivo_xlsm.getvalue()), aba_selecionada)
     df_adq_para_auditoria = df_adq.copy()
     df_csv_raw = carregar_csv_inteligente(io.BytesIO(arquivo_csv.getvalue()))
@@ -1446,6 +1453,25 @@ else:
         salvar_contexto_execucao({"fb75_periodo_inicio": data_inicial.isoformat(), "fb75_periodo_fim": data_final.isoformat()})
     except Exception:
         pass
+
+    # Consulta histórica independente da sessão corrente. Ao selecionar uma semana
+    # anterior, exibe a validação já salva em modo somente leitura.
+    historicos_fb75_periodo = []
+    try:
+        historicos_fb75_periodo = consultar_historico_fb75(data_inicial, data_final)
+        if historicos_fb75_periodo:
+            renderizar_historico_fb75(historicos_fb75_periodo)
+        periodo_fora_dos_arquivos = (
+            data_inicial < data_padrao_ini or data_final > data_padrao_fim
+        )
+        if not manual_mode and periodo_fora_dos_arquivos:
+            if historicos_fb75_periodo:
+                st.info("O período selecionado possui validação histórica. Esta consulta é somente leitura e não libera um novo robô. Para reprocessar, use Limpar tudo e carregue os arquivos originais dessa semana.")
+            else:
+                st.warning("Não há histórico FB75 salvo para este período. Para validar uma semana anterior, clique em Limpar tudo e carregue o XLSM e o CSV Equals originais daquela semana. Os arquivos da semana atual não serão cruzados com datas antigas.")
+            st.stop()
+    except Exception as exc:
+        st.warning(f"Histórico FB75 indisponível nesta implantação: {exc}. A validação atual continua normalmente; execute o SQL de histórico para habilitar consultas de semanas anteriores.")
 
     cols_xlsm_list = list(df_adq.columns)
     col_xlsm_adquirente = encontrar_coluna_xlsm(cols_xlsm_list, ["ADQUIRENTE"])
@@ -1697,6 +1723,21 @@ else:
         data_inicial.isoformat(), data_final.isoformat(), obter_correcoes("fb75"),
     )
     fb75_100 = len(df_ok) > 0 and df_div.empty
+    try:
+        token_salvo = st.session_state.get("fb75_historico_ultimo_token")
+        if token_salvo != fb75_token:
+            registrar_historico_fb75(
+                run_token=fb75_token,
+                data_inicio=data_inicial,
+                data_fim=data_final,
+                usuario=usuario_portal,
+                df_ok=df_ok,
+                df_div=df_div,
+            )
+            st.session_state["fb75_historico_ultimo_token"] = fb75_token
+            st.caption("☁️ Resultado da validação FB75 registrado no histórico do período.")
+    except Exception as exc:
+        st.warning(f"Não foi possível salvar o histórico FB75 no Supabase: {exc}. A validação atual continua disponível nesta sessão.")
     registrar_etapa(
         "fb75", fb75_100,
         detalhe=(f"{len(df_ok)} venda(s) conciliada(s) exatamente no período {data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}." if fb75_100 else f"{len(df_div)} divergência(s) em {len(df_ok) + len(df_div)} venda(s) avaliadas. A liberação exige 100% e zero divergências."),

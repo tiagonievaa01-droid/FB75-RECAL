@@ -1,0 +1,106 @@
+S.I.N. PORTAL CAR — AJUSTES DA PÁGINA LANÇAMENTO SAP (FB75)
+Data do pacote: 15/12/2026
+
+OBJETIVO DESTA ATUALIZAÇÃO
+1. Corrigir o NameError causado pela ausência do import hashlib no fechamento da auditoria.
+2. Gerar PDF completo, com todas as linhas e colunas da exportação FBL3N, em páginas sucessivas, sem truncar registros ou campos.
+3. Manter o relatório Excel (.xlsx) com o detalhamento e as abas de conferência/resumo.
+4. Exibir o botão de atualização do Relatório Semanal Consolidado (.xlsm) após a auditoria documental atingir 100%.
+5. Fixar a leitura do XLSM na aba Dados_Adquirentes, sem perguntar ao operador qual aba utilizar.
+6. Salvar cada validação FB75 no histórico persistente do Supabase, para consulta somente leitura ao selecionar semanas anteriores.
+
+ARQUIVOS DO PACOTE
+- fb75_page.py                         (substituir na raiz do projeto)
+- relatorio_fb75_sin.py                (substituir na raiz do projeto)
+- historico_fb75.py                    (novo arquivo na raiz do projeto)
+- supabase/historico_validacoes_fb75.sql (novo SQL na pasta supabase)
+
+NÃO SUBSTITUIR / NÃO ALTERAR
+- app.py
+- pages/2_Conciliacao_Multi_Base.py (Validação Equals)
+- pages/3_Validacao_Baixa_FBL3N_FBL5N.py
+- o gerador VBScript / função gerar_script_vbs
+- demais módulos e páginas não listados no pacote
+
+PASSO 1 — ATUALIZAR O REPOSITÓRIO GITHUB
+1. Faça um backup da versão atualmente publicada.
+2. Na raiz do repositório FB75-RECAL-main, substitua fb75_page.py.
+3. Na mesma raiz, substitua relatorio_fb75_sin.py.
+4. Na mesma raiz, adicione o novo historico_fb75.py.
+5. Dentro da pasta supabase, adicione historico_validacoes_fb75.sql.
+6. Não apague nem substitua outros arquivos.
+7. Faça commit e push para o branch usado pelo Streamlit Cloud.
+
+PASSO 2 — CRIAR A TABELA DE HISTÓRICO NO SUPABASE (UMA ÚNICA VEZ)
+1. Entre no Dashboard do projeto Supabase usado pelo Portal CAR.
+2. Abra SQL Editor.
+3. Selecione New query.
+4. Abra o arquivo supabase/historico_validacoes_fb75.sql deste pacote.
+5. Copie todo o conteúdo, cole no SQL Editor e clique em Run.
+6. Confirme que a tabela public.historico_validacoes_fb75 foi criada sem erro.
+
+O SQL habilita Row Level Security (RLS), revoga acesso direto de anon/authenticated e concede acesso ao service_role. O módulo do portal usa o backend para gravar/consultar o histórico.
+
+PASSO 3 — CONFIGURAR A CHAVE PRIVADA NO STREAMLIT CLOUD
+1. Abra o Streamlit Community Cloud.
+2. Entre em Manage app > Settings > Secrets.
+3. Preserve todas as configurações atuais de [auth] e [supabase]. NÃO substitua a chave atual do aplicativo.
+4. Dentro da seção [supabase] já existente, acrescente a propriedade service_role_key com a chave privada de servidor do projeto Supabase.
+
+Exemplo estrutural (não copie os valores de exemplo):
+
+[supabase]
+url = "https://SEU-PROJETO.supabase.co"
+key = "CHAVE_QUE_O_PORTAL_JA_UTILIZA"
+service_role_key = "CHAVE_PRIVADA_SERVICE_ROLE_DO_SERVIDOR"
+
+Se a seção [supabase] já existir, apenas acrescente service_role_key dentro dela. Não crie uma segunda seção [supabase].
+
+ALTERNATIVA: configurar a variável privada de ambiente SUPABASE_SERVICE_ROLE_KEY no ambiente do servidor.
+
+SEGURANÇA:
+- Nunca coloque a service_role_key no GitHub, em arquivos .py, HTML, JavaScript ou no navegador.
+- Nunca envie a chave por chat ou e-mail.
+- A chave deve existir somente nos Secrets/ambiente privado do servidor Streamlit.
+- Não publique o conteúdo de Secrets em screenshots ou logs.
+
+PASSO 4 — REINICIAR E VALIDAR
+1. Salve os Secrets.
+2. No Streamlit Cloud, reinicie/republique o aplicativo, se o deploy não reiniciar automaticamente após o push.
+3. Entre no Portal CAR com seu usuário normal.
+4. Abra Lançamento SAP (FB75).
+5. Confirme que o XLSM usa automaticamente a aba Dados_Adquirentes, sem seletor de aba.
+6. Faça uma validação de um período atual. Quando o Supabase estiver configurado, a página deverá mostrar a confirmação de que o resultado FB75 foi registrado no histórico do período.
+7. Selecione no calendário o intervalo exato de uma semana anterior que já tenha sido gravada no novo histórico. O portal deverá exibir a validação como histórico somente leitura, sem liberar novamente o robô.
+8. Confira o PDF e o XLSX da auditoria pós-execução e, quando a auditoria documental atingir 100%, o botão para atualizar o XLSM.
+
+COMO FUNCIONA O HISTÓRICO DE SEMANAS ANTERIORES
+- Cada validação salva um snapshot do período exato, do usuário, da quantidade aprovada, divergências, valor, parcelas e tabelas de registros aprovados/divergentes.
+- Ao selecionar o mesmo período inicial e final, a página consulta o Supabase e apresenta a validação em modo somente leitura.
+- Histórico não libera nem executa o robô novamente.
+- Para reprocessar uma semana antiga, use Limpar tudo desta página e carregue os arquivos originais daquela semana. Não cruze arquivos da semana atual com datas antigas.
+
+IMPORTANTE SOBRE SEMANAS JÁ VALIDADAS ANTES DESTE RECURSO
+A tabela nova começa a registrar os resultados depois que o SQL e a chave privada estiverem configurados e a versão atualizada estiver publicada. Uma validação antiga que nunca foi gravada com o detalhe das linhas não pode ser reconstruída automaticamente apenas pela data. Se a semana anterior não aparecer no histórico, será necessário carregar uma vez os arquivos originais daquela semana e executar a validação para registrar o snapshot. Depois disso, a consulta histórica ficará disponível.
+
+REGRAS PRESERVADAS
+- A Validação Equals permanece intacta.
+- A leitura do XLSM na FB75 é fixa na aba Dados_Adquirentes.
+- O valor total de cada venda deve corresponder exatamente até o centavo.
+- A classificação do XLSM pós-auditoria usa o ID SAP do cliente na coluna SAP: prefixo 3 = Crédito Internacional; demais IDs válidos = Crédito Manual.
+- A alteração pós-FB75 afeta somente a coluna STATUS das linhas confirmadas por log e FBL3N; macros/VBA e demais colunas são preservadas.
+- O gerador VBScript não foi alterado.
+- O PDF inclui a exportação FBL3N completa, com paginação e todos os campos; o XLSX continua disponível para análise.
+
+TESTES LOCAIS EXECUTADOS NESTE PACOTE
+- Compilação Python de fb75_page.py, relatorio_fb75_sin.py e historico_fb75.py.
+- PDF sintético com 137 linhas e 11 colunas: verificada inclusão da primeira/última linha e de campos além das primeiras oito colunas; relatório renderizado em múltiplas páginas.
+- Serialização/consulta do histórico com chamadas Supabase simuladas.
+- Verificação estática da aba fixa Dados_Adquirentes e integração do histórico.
+- Testes anteriores do módulo de relatório: correspondência exata aprovada; diferença de R$ 0,01 rejeitada; regra de status; preservação do projeto VBA.
+
+LIMITES QUE EXIGEM TESTE NO AMBIENTE REAL
+- A conexão real do portal com Supabase depende da execução do SQL e configuração da chave privada.
+- O histórico antigo que não foi persistido não é retroativamente criado.
+- A captura/armazenamento automático no SharePoint depende de integração Microsoft Graph, que não é fornecida por este pacote.
+- A versão precisa ser confirmada no Streamlit Cloud com usuário e arquivos reais após o deploy.
