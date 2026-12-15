@@ -1,0 +1,28 @@
+S.I.N. PORTAL CAR — AJUSTE DA PÁGINA VALIDAÇÃO EQUALS
+
+ARQUIVOS PARA SUBSTITUIÇÃO
+1. pages/2_Conciliacao_Multi_Base.py
+2. instrucoes_uso.py
+
+O QUE FOI AJUSTADO
+- Incluído o botão “Reprocessar validação e liberar próxima etapa”.
+- O botão só aparece quando todas as divergências do resultado atual receberam justificativa e não há divergências em aberto.
+- Ao clicar, a página executa novamente o cruzamento com os mesmos arquivos Equals, XLSM e adquirentes.
+- Se o reprocessamento concluir sem pendências abertas e as justificativas continuarem correspondendo às divergências do resultado, a etapa seguinte será liberada com ressalvas registradas.
+- A liberação com justificativas fica registrada separadamente no fluxo; as divergências continuam identificadas como justificadas e não são somadas às transações conciliadas.
+- Se houver qualquer divergência sem justificativa, a próxima página permanece bloqueada.
+- O critério original de liberação automática — 100% conciliado e zero divergências — foi preservado.
+- O manual de instruções da Validação Equals foi atualizado para explicar o novo botão.
+
+PRESERVAÇÃO
+- Nenhuma alteração no app.py.
+- Nenhuma alteração nos motores de cruzamento, critérios de comparação, geração do CSV, uploads automáticos ou recuperação das bases.
+- Nenhuma outra página foi modificada.
+
+VALIDAÇÃO TÉCNICA EXECUTADA
+- Compilação sintática com py_compile: aprovada para os dois arquivos.
+- Checagens estáticas: botão, callback de reprocessamento, exigência de justificativas para todas as divergências, ausência de pendências, confirmação explícita e trilha de auditoria presentes.
+- Não foi executado teste integrado no Streamlit/Supabase da empresa nem validação com nova carga real de arquivos.
+
+INSTALAÇÃO
+Substitua os dois arquivos nos caminhos indicados acima. Não substitua o app.py nem os demais módulos.

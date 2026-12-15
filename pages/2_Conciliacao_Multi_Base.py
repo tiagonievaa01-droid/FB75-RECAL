@@ -14,7 +14,7 @@ import streamlit as st
 from instrucoes_uso import renderizar_botao_instrucoes
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar, renderizar_rodape_sin
-from tratamento_divergencias import renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento
+from tratamento_divergencias import renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento, ids_justificados
 from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
 from recuperacao_execucao import (
     registrar_upload, iniciar_etapa, salvar_artefato, renderizar_aviso_recuperacao,
@@ -1127,6 +1127,13 @@ def _reutilizar_bases_montagem_equals() -> None:
             st.session_state.pop(chave, None)
 
 
+def _solicitar_reprocessamento_equals_com_justificativas() -> None:
+    """Solicita nova leitura das mesmas bases antes de liberar a próxima etapa com ressalvas."""
+    st.session_state["validacao_equals_reprocessamento_justificativas_pendente"] = True
+    st.session_state["validacao_equals_force_reprocess"] = True
+    st.session_state.pop("validacao_equals_reprocessamento_justificativas_token", None)
+
+
 def _recuperar_arquivo_da_montagem(chave: str, aceitar_multiplos: bool = False):
     """Recupera um upload oficial da etapa Montagem pela persistência ou sessão atual."""
     arquivo = None
@@ -1183,7 +1190,9 @@ def render_pagina_conciliacao_multibase():
         "Critério de conclusão: as transações Equals devem ser conferidas com o XLSM "
         "e com as adquirentes correspondentes. A compilação reúne todos os dias enviados "
         "em um único CSV, sem alterar a ordem ou a estrutura original das colunas. "
-        "A etapa só será liberada quando a validação atingir 100% e não houver divergências pendentes."
+        "A liberação automática exige 100% de conciliação e zero divergências. "
+        "Como alternativa, após justificar todas as divergências remanescentes e confirmar o reprocessamento, "
+        "a próxima etapa poderá ser liberada com ressalvas registradas para auditoria."
     )
 
     # Identifica a execução/semana da Montagem para não recuperar CSV Equals de outra semana.
@@ -1363,6 +1372,12 @@ def render_pagina_conciliacao_multibase():
             st.markdown("[Acessar portal Pagar.me](https://id.pagar.me/signin)")
 
     if st.button("Validar Bases e Compilar CSV Equals", type="primary", key="mb_btn_processar") or botao_retomar_etapa("validacao_equals") or consumir_reprocessamento("validacao_equals"):
+        solicitacao_justificativas_pendente = bool(
+            st.session_state.get("validacao_equals_reprocessamento_justificativas_pendente", False)
+        )
+        if not solicitacao_justificativas_pendente:
+            # Uma nova validação normal exige nova confirmação explícita para avançar com ressalvas.
+            st.session_state.pop("validacao_equals_reprocessamento_justificativas_token", None)
         iniciar_etapa("validacao_equals", "Cruzamento dos extratos Equals com XLSM e adquirentes iniciado.")
         if not f_equals_list:
             st.error("Envie ao menos um arquivo CSV da Equals para iniciar a validação e compilação.")
@@ -1614,6 +1629,13 @@ def render_pagina_conciliacao_multibase():
             val_total_eq = sum(item["valor"] for item in transacoes_equals)
             perc_ok = (qtd_ok / total_eq * 100.0) if total_eq > 0 else 0.0
             stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+            run_token_mb = gerar_token_execucao(
+                [feq.getvalue() for feq in f_equals_list],
+                f_xlsm_mb.getvalue() if f_xlsm_mb else b"",
+                f_getnet_mb.getvalue() if f_getnet_mb else b"",
+                [fp.getvalue() for fp in (f_pagarme_mb or [])],
+                f_stone_mb.getvalue() if f_stone_mb else b"",
+            )
             st.session_state["mb_ultimo_resultado"] = {
                 "total_eq": total_eq,
                 "qtd_ok": qtd_ok,
@@ -1626,14 +1648,21 @@ def render_pagina_conciliacao_multibase():
                 "conciliados_rows": conciliados_rows,
                 "divergencias_rows": divergencias_rows,
                 "stamp": stamp,
-                "run_token": gerar_token_execucao(
-                    [feq.getvalue() for feq in f_equals_list],
-                    f_xlsm_mb.getvalue() if f_xlsm_mb else b"",
-                    f_getnet_mb.getvalue() if f_getnet_mb else b"",
-                    [fp.getvalue() for fp in (f_pagarme_mb or [])],
-                    f_stone_mb.getvalue() if f_stone_mb else b"",
-                ),
+                "run_token": run_token_mb,
             }
+            if solicitacao_justificativas_pendente:
+                decisoes_snapshot = st.session_state.get("validacao_equals_decisoes", {}) or {}
+                ids_resultado_snapshot = [
+                    str(item.get("__id", "")) for item in divergencias_rows if item.get("__id")
+                ]
+                assinatura_justificativas = gerar_token_execucao({
+                    id_item: decisoes_snapshot.get(id_item, {}) for id_item in sorted(ids_resultado_snapshot)
+                })
+                st.session_state["validacao_equals_reprocessamento_justificativas_token"] = {
+                    "run_token": run_token_mb,
+                    "assinatura_justificativas": assinatura_justificativas,
+                }
+                st.session_state["validacao_equals_reprocessamento_justificativas_pendente"] = False
             salvar_artefato(
                 "validacao_equals", "equals_csv_compilado",
                 f"Equals_Consolidado_{stamp}.csv", csv_compilado_bytes, "text/csv",
@@ -1669,10 +1698,58 @@ def render_pagina_conciliacao_multibase():
         k3.metric("Valor Total Equals", f"R$ {resultado_mb['val_total_eq']:,.2f}")
         k4.metric("Divergências em aberto", f"{qtd_div_ativas}")
 
+        qtd_div_original = int(resultado_mb.get("qtd_div", 0) or 0)
+        ids_divergencias_resultado = (
+            set(df_div_out["__id"].astype(str).tolist())
+            if not df_div_out.empty and "__id" in df_div_out.columns else set()
+        )
+        ids_justificados_sessao = ids_justificados("validacao_equals")
+        ids_justificados_resultado = ids_divergencias_resultado & ids_justificados_sessao
+        todas_divergencias_justificadas = (
+            qtd_div_original > 0
+            and len(ids_divergencias_resultado) == qtd_div_original
+            and ids_divergencias_resultado.issubset(ids_justificados_sessao)
+        )
+        decisoes_snapshot_atual = st.session_state.get("validacao_equals_decisoes", {}) or {}
+        assinatura_justificativas_atual = gerar_token_execucao({
+            id_item: decisoes_snapshot_atual.get(id_item, {})
+            for id_item in sorted(ids_divergencias_resultado)
+        })
+        autorizacao_reprocessamento = st.session_state.get(
+            "validacao_equals_reprocessamento_justificativas_token", {}
+        ) or {}
+        reprocessamento_com_justificativas_confirmado = (
+            isinstance(autorizacao_reprocessamento, dict)
+            and autorizacao_reprocessamento.get("run_token") == resultado_mb.get("run_token")
+            and autorizacao_reprocessamento.get("assinatura_justificativas") == assinatura_justificativas_atual
+        )
+        liberar_com_justificativas = (
+            total_eq > 0
+            and qtd_div_original > 0
+            and qtd_div_ativas == 0
+            and todas_divergencias_justificadas
+            and reprocessamento_com_justificativas_confirmado
+            and bool(resultado_mb.get("run_token"))
+        )
+
         if qtd_div_ativas == 0 and total_eq > 0:
             st.success("✅ Nenhuma divergência em aberto. Confira também as justificativas registradas nesta sessão, quando houver.")
         elif qtd_div_ativas > 0:
             st.warning(f"⚠️ Foram encontradas {qtd_div_ativas} divergência(s) em aberto entre Equals, XLSM e adquirentes.")
+
+        if todas_divergencias_justificadas and not liberar_com_justificativas:
+            st.info(
+                f"As {len(ids_justificados_resultado)} divergência(s) do resultado atual estão justificadas. "
+                "Clique abaixo para reprocessar as mesmas bases e solicitar a liberação da próxima página. "
+                "As justificativas permanecerão registradas e não serão contabilizadas como conciliações automáticas."
+            )
+            st.button(
+                "🔄 Reprocessar validação e liberar próxima etapa",
+                type="primary",
+                key="mb_btn_reprocessar_com_justificativas",
+                on_click=_solicitar_reprocessamento_equals_com_justificativas,
+                use_container_width=True,
+            )
 
         st.download_button(
             label=f"⬇️ Baixar Arquivo Equals Consolidado (.csv) — {resultado_mb['linhas_compiladas']} registros",
@@ -1704,28 +1781,65 @@ def render_pagina_conciliacao_multibase():
                 )
             else:
                 st.success("Nenhuma divergência pendente na fila de análise.")
-                st.caption("Para liberar a próxima etapa, o resultado original também precisa ter zero divergências; justificativas não alteram a conciliação.")
+                if qtd_div_original > 0:
+                    st.caption(
+                        "As divergências justificadas continuam identificadas no histórico. "
+                        "A liberação com ressalvas depende do reprocessamento explícito pelo botão acima."
+                    )
 
-        # A sequência só libera a etapa seguinte se o resultado original tiver
-        # zero divergências. Uma justificativa registra ciência, mas não equivale
-        # a uma conciliação 100% sem diferenças.
+        # Caminho normal: 100% conciliado e sem divergências originais.
         equals_100 = (
             total_eq > 0
-            and int(resultado_mb.get("qtd_div", 0)) == 0
+            and qtd_div_original == 0
             and len(conciliados_rows) == total_eq
             and qtd_div_ativas == 0
             and bool(resultado_mb.get("run_token"))
         )
+        etapa_equals_liberada = equals_100 or liberar_com_justificativas
+        if liberar_com_justificativas:
+            decisoes = st.session_state.get("validacao_equals_decisoes", {}) or {}
+            justificativas_auditoria = {
+                id_item: decisoes.get(id_item, {}).get("justificativa", "")
+                for id_item in sorted(ids_divergencias_resultado)
+            }
+            token_fluxo_equals = gerar_token_execucao(
+                resultado_mb.get("run_token"), justificativas_auditoria
+            )
+            detalhe_fluxo_equals = (
+                f"Validação reprocessada; {len(ids_justificados_resultado)} divergência(s) "
+                "mantida(s) como justificadas, sem pendências em aberto. Liberação da etapa seguinte "
+                "confirmada pelo operador, com ressalvas registradas para auditoria."
+            )
+        else:
+            token_fluxo_equals = resultado_mb.get("run_token")
+            detalhe_fluxo_equals = (
+                "Equals, XLSM e adquirentes conciliados sem divergências."
+                if equals_100 else
+                f"Resultado com {qtd_div_original} divergência(s) original(is), "
+                f"das quais {qtd_div_ativas} permanecem em aberto."
+            )
         registrar_etapa(
             "validacao_equals",
-            equals_100,
-            detalhe=("Equals, XLSM e adquirentes conciliados sem divergências." if equals_100 else f"Resultado com {resultado_mb.get('qtd_div', 0)} divergência(s) original(is)."),
-            token=resultado_mb.get("run_token"),
+            etapa_equals_liberada,
+            detalhe=detalhe_fluxo_equals,
+            token=token_fluxo_equals,
         )
         if equals_100:
             st.success("✅ Validação Equals concluída em 100%. Validação de Baixa Automática está liberada.")
+        elif liberar_com_justificativas:
+            st.success(
+                f"✅ Validação reprocessada. A próxima página está liberada com "
+                f"{len(ids_justificados_resultado)} divergência(s) justificadas e registradas."
+            )
+            st.caption(
+                "A liberação com ressalvas não altera o resultado original da conciliação: "
+                "os itens continuam identificados como divergências justificadas, não como transações conciliadas."
+            )
         else:
-            st.warning("🔒 A próxima página permanece bloqueada até o reprocessamento resultar em 100% de conciliação e zero divergências.")
+            st.warning(
+                "🔒 A próxima página permanece bloqueada. Corrija ou justifique todas as divergências "
+                "e, quando não houver pendências em aberto, use o botão de reprocessamento para solicitar a liberação."
+            )
 
 
 # ==============================================================================
