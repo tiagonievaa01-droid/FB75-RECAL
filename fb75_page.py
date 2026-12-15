@@ -3,8 +3,9 @@ import io
 import os
 import re
 import unicodedata
-from datetime import datetime
-from decimal import Decimal
+from datetime import datetime, date
+from decimal import Decimal, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
@@ -12,10 +13,11 @@ from instrucoes_uso import renderizar_botao_instrucoes
 from tratamento_divergencias import (
     renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
-from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
+from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao, invalidar_fluxo_desde
+from historico_relatorio_semanal import periodo_semanal_mes
 from recuperacao_execucao import (
     registrar_upload, iniciar_etapa, salvar_artefato, renderizar_aviso_recuperacao,
-    recuperar_upload_artefato, recuperar_artefato,
+    recuperar_upload_artefato, recuperar_artefato, contexto_execucao, salvar_contexto_execucao, limpar_upload_persistido,
 )
 
 # No topo do fb75_page.py (junto aos imports):
@@ -25,7 +27,7 @@ from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenti
 
 try:
     st.set_page_config(
-        page_title="S.I.N. Implant System | Automação SAP FB75",
+        page_title="S.I.N. Implant System | Lançamento SAP (FB75)",
         page_icon="favicon_sin.png",
         layout="wide",
     )
@@ -47,14 +49,14 @@ exigir_etapa("fb75")
 aplicar_tema_sin()
 
 renderizar_cabecalho_sin(
-    titulo="Automação SAP ECC — Conciliação & Baixa de Cartões (FB75)",
-    subtitulo="Cruzamento <strong>Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv)</strong> com atribuição por previsão de pagamento e trava de semáforo verde",
+    titulo="Lançamento SAP (FB75)",
+    subtitulo="Lançamento do crédito no cadastro do cliente SAP, com a contrapartida de débito na conta do Razão (FBL3N), por bandeira e previsão de pagamento.",
     badge="S.I.N. Implant System • Contas a Receber",
 )
 renderizar_aviso_recuperacao()
 renderizar_botao_instrucoes("fb75")
 renderizar_resumo_operacional(
-    "Carregue a planilha XLSM e o CSV da operadora do mesmo período. Confira o mapeamento automático das colunas e veja quais vendas foram conciliadas; somente os itens aprovados liberam o arquivo para execução no SAP."
+    "O Relatório Semanal Consolidado aprovado na Validação de Baixa Automática e o Arquivo Equals Consolidado são recuperados automaticamente. Selecione o período de vendas, confira o cruzamento e trate todas as divergências. O robô VBScript só é liberado quando 100% dos registros do período estiverem conciliados, sem diferença de nenhum centavo."
 )
 
 
@@ -249,6 +251,101 @@ def limpar_valor_brl(valor) -> float:
         return round(float(texto), 2)
     except ValueError:
         return 0.0
+
+
+def valor_em_centavos(valor) -> int:
+    """Converte valor monetário para centavos inteiros, sem tolerância de arredondamento no batimento."""
+    if valor is None:
+        return 0
+    try:
+        if pd.isna(valor):
+            return 0
+    except Exception:
+        pass
+    if isinstance(valor, (int, float, Decimal)):
+        texto = str(valor).strip()
+    else:
+        texto = str(valor).strip().replace("R$", "").replace("\u00a0", "").replace(" ", "")
+    if not texto:
+        return 0
+    texto = texto.replace("R$", "").replace("\u00a0", "").replace(" ", "")
+    if "," in texto and "." in texto:
+        if texto.rfind(",") > texto.rfind("."):
+            texto = texto.replace(".", "").replace(",", ".")
+        else:
+            texto = texto.replace(",", "")
+    elif "," in texto:
+        texto = texto.replace(",", ".")
+    try:
+        dec = Decimal(texto)
+        return int((dec * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    except Exception:
+        return 0
+
+
+def _agora_sao_paulo() -> datetime:
+    try:
+        return datetime.now(ZoneInfo("America/Sao_Paulo"))
+    except Exception:
+        return datetime.now()
+
+
+def _parse_data_periodo(valor):
+    if valor is None or str(valor).strip() == "":
+        return None
+    try:
+        return datetime.strptime(str(valor).strip(), "%d/%m/%Y").date()
+    except Exception:
+        try:
+            return pd.to_datetime(valor, dayfirst=True, errors="coerce").date()
+        except Exception:
+            return None
+
+
+def _indice_coluna_automatico(colunas: list[str], candidatos: list[str]):
+    norm_cols = [normalizar_chave_coluna(c) for c in colunas]
+    for candidato in candidatos:
+        alvo = normalizar_chave_coluna(candidato)
+        if alvo in norm_cols:
+            return norm_cols.index(alvo)
+    for candidato in candidatos:
+        alvo = normalizar_chave_coluna(candidato)
+        for idx, coluna in enumerate(norm_cols):
+            if alvo and alvo in coluna:
+                return idx
+    return None
+
+
+def _periodo_padrao_fb75(arquivo_xlsm) -> tuple[date, date]:
+    """Sugere a semana identificada no STATUS=Creditar do XLSM; usa FBL5N como fallback."""
+    try:
+        df_ref = carregar_aba_com_cabecalho(arquivo_xlsm, "Dados_Adquirentes")
+        col_data = encontrar_coluna_xlsm(list(df_ref.columns), ["TRANSACAO", "DATA DA VENDA", "DATA VENDA"])
+        col_status = encontrar_coluna_xlsm(list(df_ref.columns), ["STATUS"])
+        col_semana = encontrar_coluna_xlsm(list(df_ref.columns), ["SEMANAS", "SEMANA"])
+        df_semana = df_ref.copy()
+        if col_status:
+            apenas_creditar = df_semana[col_status].apply(normalizar_chave_coluna).eq("CREDITAR")
+            if apenas_creditar.any():
+                df_semana = df_semana.loc[apenas_creditar]
+        if col_data:
+            datas = pd.to_datetime(df_semana[col_data], dayfirst=True, errors="coerce").dropna()
+            if not datas.empty:
+                data_ref = datas.max().date()
+                # SEMANAS é a marca de origem do relatório. A função central do projeto
+                # expande a data para a semana de segunda a domingo correspondente.
+                return periodo_semanal_mes(data_ref)[:2]
+    except Exception:
+        pass
+
+    resultado_baixa = st.session_state.get("validacao_baixa_auto_ultimo_resultado", {}) or {}
+    inicio = _parse_data_periodo(resultado_baixa.get("data_ini"))
+    fim = _parse_data_periodo(resultado_baixa.get("data_fim"))
+    if inicio and fim and inicio <= fim:
+        return inicio, fim
+
+    hoje = _agora_sao_paulo().date()
+    return periodo_semanal_mes(hoje)[:2]
 
 
 def formatar_valor_brl(valor: float) -> str:
@@ -963,20 +1060,78 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
     return "\r\n".join(linhas).encode("cp1252", errors="replace")
 
 
+# --- IDENTIFICAÇÃO DO EXECUTOR E CONTROLES DA PÁGINA ---
+usuario_portal = str(st.session_state.get("usuario_logado", "")).strip()
+if not usuario_portal:
+    usuario_portal = "usuário não identificado"
+
+# A limpeza é isolada da etapa FB75: não remove XLSM/CSV gerados nas etapas anteriores.
+contexto_fb75 = contexto_execucao()
+if "fb75_manual_mode" not in st.session_state:
+    st.session_state["fb75_manual_mode"] = bool(contexto_fb75.get("fb75_manual_mode", False))
+if "fb75_upload_generation" not in st.session_state:
+    st.session_state["fb75_upload_generation"] = int(contexto_fb75.get("fb75_upload_generation", 0) or 0)
+manual_mode = bool(st.session_state.get("fb75_manual_mode", False))
+upload_generation = int(st.session_state.get("fb75_upload_generation", 0) or 0)
+
+col_limpar, col_automatico = st.columns([1.5, 2.0])
+with col_limpar:
+    if st.button("🧹 Limpar tudo desta página", key="fb75_limpar_tudo", use_container_width=True):
+        st.session_state["fb75_manual_mode"] = True
+        st.session_state["fb75_upload_generation"] = upload_generation + 1
+        for chave in (
+            "fb75_ultimo_resultado", "fb75_run_token", "fb75_periodo_selecionado",
+            "fb75_manual_xlsm_bytes", "fb75_manual_csv_bytes", "fb75_export_fbl3n",
+            "fb75_print_fbl3n", "fb75_log_upload_signature", "fb75_evidencia_auditoria",
+            "fb75_force_reprocess", "fb75_overrides", "fb75_decisoes",
+        ):
+            st.session_state.pop(chave, None)
+        for chave in list(st.session_state.keys()):
+            if str(chave).startswith(("fb75_periodo_", "fb75_map_", "fb75_fbl3n_")):
+                st.session_state.pop(chave, None)
+        for chave in (
+            "fb75_manual_xlsm_file", "fb75_manual_csv_file", "uploader_logs_fb75_sin",
+            "fb75_fbl3n_export_upload", "fb75_print_fbl3n_upload",
+        ):
+            try:
+                limpar_upload_persistido(chave)
+            except Exception:
+                pass
+        try:
+            salvar_contexto_execucao({"fb75_manual_mode": True, "fb75_upload_generation": upload_generation + 1})
+        except Exception:
+            pass
+        invalidar_fluxo_desde("fb75")
+        st.rerun()
+with col_automatico:
+    if manual_mode and st.button("↩ Reutilizar arquivos automáticos das etapas anteriores", key="fb75_reutilizar_automaticos", use_container_width=True):
+        st.session_state["fb75_manual_mode"] = False
+        st.session_state["fb75_upload_generation"] = upload_generation + 1
+        for chave in ("fb75_ultimo_resultado", "fb75_periodo_selecionado"):
+            st.session_state.pop(chave, None)
+        try:
+            salvar_contexto_execucao({"fb75_manual_mode": False, "fb75_upload_generation": upload_generation + 1})
+        except Exception:
+            pass
+        st.rerun()
+
 # --- BARRA LATERAL ---
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
-    aplicar_tema_sin()    
-
+    aplicar_tema_sin()
     st.markdown("---")
     st.markdown("### ⚙️ Parâmetros SAP ECC")
-    empresa = st.text_input("Empresa", value="1000")
-    filtro_status = st.text_input("Filtrar coluna STATUS por", value="Creditar")
-    apenas_confirmadas = st.checkbox("Exigir STATUS TRANSACAO = Confirmada", value=True)
+    empresa = st.text_input("Empresa", value="1000", key="fb75_empresa")
+    filtro_status = "Creditar"
+    st.caption("Status elegível para o robô: **Creditar**. Os demais status do XLSM permanecem fora da execução.")
+    apenas_confirmadas = st.checkbox(
+        "Exigir STATUS TRANSACAO = Confirmada", value=True, key="fb75_apenas_confirmadas"
+    )
     modo_acao = st.radio(
-        "Ação após Bola Verde",
+        "Ação após semáforo verde",
         ["Gravar definitivo (Ctrl+S)", "Pré-editar (conferência)"],
+        key="fb75_modo_acao",
     )
     st.markdown("---")
     st.caption("S.I.N. Implant System\nAutomação Contas a Receber")
@@ -984,102 +1139,190 @@ with st.sidebar:
 # --- DE-PARA FBL3N ---
 with st.expander("🏦 Contas do Razão (FBL3N) por Bandeira", expanded=False):
     df_de_para = st.data_editor(
-        pd.DataFrame(
-            [
-                {"BANDEIRA": "AMEX", "CONTA_RAZAO": "112023"},
-                {"BANDEIRA": "VISA", "CONTA_RAZAO": "112025"},
-                {"BANDEIRA": "MASTER", "CONTA_RAZAO": "112026"},
-                {"BANDEIRA": "ELO", "CONTA_RAZAO": "112028"},
-            ]
-        ),
-        num_rows="dynamic",
-        use_container_width=True,
+        pd.DataFrame([
+            {"BANDEIRA": "AMEX", "CONTA_RAZAO": "112023"},
+            {"BANDEIRA": "VISA", "CONTA_RAZAO": "112025"},
+            {"BANDEIRA": "MASTER", "CONTA_RAZAO": "112026"},
+            {"BANDEIRA": "ELO", "CONTA_RAZAO": "112028"},
+        ]),
+        num_rows="dynamic", use_container_width=True, key="fb75_de_para_editor",
     )
-
 mapa_contas = {
     normalizar_bandeira(r["BANDEIRA"]): normalizar_id_cliente(r["CONTA_RAZAO"])
-    for _, r in df_de_para.iterrows()
-    if normalizar_bandeira(r["BANDEIRA"])
+    for _, r in df_de_para.iterrows() if normalizar_bandeira(r["BANDEIRA"])
 }
 
-# --- CARREGAMENTO DOS DOIS ARQUIVOS ---
+# --- DOIS ARQUIVOS DA EXECUÇÃO ---
+widget_key_xlsm = f"fb75_manual_xlsm_{upload_generation}"
+widget_key_csv = f"fb75_manual_csv_{upload_generation}"
 col_up1, col_up2 = st.columns(2)
 with col_up1:
-    arquivo_xlsm = registrar_upload("fb75", "fb75_xlsm_file", st.file_uploader(
-        "📂 1. Planilha Excel Adquirentes (.xlsm / .xlsx)",
-        type=["xlsx", "xls", "xlsm"], key="fb75_xlsm_file",
-    ))
+    st.markdown("**1. Relatório Semanal Consolidado**")
+    if manual_mode:
+        upload_xlsm_widget = st.file_uploader(
+            "Upload do Relatório Semanal Consolidado (.xlsm)",
+            type=["xlsm", "xlsx"], key=widget_key_xlsm,
+            help=("Arquivo XLSM consolidado da semana, com clientes SAP, vendas, autorizações, bandeiras, parcelas e STATUS. "
+                  "No fluxo normal, a página recupera automaticamente a versão atualizada e aprovada na Validação de Baixa Automática (FBL5N)."),
+        )
+    else:
+        upload_xlsm_widget = None
+        st.caption("XLSM da etapa Montar Dados Adquirentes, atualizado e aprovado na Validação de Baixa Automática (FBL5N).")
+        st.info("Arquivo recuperado automaticamente. Para substituir manualmente, clique em ‘Limpar tudo desta página’. ")
 with col_up2:
-    arquivo_csv = registrar_upload("fb75", "fb75_csv_file", st.file_uploader(
-        "📄 2. Arquivo CSV da Operadora (.csv)",
-        type=["csv"], key="fb75_csv_file",
-    ))
+    st.markdown("**2. Arquivo Equals Consolidado**")
+    if manual_mode:
+        upload_csv_widget = st.file_uploader(
+            "Upload do Arquivo Equals Consolidado (.csv)",
+            type=["csv"], key=widget_key_csv,
+            help=("Arquivo CSV consolidado pela página Validação Equals, que reúne os CSVs diários usados no cruzamento. "
+                  "Origem/manual: Z:\\Relatorios_SAP\\Conciliadora\\Venda (em Home Office, conecte a VPN corporativa). "
+                  "No fluxo normal, o arquivo Equals_Consolidado é recuperado automaticamente do artefato equals_csv_compilado."),
+        )
+        st.caption(r"Pasta de origem manual: `Z:\Relatorios_SAP\Conciliadora\Venda` • Home Office: conecte a VPN corporativa.")
+    else:
+        upload_csv_widget = None
+        st.caption("CSV compilado pela página Validação Equals, recuperado automaticamente do artefato equals_csv_compilado.")
+        st.caption(r"Origem dos CSVs diários: `Z:\Relatorios_SAP\Conciliadora\Venda` • Home Office: VPN corporativa.")
 
-if not arquivo_xlsm:
-    try:
-        arquivo_xlsm = recuperar_upload_artefato("baixa_automatica_xlsm")
-    except Exception:
-        arquivo_xlsm = None
+# Uploads manuais só substituem os artefatos automáticos quando selecionados pelo operador.
+if upload_xlsm_widget is not None:
+    arquivo_xlsm = registrar_upload("fb75", "fb75_manual_xlsm_file", upload_xlsm_widget)
+else:
+    arquivo_xlsm = None
+if upload_csv_widget is not None:
+    arquivo_csv = registrar_upload("fb75", "fb75_manual_csv_file", upload_csv_widget)
+else:
+    arquivo_csv = None
 
-if arquivo_xlsm and not arquivo_csv:
-    st.info("Carregue também o **Arquivo CSV da Operadora (.csv)** ao lado para iniciar o batimento e liberar a baixa.")
+if not manual_mode:
+    if arquivo_xlsm is None:
+        resultado_baixa = st.session_state.get("validacao_baixa_auto_ultimo_resultado", {}) or {}
+        bytes_liberados = resultado_baixa.get("xlsm_final")
+        nome_liberado = "Relatorio_Semanal_Consolidado_Atualizado_FBL5N.xlsm"
+        if bytes_liberados:
+            arquivo_xlsm = type("ArquivoMemoria", (), {
+                "name": nome_liberado, "type": "application/vnd.ms-excel.sheet.macroEnabled.12",
+                "size": len(bytes_liberados), "getvalue": lambda self, b=bytes_liberados: b,
+            })()
+        else:
+            try:
+                item = recuperar_artefato("baixa_automatica_xlsm")
+                if item:
+                    nome_liberado, bytes_liberados = item
+                    arquivo_xlsm = type("ArquivoMemoria", (), {
+                        "name": nome_liberado, "type": "application/vnd.ms-excel.sheet.macroEnabled.12",
+                        "size": len(bytes_liberados), "getvalue": lambda self, b=bytes_liberados: b,
+                    })()
+            except Exception:
+                arquivo_xlsm = None
+    if arquivo_csv is None:
+        resultado_equals = st.session_state.get("mb_ultimo_resultado", {}) or {}
+        bytes_equals = resultado_equals.get("csv_compilado_bytes")
+        nome_equals = "Equals_Consolidado.csv"
+        if bytes_equals:
+            arquivo_csv = type("ArquivoMemoria", (), {
+                "name": nome_equals, "type": "text/csv", "size": len(bytes_equals),
+                "getvalue": lambda self, b=bytes_equals: b,
+            })()
+        else:
+            try:
+                item = recuperar_artefato("equals_csv_compilado")
+                if item:
+                    nome_equals, bytes_equals = item
+                    arquivo_csv = type("ArquivoMemoria", (), {
+                        "name": nome_equals, "type": "text/csv", "size": len(bytes_equals),
+                        "getvalue": lambda self, b=bytes_equals: b,
+                    })()
+            except Exception:
+                arquivo_csv = None
 
-if arquivo_xlsm and arquivo_csv:
-    iniciar_etapa("fb75", "Validação dos dados de lançamento FB75 iniciada.")
-    # Exige a versão do XLSM liberada pela Validação de Baixa Automática.
+if arquivo_xlsm:
+    st.success(f"Relatório Semanal Consolidado disponível: **{arquivo_xlsm.name}**" + (" (upload manual)" if upload_xlsm_widget else " (recuperado automaticamente)"))
+if arquivo_csv:
+    st.success(f"Arquivo Equals Consolidado disponível: **{arquivo_csv.name}**" + (" (upload manual)" if upload_csv_widget else " (recuperado automaticamente)"))
+
+expected_lancamentos_auditoria = []
+df_adq_para_auditoria = None
+periodo_fb75_auditoria = ""
+xlsm_bytes_para_auditoria = arquivo_xlsm.getvalue() if arquivo_xlsm else None
+
+if not arquivo_xlsm or not arquivo_csv:
+    faltam = []
+    if not arquivo_xlsm:
+        faltam.append("Relatório Semanal Consolidado")
+    if not arquivo_csv:
+        faltam.append("Arquivo Equals Consolidado")
+    st.info("Disponibilize os dois arquivos para iniciar: " + " e ".join(faltam) + ".")
+else:
+    iniciar_etapa("fb75", "Cruzamento do Relatório Semanal Consolidado × Arquivo Equals Consolidado.")
+    # O arquivo XLSM deve ser exatamente a versão aprovada na Validação de Baixa Automática.
     xlsm_baixa_liberado = st.session_state.get("validacao_baixa_auto_ultimo_resultado", {}).get("xlsm_final")
-    if not xlsm_baixa_liberado:
+    if not manual_mode and not xlsm_baixa_liberado:
         try:
             artefato_baixa = recuperar_artefato("baixa_automatica_xlsm")
             xlsm_baixa_liberado = artefato_baixa[1] if artefato_baixa else None
         except Exception:
             xlsm_baixa_liberado = None
-    if xlsm_baixa_liberado and arquivo_xlsm.getvalue() != xlsm_baixa_liberado:
-        registrar_etapa(
-            "fb75", False,
-            "O XLSM enviado não corresponde ao arquivo aprovado na Validação de Baixa Automática.",
-            gerar_token_execucao(arquivo_xlsm.getvalue(), arquivo_csv.getvalue()),
-        )
-        st.error("Use o XLSM atualizado baixado da página Validação de Baixa Automática. Este arquivo não corresponde ao resultado aprovado da etapa anterior.")
+    if not manual_mode and xlsm_baixa_liberado and arquivo_xlsm.getvalue() != xlsm_baixa_liberado:
+        registrar_etapa("fb75", False, "O XLSM carregado não corresponde ao arquivo aprovado na Validação de Baixa Automática.",
+                        gerar_token_execucao(arquivo_xlsm.getvalue(), arquivo_csv.getvalue()))
+        st.error("O Relatório Semanal Consolidado não corresponde ao arquivo aprovado na Validação de Baixa Automática. Use 'Limpar tudo desta página' para selecionar manualmente outro arquivo, se necessário.")
         st.stop()
-    # Esta página reprocessa automaticamente a cada rerun enquanto os dois
-    # arquivos permanecem carregados; consome apenas o sinalizador do painel.
+
     consumir_reprocessamento("fb75")
-    excel = pd.ExcelFile(arquivo_xlsm)
-
-    idx_padrao = 0
-    for i, nome_aba in enumerate(excel.sheet_names):
-        nome_limpo = nome_aba.strip().lower().replace("_", " ")
-        if "dados" in nome_limpo and "adquirente" in nome_limpo:
-            idx_padrao = i
-            break
-        if "adquirente" in nome_limpo:
-            idx_padrao = i
-
-    aba_selecionada = st.selectbox("Aba de origem no Excel", excel.sheet_names, index=idx_padrao)
-    df_adq = carregar_aba_com_cabecalho(arquivo_xlsm, aba_selecionada)
-    df_csv_raw = carregar_csv_inteligente(arquivo_csv)
+    excel = pd.ExcelFile(io.BytesIO(arquivo_xlsm.getvalue()))
+    idx_padrao = next((i for i, nome in enumerate(excel.sheet_names) if normalizar_chave_coluna(nome) == "DADOS ADQUIRENTES"), 0)
+    aba_selecionada = st.selectbox("Aba de origem no Excel", excel.sheet_names, index=idx_padrao, key="fb75_aba_origem")
+    df_adq = carregar_aba_com_cabecalho(io.BytesIO(arquivo_xlsm.getvalue()), aba_selecionada)
+    df_adq_para_auditoria = df_adq.copy()
+    df_csv_raw = carregar_csv_inteligente(io.BytesIO(arquivo_csv.getvalue()))
 
     colunas_obrigatorias_xlsm = {"STATUS", "SAP", "VALOR", "PEDIDOS", "BANDEIRA", "PARCELAS", "TRANSACAO"}
     faltantes_xlsm = colunas_obrigatorias_xlsm - set(df_adq.columns)
     if faltantes_xlsm:
-        st.error(
-            f"A aba '{aba_selecionada}' não contém as colunas esperadas: {', '.join(sorted(faltantes_xlsm))}. "
-            f"Selecione a aba 'Dados_Adquirentes' acima."
-        )
+        st.error(f"A aba '{aba_selecionada}' não contém as colunas esperadas: {', '.join(sorted(faltantes_xlsm))}. Selecione Dados_Adquirentes.")
         st.stop()
+
+    # Calendário de período: reutiliza o mesmo período aprovado na etapa FBL5N.
+    data_padrao_ini, data_padrao_fim = _periodo_padrao_fb75(io.BytesIO(arquivo_xlsm.getvalue()))
+    assinatura_periodo = gerar_token_execucao(arquivo_xlsm.getvalue(), arquivo_csv.getvalue())[:12]
+    chave_periodo = f"fb75_periodo_{assinatura_periodo}"
+    st.markdown("### 📅 Período de cruzamento")
+    periodo_selecionado = st.date_input(
+        "Selecione as datas das vendas que serão validadas e preparadas para o robô SAP",
+        value=(data_padrao_ini, data_padrao_fim), format="DD/MM/YYYY", key=chave_periodo,
+    )
+    if isinstance(periodo_selecionado, (tuple, list)) and len(periodo_selecionado) == 2:
+        data_inicial, data_final = periodo_selecionado
+    elif isinstance(periodo_selecionado, date):
+        data_inicial = data_final = periodo_selecionado
+    else:
+        data_inicial, data_final = data_padrao_ini, data_padrao_fim
+    if data_inicial > data_final:
+        st.error("A data inicial não pode ser posterior à data final.")
+        st.stop()
+    semana_ini = periodo_semanal_mes(data_inicial)
+    semana_fim = periodo_semanal_mes(data_final)
+    if semana_ini[2] == semana_fim[2] and data_inicial.month == data_final.month:
+        rotulo_semana = f"Semana {semana_ini[2]}"
+    else:
+        rotulo_semana = "Período personalizado"
+    periodo_fb75_auditoria = f"{rotulo_semana} — {data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}"
+    st.caption(f"Período aplicado: **{periodo_fb75_auditoria}**. A data de previsão de pagamento continua sendo usada para a atribuição das parcelas no SAP.")
+    try:
+        salvar_contexto_execucao({"fb75_periodo_inicio": data_inicial.isoformat(), "fb75_periodo_fim": data_final.isoformat()})
+    except Exception:
+        pass
 
     cols_xlsm_list = list(df_adq.columns)
     col_xlsm_adquirente = encontrar_coluna_xlsm(cols_xlsm_list, ["ADQUIRENTE"])
     col_xlsm_ref_host2 = encontrar_coluna_xlsm(cols_xlsm_list, ["REF. HOST2", "REF HOST2", "REF.HOST2"])
 
-    # Reaplica correções na cópia em memória da planilha antes do cruzamento.
+    # Correções direcionadas pelo painel são reaplicadas antes do novo cruzamento.
     mapa_colunas_fb75 = {
-        "Autorização XLSM": "PEDIDOS",
-        "Data da venda XLSM": "TRANSACAO",
-        "Valor XLSM": "VALOR",
-        "Bandeira XLSM": "BANDEIRA",
-        "Parcelas XLSM": "PARCELAS",
+        "Autorização XLSM": "PEDIDOS", "Data da venda XLSM": "TRANSACAO",
+        "Valor XLSM": "VALOR", "Bandeira XLSM": "BANDEIRA", "Parcelas XLSM": "PARCELAS",
     }
     if col_xlsm_adquirente:
         mapa_colunas_fb75["Adquirente XLSM"] = col_xlsm_adquirente
@@ -1088,401 +1331,302 @@ if arquivo_xlsm and arquivo_csv:
     correcoes_fb75 = obter_correcoes("fb75")
     for idx_fb75 in df_adq.index:
         id_fb75 = f"XLSM|{idx_fb75 + 1}"
-        ajustes_fb75 = obter_campos_correcao("fb75", id_fb75)
-        for campo_fb75, valor_fb75 in ajustes_fb75.items():
+        for campo_fb75, valor_fb75 in obter_campos_correcao("fb75", id_fb75).items():
             coluna_alvo = mapa_colunas_fb75.get(campo_fb75)
             if coluna_alvo in df_adq.columns and str(valor_fb75).strip():
                 df_adq.at[idx_fb75, coluna_alvo] = valor_fb75
 
-    # Mapeamento automatico das 8 colunas do CSV conforme De-Para oficial
+    # Mapeamento automático contempla os cabeçalhos do CSV Equals compilado, sem alterar a origem.
     cols_csv = list(df_csv_raw.columns)
-    with st.expander("🔗 Mapeamento de Colunas do CSV (Automático — ajuste apenas se necessário)", expanded=False):
-        r1c1, r1c2, r1c3, r1c4 = st.columns(4)
-        col_csv_data_venda = r1c1.selectbox(
-            "DATA DA VENDA ↔ TRANSACAO",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["DATA DA VENDA", "DATA VENDA"]),
-        )
-        col_csv_operadora = r1c2.selectbox(
-            "OPERADORA DO CARTÃO ↔ ADQUIRENTE",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["OPERADORA DO CARTAO", "OPERADORA"]),
-        )
-        col_csv_autorizacao = r1c3.selectbox(
-            "NÚMERO DE AUTORIZAÇÃO ↔ PEDIDOS",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["NUMERO DE AUTORIZACAO", "NUMERO AUTORIZACAO", "AUTORIZACAO"]),
-        )
-        col_csv_comprovante = r1c4.selectbox(
-            "Nº COMPROVANTE DE VENDAS ↔ REF. HOST2",
-            cols_csv,
-            index=localizar_coluna_padrao(
-                cols_csv,
-                [
-                    "NO DO COMPROVANTE DE VENDAS",
-                    "N DO COMPROVANTE DE VENDAS",
-                    "NUMERO DO COMPROVANTE DE VENDAS",
-                    "COMPROVANTE DE VENDAS",
-                    "COMPROVANTE",
-                ],
-            ),
-        )
+    if not cols_csv:
+        st.error("O Arquivo Equals Consolidado está vazio ou não possui cabeçalhos legíveis.")
+        st.stop()
+    candidatos = {
+        "data": ["DATA DA VENDA", "DATA VENDA", "DATA TRANSACAO", "DATA DA TRANSACAO", "DATA"],
+        "adq": ["ADQUIRENTE", "OPERADORA DO CARTAO", "OPERADORA", "REDE ADQUIRENTE"],
+        "auth": ["CODIGO DE AUTORIZACAO", "COD AUTORIZACAO", "NUMERO DE AUTORIZACAO", "AUTORIZACAO", "PEDIDOS"],
+        "comp": ["N DO COMPROVANTE DE VENDAS", "NUMERO DO COMPROVANTE DE VENDAS", "COMPROVANTE DE VENDAS", "NSU", "NSU HOST", "NSU/TID", "CV", "COMPROVANTE"],
+        "parc": ["PARCELA", "PARCELAS", "QTD PARCELAS", "TOTAL PARCELAS"],
+        "produto": ["PRODUTO", "BANDEIRA", "ARRANJO"],
+        "valor": ["VALOR BRUTO", "VALOR", "VALOR VENDA", "VALOR DA VENDA", "VALOR TOTAL"],
+        "prev": ["PREVISAO DE PAGAMENTO", "PREVISAO PAGAMENTO", "DATA DE PAGAMENTO", "DATA PAGAMENTO", "PREVISAO DE RECEBIMENTO", "DATA PREVISTA DE PAGAMENTO"],
+    }
+    titulos = {
+        "data": "Data da venda", "adq": "Adquirente/operadora", "auth": "Número de autorização",
+        "comp": "Comprovante/NSU", "parc": "Parcela", "produto": "Produto/bandeira",
+        "valor": "Valor bruto", "prev": "Previsão de pagamento",
+    }
+    indice_map = {k: _indice_coluna_automatico(cols_csv, v) for k, v in candidatos.items()}
+    with st.expander("🔗 Conferência do mapeamento do Arquivo Equals Consolidado", expanded=False):
+        colunas_ui = {}
+        ordem_campos = ["data", "adq", "auth", "comp", "parc", "produto", "valor", "prev"]
+        grade = st.columns(4)
+        for i, campo in enumerate(ordem_campos):
+            opcoes = ["— Não selecionado —"] + cols_csv
+            idx_auto = indice_map[campo]
+            idx_ui = (idx_auto + 1) if idx_auto is not None else 0
+            with grade[i % 4]:
+                colunas_ui[campo] = st.selectbox(
+                    titulos[campo], opcoes, index=min(idx_ui, len(opcoes)-1),
+                    key=f"fb75_map_{campo}_{assinatura_periodo}",
+                )
+    colunas_map = {k: v for k, v in colunas_ui.items()}
+    campos_obrigatorios_csv = ["data", "adq", "auth", "parc", "produto", "valor", "prev"]
+    nao_mapeados = [titulos[k] for k in campos_obrigatorios_csv if colunas_map.get(k) == "— Não selecionado —"]
+    if nao_mapeados:
+        st.error("O CSV Equals precisa apresentar as colunas necessárias ao lançamento FB75. Mapeie: " + ", ".join(nao_mapeados) + ". A previsão de pagamento é obrigatória para atribuir as parcelas; não será substituída pela data da venda.")
+        st.stop()
+    col_csv_data_venda = colunas_map["data"]
+    col_csv_operadora = colunas_map["adq"]
+    col_csv_autorizacao = colunas_map["auth"]
+    col_csv_comprovante = None if colunas_map["comp"] == "— Não selecionado —" else colunas_map["comp"]
+    col_csv_parcela = colunas_map["parc"]
+    col_csv_produto = colunas_map["produto"]
+    col_csv_valor_bruto = colunas_map["valor"]
+    col_csv_prev_pagto = colunas_map["prev"]
 
-        r2c1, r2c2, r2c3, r2c4 = st.columns(4)
-        col_csv_parcela = r2c1.selectbox(
-            "PARCELA ↔ PARCELAS",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["PARCELA", "PARCELAS"]),
-        )
-        col_csv_produto = r2c2.selectbox(
-            "PRODUTO ↔ BANDEIRA",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["PRODUTO", "BANDEIRA"]),
-        )
-        col_csv_valor_bruto = r2c3.selectbox(
-            "VALOR BRUTO ↔ VALOR",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["VALOR BRUTO", "VALOR"]),
-        )
-        col_csv_prev_pagto = r2c4.selectbox(
-            "PREVISÃO DE PAGAMENTO → Atribuição FB75",
-            cols_csv,
-            index=localizar_coluna_padrao(cols_csv, ["PREVISAO DE PAGAMENTO", "PREVISAO PAGAMENTO"]),
-        )
-
-    # Pre-processamento e indexacao do CSV
     df_csv_proc = df_csv_raw.copy()
     df_csv_proc["_AUTH_EXATA"] = df_csv_proc[col_csv_autorizacao].apply(normalizar_codigo_chave)
     df_csv_proc["_AUTH_SEM_ZERO"] = df_csv_proc[col_csv_autorizacao].apply(chave_sem_zeros)
-    df_csv_proc["_COMP_INFO"] = df_csv_proc[col_csv_comprovante].apply(interpretar_comprovante_10)
+    if col_csv_comprovante:
+        df_csv_proc["_COMP_INFO"] = df_csv_proc[col_csv_comprovante].apply(interpretar_comprovante_10)
+    else:
+        df_csv_proc["_COMP_INFO"] = [{"raw":"", "prefixo_10":"", "sig_digits":"", "total_len":0, "is_sci_trunc":False}] * len(df_csv_proc)
     df_csv_proc["_COMP_10"] = df_csv_proc["_COMP_INFO"].apply(lambda d: d["prefixo_10"])
     df_csv_proc["_DT_VENDA"] = df_csv_proc[col_csv_data_venda].apply(converter_data_segura)
     df_csv_proc["_DT_PREV"] = df_csv_proc[col_csv_prev_pagto].apply(converter_data_segura)
-    df_csv_proc["_VALOR_NUM"] = df_csv_proc[col_csv_valor_bruto].apply(limpar_valor_brl)
+    df_csv_proc["_VALOR_CENTAVOS"] = df_csv_proc[col_csv_valor_bruto].apply(valor_em_centavos)
+    df_csv_proc["_VALOR_NUM"] = df_csv_proc["_VALOR_CENTAVOS"].apply(lambda v: v / 100.0)
     df_csv_proc["_OPERADORA_NORM"] = df_csv_proc[col_csv_operadora].apply(normalizar_adquirente)
     df_csv_proc["_OPERADORA_RAW"] = df_csv_proc[col_csv_operadora].apply(normalizar_texto)
     df_csv_proc["_PRODUTO_NORM"] = df_csv_proc[col_csv_produto].apply(normalizar_bandeira)
     df_csv_proc["_PRODUTO_RAW"] = df_csv_proc[col_csv_produto].apply(normalizar_texto)
 
-    # Filtra linhas elegiveis no XLSM
-    mask = df_adq["STATUS"].apply(normalizar_chave_coluna) == normalizar_chave_coluna(filtro_status)
-    if apenas_confirmadas and "STATUS TRANSACAO" in df_adq.columns:
-        mask = mask & (df_adq["STATUS TRANSACAO"].apply(normalizar_chave_coluna) == "CONFIRMADA")
+    # Aplica calendário somente à data da venda nos dois arquivos. Previsão de pagamento permanece intacta.
+    datas_xlsm = df_adq["TRANSACAO"].apply(converter_data_segura)
+    mask_periodo_xlsm = datas_xlsm.apply(lambda d: pd.isna(d) or data_inicial <= d.date() <= data_final)
+    qtd_xlsm_fora = int(datas_xlsm.apply(lambda d: pd.notna(d) and not (data_inicial <= d.date() <= data_final)).sum())
+    df_adq_periodo = df_adq.loc[mask_periodo_xlsm].copy()
+    datas_csv = df_csv_proc["_DT_VENDA"]
+    mask_periodo_csv = datas_csv.apply(lambda d: pd.isna(d) or data_inicial <= d.date() <= data_final)
+    qtd_csv_fora = int(datas_csv.apply(lambda d: pd.notna(d) and not (data_inicial <= d.date() <= data_final)).sum())
+    df_csv_proc = df_csv_proc.loc[mask_periodo_csv].copy()
+    st.caption(f"Filtro do período aplicado: {len(df_adq_periodo)} linha(s) XLSM e {len(df_csv_proc)} linha(s) Equals dentro das datas selecionadas. Fora do período: {qtd_xlsm_fora} XLSM e {qtd_csv_fora} Equals.")
 
-    df_filtrado = df_adq[mask].copy()
+    # Elegibilidade pelo STATUS solicitado; demais status nunca entram no robô.
+    mask = df_adq_periodo["STATUS"].apply(normalizar_chave_coluna) == normalizar_chave_coluna(filtro_status)
+    if apenas_confirmadas and "STATUS TRANSACAO" in df_adq_periodo.columns:
+        mask = mask & (df_adq_periodo["STATUS TRANSACAO"].apply(normalizar_chave_coluna) == "CONFIRMADA")
+    df_filtrado = df_adq_periodo[mask].copy()
 
     lote_conciliado = []
     lote_divergente = []
-
     for idx, row in df_filtrado.iterrows():
         linha_excel = idx + 1
         cliente = normalizar_id_cliente(row["SAP"])
-        valor_xlsm = limpar_valor_brl(row["VALOR"])
+        valor_xlsm_centavos = valor_em_centavos(row["VALOR"])
+        valor_xlsm = valor_xlsm_centavos / 100.0
         band_xlsm_raw = normalizar_texto(row["BANDEIRA"])
         band_norm = normalizar_bandeira(band_xlsm_raw)
         qtd_parcelas = max(1, int(normalizar_id_cliente(row["PARCELAS"]) or "1"))
-
         pedido_raw = normalizar_texto(row["PEDIDOS"])
         auth_exata = normalizar_codigo_chave(row["PEDIDOS"])
         auth_sem_zero = chave_sem_zeros(row["PEDIDOS"])
-
-        info_host2 = (
-            interpretar_comprovante_10(row[col_xlsm_ref_host2])
-            if col_xlsm_ref_host2
-            else {"raw": "", "prefixo_10": "", "sig_digits": "", "total_len": 0, "is_sci_trunc": False}
-        )
+        info_host2 = (interpretar_comprovante_10(row[col_xlsm_ref_host2]) if col_xlsm_ref_host2 else
+                      {"raw":"", "prefixo_10":"", "sig_digits":"", "total_len":0, "is_sci_trunc":False})
         ref_host2_10 = info_host2["prefixo_10"]
-
         dt_venda_xlsm = converter_data_segura(row["TRANSACAO"])
         data_venda_xlsm_br = dt_venda_xlsm.strftime("%d/%m/%Y") if pd.notna(dt_venda_xlsm) else ""
-
         adq_xlsm_raw = normalizar_texto(row[col_xlsm_adquirente]) if col_xlsm_adquirente else ""
         adq_xlsm_norm = normalizar_adquirente(adq_xlsm_raw) if col_xlsm_adquirente else ""
         conta_razao = mapa_contas.get(band_norm, "")
 
-        # 1. Busca no CSV por NUMERO DE AUTORIZACAO == PEDIDOS
         grupo_auth = df_csv_proc[df_csv_proc["_AUTH_EXATA"] == auth_exata].copy() if auth_exata else pd.DataFrame()
         if grupo_auth.empty and auth_sem_zero:
             grupo_auth = df_csv_proc[df_csv_proc["_AUTH_SEM_ZERO"] == auth_sem_zero].copy()
-
         motivos = []
-
         if not cliente:
             motivos.append("Código do cliente SAP ausente no XLSM")
         if not conta_razao:
             motivos.append(f"Bandeira '{band_norm}' sem Conta do Razão mapeada")
         if not auth_exata:
             motivos.append("Número do pedido/autorização vazio no XLSM")
-        if valor_xlsm <= 0:
+        if valor_xlsm_centavos <= 0:
             motivos.append("Valor inválido ou zerado no XLSM")
-
         if grupo_auth.empty:
-            motivos.append("PEDIDOS / Nº de autorização não encontrado no CSV")
-            lote_divergente.append(
-                {
-                    "__id": f"XLSM|{linha_excel}",
-                    "Linha_Excel": linha_excel,
-                    "Cliente_SAP": cliente,
-                    "Pedido_Autorizacao": pedido_raw,
-                    "Ref_Host2_XLSM_10": ref_host2_10,
-                    "Comprovante_CSV_10": "Não encontrado",
-                    "Adquirente_XLSM": adq_xlsm_raw,
-                    "Operadora_CSV": "Não encontrado",
-                    "Bandeira_XLSM": band_xlsm_raw,
-                    "Produto_CSV": "Não encontrado",
-                    "Data_Venda_XLSM": data_venda_xlsm_br,
-                    "Data_Venda_CSV": "Não encontrado",
-                    "Valor_XLSM": valor_xlsm,
-                    "Valor_Somado_CSV": 0.0,
-                    "Diferenca_Valor": round(valor_xlsm, 2),
-                    "Parcelas_XLSM": qtd_parcelas,
-                    "Parcelas_CSV": 0,
-                    "Datas_Previsao_CSV": "",
-                    "Motivo_Divergencia": " | ".join(motivos),
-                }
-            )
+            motivos.append("Autorização não encontrada no Arquivo Equals Consolidado dentro do período")
+            lote_divergente.append({
+                "__id": f"XLSM|{linha_excel}", "Linha_Excel": linha_excel,
+                "Cliente_SAP": cliente, "Pedido_Autorizacao": pedido_raw,
+                "Ref_Host2_XLSM_10": ref_host2_10, "Comprovante_CSV_10": "Não encontrado",
+                "Adquirente_XLSM": adq_xlsm_raw, "Operadora_CSV": "Não encontrado",
+                "Bandeira_XLSM": band_xlsm_raw, "Produto_CSV": "Não encontrado",
+                "Data_Venda_XLSM": data_venda_xlsm_br, "Data_Venda_CSV": "Não encontrado",
+                "Valor_XLSM": valor_xlsm, "Valor_Somado_CSV": 0.0,
+                "Diferenca_Valor": valor_xlsm, "Parcelas_XLSM": qtd_parcelas,
+                "Parcelas_CSV": 0, "Datas_Previsao_CSV": "",
+                "Motivo_Divergencia": " | ".join(motivos),
+            })
             continue
 
-        # 2. Conferencia Nº DO COMPROVANTE DE VENDAS (CSV) == REF. HOST2 (XLSM) (10 primeiros caracteres)
-        # Se não encontrar pela numeração longa, mantém a validação pelo Cód. de Autorização sem barrar o script FB75
         grupo_csv = grupo_auth.copy()
         validado_por_auth = False
-        if col_xlsm_ref_host2 and ref_host2_10:
+        if col_xlsm_ref_host2 and ref_host2_10 and col_csv_comprovante:
             mask_comp = grupo_auth["_COMP_INFO"].apply(lambda d: comprovantes_batem(info_host2, d))
             sub_comp = grupo_auth[mask_comp].copy()
             if not sub_comp.empty:
                 grupo_csv = sub_comp
             else:
                 validado_por_auth = True
-
         comp_csv_10_str = ", ".join(sorted({c for c in grupo_csv["_COMP_10"] if c}))
-
-        # 3. Conferencia DATA DA VENDA (CSV) == TRANSACAO (XLSM)
         datas_csv_validas = grupo_csv["_DT_VENDA"].dropna()
         datas_csv_unicas = sorted({d.strftime("%d/%m/%Y") for d in datas_csv_validas})
         data_venda_csv_str = ", ".join(datas_csv_unicas) if datas_csv_unicas else "Inválida"
-
-        if pd.isna(dt_venda_xlsm) or datas_csv_validas.empty:
+        if pd.isna(dt_venda_xlsm) or datas_csv_validas.empty or grupo_csv["_DT_VENDA"].isna().any():
             motivos.append(f"Data da venda ausente ou inválida (XLSM: {data_venda_xlsm_br} | CSV: {data_venda_csv_str})")
         elif len(datas_csv_unicas) > 1 or datas_csv_validas.iloc[0].date() != dt_venda_xlsm.date():
-            motivos.append(f"Data da venda divergente (TRANSACAO XLSM: {data_venda_xlsm_br} vs CSV: {data_venda_csv_str})")
-
-        # 4. Conferencia OPERADORA DO CARTÃO (CSV) == ADQUIRENTE (XLSM)
+            motivos.append(f"Data da venda divergente (XLSM: {data_venda_xlsm_br} vs CSV: {data_venda_csv_str})")
         operadoras_csv_norm = sorted({op for op in grupo_csv["_OPERADORA_NORM"] if op})
         operadoras_csv_raw = ", ".join(sorted({op for op in grupo_csv["_OPERADORA_RAW"] if op}))
-        if col_xlsm_adquirente and adq_xlsm_norm:
-            if not operadoras_csv_norm or any(op != adq_xlsm_norm for op in operadoras_csv_norm):
-                motivos.append(
-                    f"Adquirente divergente (XLSM: {adq_xlsm_raw} vs CSV: {operadoras_csv_raw or 'Vazio'})"
-                )
-
-        # 5. Conferencia PRODUTO (CSV) == BANDEIRA (XLSM)
+        if col_xlsm_adquirente and adq_xlsm_norm and (not operadoras_csv_norm or any(op != adq_xlsm_norm for op in operadoras_csv_norm)):
+            motivos.append(f"Adquirente divergente (XLSM: {adq_xlsm_raw} vs Equals: {operadoras_csv_raw or 'Vazio'})")
         produtos_csv_norm = sorted({pr for pr in grupo_csv["_PRODUTO_NORM"] if pr})
         produtos_csv_raw = ", ".join(sorted({pr for pr in grupo_csv["_PRODUTO_RAW"] if pr}))
-        if band_norm:
-            if not produtos_csv_norm or any(pr != band_norm for pr in produtos_csv_norm):
-                motivos.append(
-                    f"Produto/Bandeira divergente (BANDEIRA XLSM: {band_xlsm_raw} vs PRODUTO CSV: {produtos_csv_raw or 'Vazio'})"
-                )
+        if band_norm and (not produtos_csv_norm or any(pr != band_norm for pr in produtos_csv_norm)):
+            motivos.append(f"Produto/Bandeira divergente (XLSM: {band_xlsm_raw} vs Equals: {produtos_csv_raw or 'Vazio'})")
 
-        # 6. Conferencia VALOR BRUTO somado (CSV) == VALOR (XLSM)
-        soma_csv = round(float(grupo_csv["_VALOR_NUM"].sum()), 2)
-        diferenca_val = round(valor_xlsm - soma_csv, 2)
-        if abs(diferenca_val) > 0.01:
+        soma_csv_centavos = int(grupo_csv["_VALOR_CENTAVOS"].sum())
+        diferenca_centavos = valor_xlsm_centavos - soma_csv_centavos
+        soma_csv = soma_csv_centavos / 100.0
+        diferenca_val = diferenca_centavos / 100.0
+        if diferenca_centavos != 0:
             motivos.append(
-                f"Valor divergente (XLSM: R$ {formatar_valor_brl(valor_xlsm)} vs Soma CSV: R$ {formatar_valor_brl(soma_csv)})"
+                f"Valor divergente (XLSM: R$ {formatar_valor_brl(valor_xlsm)} vs Soma Equals: R$ {formatar_valor_brl(soma_csv)}; diferença: R$ {formatar_valor_brl(diferenca_val)})"
             )
 
-        # 7. Conferencia PARCELA (CSV) == PARCELAS (XLSM) e ordenacao pela PREVISÃO DE PAGAMENTO
         grupo_csv = grupo_csv.sort_values(by=["_DT_PREV"], na_position="last")
         datas_prev_dt = list(grupo_csv["_DT_PREV"])
         datas_prev_br = [d.strftime("%d/%m/%Y") if pd.notna(d) else "" for d in datas_prev_dt]
-
         if any(not d for d in datas_prev_br):
-            motivos.append("Existe parcela sem data de PREVISÃO DE PAGAMENTO válida no CSV")
-
+            motivos.append("Existe parcela sem data de PREVISÃO DE PAGAMENTO válida no CSV Equals")
         total_parc_col_csv = extrair_total_parcelas_csv(grupo_csv[col_csv_parcela])
         if len(grupo_csv) != qtd_parcelas:
-            motivos.append(
-                f"Quantidade de parcelas divergente (PARCELAS XLSM: {qtd_parcelas}x vs linhas CSV: {len(grupo_csv)}x)"
-            )
+            motivos.append(f"Quantidade de parcelas divergente (XLSM: {qtd_parcelas}x vs linhas Equals: {len(grupo_csv)}x)")
         elif total_parc_col_csv is not None and total_parc_col_csv != qtd_parcelas:
-            motivos.append(
-                f"Coluna PARCELA do CSV ({total_parc_col_csv}x) diverge de PARCELAS do XLSM ({qtd_parcelas}x)"
-            )
+            motivos.append(f"Coluna PARCELA do Equals ({total_parc_col_csv}x) diverge de PARCELAS do XLSM ({qtd_parcelas}x)")
 
         if motivos:
-            lote_divergente.append(
-                {
-                    "__id": f"XLSM|{linha_excel}",
-                    "Linha_Excel": linha_excel,
-                    "Cliente_SAP": cliente,
-                    "Pedido_Autorizacao": pedido_raw,
-                    "Ref_Host2_XLSM_10": ref_host2_10,
-                    "Comprovante_CSV_10": comp_csv_10_str,
-                    "Adquirente_XLSM": adq_xlsm_raw,
-                    "Operadora_CSV": operadoras_csv_raw,
-                    "Bandeira_XLSM": band_xlsm_raw,
-                    "Produto_CSV": produtos_csv_raw,
-                    "Data_Venda_XLSM": data_venda_xlsm_br,
-                    "Data_Venda_CSV": data_venda_csv_str,
-                    "Valor_XLSM": valor_xlsm,
-                    "Valor_Somado_CSV": soma_csv,
-                    "Diferenca_Valor": diferenca_val,
-                    "Parcelas_XLSM": qtd_parcelas,
-                    "Parcelas_CSV": len(grupo_csv),
-                    "Datas_Previsao_CSV": " | ".join(d for d in datas_prev_br if d),
-                    "Motivo_Divergencia": " | ".join(motivos),
-                }
-            )
+            lote_divergente.append({
+                "__id": f"XLSM|{linha_excel}", "Linha_Excel": linha_excel,
+                "Cliente_SAP": cliente, "Pedido_Autorizacao": pedido_raw,
+                "Ref_Host2_XLSM_10": ref_host2_10, "Comprovante_CSV_10": comp_csv_10_str,
+                "Adquirente_XLSM": adq_xlsm_raw, "Operadora_CSV": operadoras_csv_raw,
+                "Bandeira_XLSM": band_xlsm_raw, "Produto_CSV": produtos_csv_raw,
+                "Data_Venda_XLSM": data_venda_xlsm_br, "Data_Venda_CSV": data_venda_csv_str,
+                "Valor_XLSM": valor_xlsm, "Valor_Somado_CSV": soma_csv,
+                "Diferenca_Valor": diferenca_val, "Parcelas_XLSM": qtd_parcelas,
+                "Parcelas_CSV": len(grupo_csv), "Datas_Previsao_CSV": " | ".join(d for d in datas_prev_br if d),
+                "Motivo_Divergencia": " | ".join(motivos),
+            })
             continue
 
-        # Define valores das parcelas usando os valores do CSV ordenados pela Previsao de Pagamento
-        parcelas_csv_vals = [round(float(v), 2) for v in grupo_csv["_VALOR_NUM"].tolist()]
-        if round(sum(parcelas_csv_vals), 2) != valor_xlsm:
-            ajuste_centavos = round(valor_xlsm - sum(parcelas_csv_vals), 2)
-            parcelas_csv_vals[-1] = round(parcelas_csv_vals[-1] + ajuste_centavos, 2)
-
-        # Operadora CSV em maiusculas, sem pontos ou tracos (ex.: GETNET, PAGARME, STONE) para coluna Texto das parcelas
-        operadoras_itens_lista = [
-            op if op else adq_xlsm_norm for op in grupo_csv["_OPERADORA_NORM"].tolist()
-        ]
+        # Não ajusta centavos de parcelas. Os valores originais do CSV precisam somar exatamente o XLSM.
+        parcelas_csv_centavos = [int(v) for v in grupo_csv["_VALOR_CENTAVOS"].tolist()]
+        if sum(parcelas_csv_centavos) != valor_xlsm_centavos:
+            st.error("Falha interna: a soma das parcelas do Equals deixou de corresponder exatamente ao valor do XLSM. O registro foi bloqueado.")
+            continue
+        parcelas_csv_vals = [v / 100.0 for v in parcelas_csv_centavos]
+        operadoras_itens_lista = [op if op else adq_xlsm_norm for op in grupo_csv["_OPERADORA_NORM"].tolist()]
         operadora_exibicao = ", ".join(sorted(set(operadoras_itens_lista)))
         texto_cabecalho = f"CRÉDITO {band_norm}"[:50]
-
         band_atrib = band_norm.title()
-        atribuicoes_parcelas_lista = [
-            f"{band_atrib} {d}"[:18] if d else "" for d in datas_prev_br
-        ]
-
-        lote_conciliado.append(
-            {
-                "Linha_Excel": linha_excel,
-                "empresa": empresa,
-                "cliente_sap": cliente,
-                "adquirente": operadora_exibicao,
-                "comprovante_10_chars": ref_host2_10 or comp_csv_10_str,
-                "data_venda_dt": dt_venda_xlsm,
-                "data_doc_e_lcto": data_venda_xlsm_br,
-                "referencia": pedido_raw,
-                "valor_total": formatar_valor_brl(valor_xlsm),
-                "valor_total_num": valor_xlsm,
-                "texto_cabecalho": texto_cabecalho,
-                "texto": texto_cabecalho,
-                "conta_razao": conta_razao,
-                "dc": "Débito",
-                "qtd_parcelas": qtd_parcelas,
-                "valores_parcelas": resumir_parcelas_brl(parcelas_csv_vals),
-                "parcelas_lista": parcelas_csv_vals,
-                "atribuicao_parcelas": " | ".join(atribuicoes_parcelas_lista),
-                "atribuicoes_lista": atribuicoes_parcelas_lista,
-                "texto_parcelas_csv": operadora_exibicao,
-                "textos_itens_lista": operadoras_itens_lista,
-                "frm_pgto": "8",
-                "atrib_detalhe": "CONCILIAÇÃO CAR",
-                "Status_Conciliacao": "OK - Validado por Autorização" if validado_por_auth else "OK - Batido",
-            }
-        )
+        atribuicoes_parcelas_lista = [f"{band_atrib} {d}"[:18] if d else "" for d in datas_prev_br]
+        lote_conciliado.append({
+            "Linha_Excel": linha_excel, "empresa": empresa, "cliente_sap": cliente,
+            "adquirente": operadora_exibicao, "comprovante_10_chars": ref_host2_10 or comp_csv_10_str,
+            "data_venda_dt": dt_venda_xlsm, "data_doc_e_lcto": data_venda_xlsm_br,
+            "referencia": pedido_raw, "valor_total": formatar_valor_brl(valor_xlsm),
+            "valor_total_num": valor_xlsm, "texto_cabecalho": texto_cabecalho,
+            "texto": texto_cabecalho, "conta_razao": conta_razao, "dc": "Débito",
+            "qtd_parcelas": qtd_parcelas, "valores_parcelas": resumir_parcelas_brl(parcelas_csv_vals),
+            "parcelas_lista": parcelas_csv_vals, "atribuicao_parcelas": " | ".join(atribuicoes_parcelas_lista),
+            "atribuicoes_lista": atribuicoes_parcelas_lista, "texto_parcelas_csv": operadora_exibicao,
+            "textos_itens_lista": operadoras_itens_lista, "frm_pgto": "8",
+            "atrib_detalhe": "CONCILIAÇÃO CAR",
+            "Status_Conciliacao": "OK - Validado por Autorização" if validado_por_auth else "OK - Batido",
+            "Bandeira": band_norm,
+        })
 
     df_ok = pd.DataFrame(lote_conciliado)
     df_div = pd.DataFrame(lote_divergente)
-
-    # O FB75 só libera a etapa seguinte quando todas as linhas elegíveis
-    # estiverem conciliadas e não houver nenhuma divergência original.
     fb75_token = gerar_token_execucao(
         arquivo_xlsm.getvalue(), arquivo_csv.getvalue(), aba_selecionada,
         empresa, filtro_status, apenas_confirmadas, modo_acao, mapa_contas,
-        obter_correcoes("fb75"),
+        data_inicial.isoformat(), data_final.isoformat(), obter_correcoes("fb75"),
     )
     fb75_100 = len(df_ok) > 0 and df_div.empty
     registrar_etapa(
-        "fb75",
-        fb75_100,
-        detalhe=("Todas as linhas elegíveis foram conciliadas para FB75." if fb75_100 else f"{len(df_div)} divergência(s) em {len(df_ok) + len(df_div)} linha(s) avaliadas."),
+        "fb75", fb75_100,
+        detalhe=(f"{len(df_ok)} venda(s) conciliada(s) exatamente no período {data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}." if fb75_100 else f"{len(df_div)} divergência(s) em {len(df_ok) + len(df_div)} venda(s) avaliadas. A liberação exige 100% e zero divergências."),
         token=fb75_token,
     )
     if fb75_100:
-        st.success("✅ Lançamento FB75 validado em 100%. A Validação SAP está liberada.")
+        st.success("✅ Lançamento SAP (FB75) validado em 100%. O robô VBScript está liberado.")
     else:
-        st.warning("🔒 A próxima página permanece bloqueada até todas as linhas elegíveis baterem sem divergências.")
+        st.warning("🔒 Robô SAP bloqueado. É necessário atingir 100% de correspondência e zero divergências; justificativas não substituem a conciliação real.")
 
     total_avaliados = len(df_ok) + len(df_div)
     if total_avaliados == 0:
-        st.info(f"Nenhuma linha encontrada com STATUS = '{filtro_status}' na aba '{aba_selecionada}'.")
+        st.info(f"Nenhuma linha com STATUS = '{filtro_status}' foi encontrada no período escolhido ({data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}).")
     else:
         soma_ok = float(df_ok["valor_total_num"].sum()) if not df_ok.empty else 0.0
         total_linhas_sap = int(df_ok["qtd_parcelas"].sum()) if not df_ok.empty else 0
-
-        cards_html = "\n".join(
-            [
-                '<div class="sin-kpi-grid">',
-                '<div class="sin-kpi green">',
-                '<div class="sin-kpi-label">Conciliados (Batem 100%)</div>',
-                f'<div class="sin-kpi-value">{len(df_ok)} de {total_avaliados}</div>',
-                "</div>",
-                '<div class="sin-kpi red">',
-                '<div class="sin-kpi-label">Divergências (Não Batem)</div>',
-                f'<div class="sin-kpi-value">{len(df_div)}</div>',
-                "</div>",
-                '<div class="sin-kpi gold">',
-                '<div class="sin-kpi-label">Valor Total Aprovado p/ SAP</div>',
-                f'<div class="sin-kpi-value">R$ {formatar_valor_brl(soma_ok)}</div>',
-                "</div>",
-                '<div class="sin-kpi">',
-                '<div class="sin-kpi-label">Parcelas (Linhas SAP)</div>',
-                f'<div class="sin-kpi-value">{total_linhas_sap}</div>',
-                "</div>",
-                "</div>",
-            ]
-        )
-        st.markdown(cards_html, unsafe_allow_html=True)
-
-        aba_aprovados, aba_divergencias = st.tabs(
-            [
-                f"✅ Conciliados — Prontos para SAP FB75 ({len(df_ok)})",
-                f"⚠️ Divergências — Não Batem ({len(df_div)})",
-            ]
-        )
-
+        st.markdown("### Resultado do cruzamento")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Vendas conciliadas", f"{len(df_ok)} / {total_avaliados}")
+        k2.metric("Divergências", f"{len(df_div)}")
+        k3.metric("Valor aprovado", f"R$ {formatar_valor_brl(soma_ok)}")
+        k4.metric("Parcelas para SAP", f"{total_linhas_sap}")
+        aba_aprovados, aba_divergencias = st.tabs([
+            f"✅ Conciliados — Prontos para SAP ({len(df_ok)})",
+            f"⚠️ Divergências — Bloqueadas ({len(df_div)})",
+        ])
         with aba_aprovados:
             if df_ok.empty:
-                st.warning("Nenhum lançamento bateu 100% entre o Excel e o CSV. Verifique a aba de Divergências ao lado.")
+                st.info("Nenhuma venda foi aprovada para o robô SAP.")
             else:
-                cols_ocultar = {
-                    "data_venda_dt",
-                    "parcelas_lista",
-                    "atribuicoes_lista",
-                    "textos_itens_lista",
-                    "valor_total_num",
-                    "texto",
-                }
-                cols_exibir_ok = [c for c in df_ok.columns if c not in cols_ocultar]
-                st.dataframe(df_ok[cols_exibir_ok], use_container_width=True)
-
-                itens_validos = [r.to_dict() for _, r in df_ok.iterrows()]
-                vbs_bytes = gerar_script_vbs(
-                    itens_validos,
-                    pre_editar=modo_acao.startswith("Pré-editar"),
-                    usuario_painel=st.session_state.get("usuario_logado", "tnieva"),
-                )
-                st.download_button(
-                    label=f"⬇️ Baixar Robô SAP Pronto ({len(itens_validos)} lançamentos conciliados) — executar_fb75.vbs",
-                    data=vbs_bytes,
-                    file_name=f"executar_fb75_{datetime.now().strftime('%Y%m%d_%H%M')}.vbs",
-                    mime="application/octet-stream",
-                )
-
+                cols_ocultar = {"data_venda_dt", "parcelas_lista", "atribuicoes_lista", "textos_itens_lista", "valor_total_num", "texto"}
+                st.dataframe(df_ok[[c for c in df_ok.columns if c not in cols_ocultar]], use_container_width=True, hide_index=True)
+                expected_lancamentos_auditoria = [
+                    {"Linha_Excel": int(r["Linha_Excel"]), "Valor_Total": float(r["valor_total_num"]),
+                     "Conta_Razao": str(r["conta_razao"]), "Bandeira": str(r.get("Bandeira", "")),
+                     "Cliente_SAP": str(r["cliente_sap"]), "Referencia": str(r["referencia"])}
+                    for _, r in df_ok.iterrows()
+                ]
+                if fb75_100:
+                    itens_validos = [r.to_dict() for _, r in df_ok.iterrows()]
+                    vbs_bytes = gerar_script_vbs(
+                        itens_validos, pre_editar=modo_acao.startswith("Pré-editar"),
+                        usuario_painel=usuario_portal,
+                    )
+                    agora_local = _agora_sao_paulo()
+                    usuario_arquivo = re.sub(r"[^A-Za-z0-9_-]+", "_", usuario_portal.split("@")[0]).strip("_") or "usuario"
+                    nome_vbs = f"executar_fb75_{usuario_arquivo}_{agora_local:%Y%m%d_%H%M%S}.vbs"
+                    st.download_button(
+                        label=f"⬇️ Baixar Robô SAP Pronto ({len(itens_validos)} lançamentos conciliados)",
+                        data=vbs_bytes, file_name=nome_vbs, mime="application/octet-stream",
+                        type="primary", key=f"fb75_download_vbs_{fb75_token[:12]}",
+                    )
+                    st.caption(f"Executor do portal: **{usuario_portal}** • Período: **{data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}**. O download não comprova a contabilização; a auditoria ocorre após a execução do VBScript.")
+                else:
+                    st.info("O download do robô ficará disponível somente após corrigir as divergências e reprocessar até 100%.")
         with aba_divergencias:
             if df_div.empty:
-                st.success("Nenhuma divergência encontrada! Todos os registros avaliados bateram entre o XLSM e o CSV.")
+                st.success("Nenhuma divergência encontrada. Todas as vendas do período bateram exatamente.")
             else:
-                st.warning(
-                    f"Foram encontrados **{len(df_div)}** registro(s) com divergência. "
-                    "Esses itens foram bloqueados do robô SAP. Exporte a planilha abaixo para investigar os motivos."
-                )
+                st.error(f"Foram encontradas {len(df_div)} divergência(s). O robô permanece bloqueado.")
                 df_div_pendentes = renderizar_painel_tratamento(
-                    df_div,
-                    chave_pagina="fb75",
+                    df_div, chave_pagina="fb75",
                     campos_corrigiveis=[
                         "Autorização XLSM", "Data da venda XLSM", "Valor XLSM",
                         "Bandeira XLSM", "Parcelas XLSM", "Adquirente XLSM", "Comprovante XLSM",
@@ -1490,19 +1634,26 @@ if arquivo_xlsm and arquivo_csv:
                     colunas_resumo=["Linha_Excel", "Pedido_Autorizacao", "Motivo_Divergencia"],
                 )
                 df_div_exibir = df_div_pendentes.drop(columns=[c for c in df_div_pendentes.columns if c.startswith("__")], errors="ignore")
-                if df_div_exibir.empty:
-                    st.success("Todas as divergências foram justificadas e retiradas das pendências.")
-                else:
-                    st.dataframe(df_div_exibir, use_container_width=True)
-
+                if not df_div_exibir.empty:
+                    st.dataframe(df_div_exibir, use_container_width=True, hide_index=True)
                     excel_div_bytes = gerar_excel_divergencias(df_div_exibir)
                     st.download_button(
-                        label=f"📊 Exportar Divergências em Excel ({len(df_div_exibir)} registros) — divergencias_conciliacao.xlsx",
+                        label=f"📊 Exportar divergências ({len(df_div_exibir)})",
                         data=excel_div_bytes,
-                        file_name=f"divergencias_conciliacao_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                        file_name=f"Divergencias_FB75_{_agora_sao_paulo():%Y%m%d_%H%M%S}.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     )
+                if st.button("🔄 Reprocessar validação com os mesmos arquivos", key="fb75_reprocessar", type="primary"):
+                    st.session_state["fb75_force_reprocess"] = True
+                    st.rerun()
 
-# No final da função/página fb75_page.py (após o botão de download do .vbs):
-renderizar_central_relatorios_fb75()
-renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Automação SAP ECC (FB75)")
+# A auditoria pós-execução recebe o log do VBScript e a evidência/exportação do Razão.
+# A captura automática da tela SAP depende de extensão específica do VBScript/SAP GUI; a página aceita os artefatos gerados localmente.
+renderizar_central_relatorios_fb75(
+    usuario_portal=usuario_portal,
+    expected_lancamentos=expected_lancamentos_auditoria,
+    arquivo_xlsm_bytes=xlsm_bytes_para_auditoria,
+    mapa_contas=mapa_contas,
+    periodo_execucao=periodo_fb75_auditoria,
+)
+renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Lançamento SAP (FB75)")

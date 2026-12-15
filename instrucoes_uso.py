@@ -125,31 +125,39 @@ ATENÇÃO
     },
     "fb75": {
         "nome": "04_Lancamento_FB75",
-        "titulo": "Lançamento FB75",
+        "titulo": "Lançamento SAP (FB75)",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
-PÁGINA: LANÇAMENTO FB75
+PÁGINA: LANÇAMENTO SAP (FB75)
 
 OBJETIVO
-Conferir a planilha de adquirentes contra o CSV da operadora e gerar um script VBScript para apoiar os lançamentos/baixas no SAP ECC pela FB75.
+Lançar o crédito no cadastro do cliente SAP pela transação FB75 e registrar a contrapartida de débito na conta do Razão (FBL3N), conforme bandeira e previsão de pagamento.
 
-ANTES DE PROCESSAR
-1. Na barra lateral, confirme a Empresa SAP (padrão 1000).
-2. Confira o filtro da coluna STATUS (padrão “Creditar”).
-3. Mantenha ou ajuste a opção “Exigir STATUS TRANSACAO = Confirmada”, conforme o procedimento operacional.
-4. Escolha a ação após o semáforo verde: “Gravar definitivo (Ctrl+S)” ou “Pré-editar (conferência)”.
-5. Se necessário, revise em “Contas do Razão (FBL3N) por Bandeira” o de-para das contas contábeis.
+ARQUIVOS DE ENTRADA
+1. Relatório Semanal Consolidado: XLSM gerado na Montagem e atualizado pela Validação de Baixa Automática (FBL5N). No fluxo padrão, é recuperado automaticamente.
+2. Arquivo Equals Consolidado: CSV compilado na página Validação Equals. No fluxo padrão, é recuperado automaticamente pelo artefato equals_csv_compilado.
+3. Use “Limpar tudo desta página” apenas quando precisar substituir os dois arquivos manualmente. As etapas anteriores não são apagadas.
 
-COMO UTILIZAR
-1. Carregue a Planilha Excel Adquirentes (.xlsm/.xlsx).
-2. Carregue o Arquivo CSV da Operadora (.csv), correspondente ao mesmo período.
-3. Selecione a aba de origem correta no Excel; a página sugere a aba de adquirentes automaticamente.
-4. Confira o mapeamento automático das colunas do CSV. Abra o expander de mapeamento e ajuste somente se necessário.
-5. Analise a aba “Conciliados — Prontos para SAP FB75” e a aba “Divergências — Não Batem”.
-6. Baixe “Robô SAP Pronto” somente para os registros conciliados.
-7. Execute o arquivo .VBS no computador com o SAP ECC aberto e na tela/processo esperado, acompanhando a execução e os retornos do SAP.
+PERÍODO E VALIDAÇÃO
+1. O calendário sugere o mesmo período aprovado na Validação de Baixa Automática. Ajuste a data inicial e final conforme a semana/mês a processar.
+2. O filtro considera a data da venda nos dois arquivos. A previsão de pagamento do CSV continua sendo usada para a atribuição das parcelas no SAP.
+3. Confira o mapeamento automático de data, adquirente, autorização, comprovante/NSU, parcela, produto/bandeira, valor bruto e previsão de pagamento.
+4. O valor total de cada venda deve ser idêntico até o centavo. Não existe tolerância. Não há ajuste automático de centavos nas parcelas.
+5. Corrija as divergências e reprocese. Justificativas ficam registradas, mas não substituem a conciliação real nem liberam o robô.
+6. O robô só é liberado com 100% de correspondência e zero divergências.
+
+EXECUÇÃO E AUDITORIA
+1. Baixe o VBScript liberado e execute no computador com SAP GUI aberto e autorizado. A lógica central do robô SAP permanece a mesma.
+2. Após a execução, carregue o log resultado_fb75_*.txt, a exportação da FBL3N e o print da tela FBL3N na seção de auditoria pós-execução.
+3. A conferência cruza número do documento SAP, conta do Razão e valor exato. O XLSM atualizado só é liberado quando a auditoria comprova a correspondência integral.
+4. Linhas com STATUS = Creditar que tiveram contabilização comprovada tornam-se Crédito Manual. Quando o ID SAP do cliente começa por 3, o STATUS passa a Crédito Internacional. Demais status permanecem intactos.
+5. Os arquivos de auditoria recebem identificação do usuário autenticado no portal e data/hora da execução. A identificação disponível atualmente é o e-mail de login do portal.
+6. Baixe os relatórios e comprovantes disponibilizados na página. Use o botão “Abrir pasta de manuais/evidências no SharePoint” para abrir a pasta corporativa e enviar os arquivos manualmente.
+
+ARMAZENAMENTO DAS EVIDÊNCIAS
+O portal pode manter cópias dos artefatos no repositório de recuperação/Supabase, quando configurado. O projeto-base ainda não possui credenciais e integração Microsoft Graph para gravar arquivos diretamente no SharePoint; portanto, o envio para essa pasta é manual até que a integração autenticada seja configurada.
 
 ATENÇÃO
-Somente os registros aprovados pela conciliação são incluídos no script. Analise as divergências antes da execução e confirme se a opção de gravação selecionada está de acordo com a autorização operacional.
+O download do VBScript não comprova a contabilização. A confirmação depende do log da execução, da conferência documental com a exportação FBL3N e da captura visual da tela FBL3N após o término do robô. A captura é anexada à página de auditoria; a aplicação web não consegue capturar automaticamente a tela SAP que está sendo executada no computador do usuário.
 """,
     },
     "validacao_sap": {
@@ -362,6 +370,27 @@ def renderizar_botao_instrucoes(chave_pagina: str) -> None:
             "Manual demonstrativo v0.1. O botão do SharePoint abre a pasta de destino; "
             "após publicar o PDF aprovado, o link poderá ser substituído pelo endereço direto do documento."
         )
+        return
+
+    if chave_pagina == "fb75":
+        col_txt, col_sharepoint = st.columns([1, 1], gap="small")
+        with col_txt:
+            st.download_button(
+                label="📘 Baixar instruções",
+                data=dados["texto"].encode("utf-8-sig"),
+                file_name=f"Instrucoes_{dados['nome']}.txt",
+                mime="text/plain; charset=utf-8",
+                help="Baixe o passo a passo do Lançamento SAP (FB75), incluindo arquivos de entrada, período e auditoria pós-execução.",
+                use_container_width=True,
+                key="download_instrucoes_fb75",
+            )
+        with col_sharepoint:
+            st.link_button(
+                "📂 Abrir pasta de manuais no SharePoint",
+                url=SHAREPOINT_MANUAIS_EQUALS_URL,
+                help="Abre a mesma pasta corporativa de manuais e instruções utilizada nas demais páginas.",
+                use_container_width=True,
+            )
         return
 
     st.download_button(

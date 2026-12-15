@@ -1,0 +1,44 @@
+S.I.N. PORTAL CAR — PATCH LANÇAMENTO SAP (FB75)
+Data: 15/12/2026
+
+ARQUIVOS A SUBSTITUIR
+Copie os quatro arquivos deste pacote para a pasta raiz FB75-RECAL-main do projeto, substituindo:
+- app.py
+- fb75_page.py
+- relatorio_fb75_sin.py
+- instrucoes_uso.py
+
+ESCOPO
+- Atualização exclusiva da página Lançamento SAP (FB75), de sua auditoria e manual.
+- app.py: apenas o título do item de menu FB75 foi atualizado para “Lançamento SAP (FB75)”.
+- A página Validação Equals (pages/2_Conciliacao_Multi_Base.py) não foi alterada.
+- A página Validação de Baixa Automática/FBL5N mantém o motor existente.
+- A função gerar_script_vbs() foi comparada com o ZIP de backup e permanece idêntica.
+
+REGRAS IMPLEMENTADAS
+- Recuperação automática do XLSM atualizado pela Validação de Baixa Automática e do CSV compilado pela Validação Equals.
+- Upload manual disponível após “Limpar tudo desta página”; limpeza limitada aos dados locais da FB75.
+- Calendário por data da venda; a previsão de pagamento permanece destinada à atribuição das parcelas.
+- Elegibilidade limitada a STATUS = Creditar e exigência de previsão de pagamento válida.
+- Conciliação monetária em centavos inteiros, sem tolerância; qualquer diferença bloqueia a venda.
+- Robô disponível somente com 100% de correspondência e zero divergências.
+- Auditoria pós-execução pelo log do VBScript, exportação FBL3N e captura(s) de tela anexada(s).
+- Comparação de documento SAP, conta do Razão e valor exato; documento/conta não pode ser reutilizado para validar outra venda.
+- XLSM só recebe atualização após auditoria 100%; apenas linhas confirmadas e originalmente Creditar são alteradas. SAP iniciado por 3: Crédito Internacional; demais: Crédito Manual.
+- Demais STATUS e o projeto VBA são preservados.
+
+LIMITAÇÕES OPERACIONAIS QUE EXIGEM CONFIGURAÇÃO OU AÇÃO DO OPERADOR
+1. Captura de tela: a aplicação Streamlit não consegue capturar a janela SAP GUI que roda no computador do usuário. Depois que o robô terminar, anexe a(s) captura(s) da FBL3N na área de auditoria. O print é obrigatório para fechar a auditoria 100%.
+2. SharePoint: o backup contém o link para abrir a pasta corporativa, mas não há credenciais/API Microsoft Graph configuradas para upload direto. Baixe os arquivos de auditoria e evidências e envie-os manualmente à pasta SharePoint. O portal também usa o repositório de recuperação/Supabase quando configurado.
+3. Identificação do executor: o módulo de autenticação disponibiliza o e-mail do usuário no portal; este é o identificador usado nos relatórios/nomes de arquivo, sem inferir nome completo.
+4. CSV Equals real: o pacote recupera o artefato equals_csv_compilado da execução anterior, mas o CSV consolidado correspondente não foi anexado nesta etapa para um teste ponta a ponta com seus cabeçalhos reais. Confira o mapeamento na primeira execução.
+5. Não foi possível executar a interface Streamlit nem o robô contra SAP real neste ambiente; o Streamlit e uma sessão SAP GUI conectada não estão disponíveis.
+
+TESTES EXECUTADOS
+- py_compile com warnings tratados como erro: aprovado para os quatro arquivos.
+- ZIP/XLSM de saída: integridade OK.
+- XLSM de teste: status de duas linhas atualizados conforme SAP ID (prefixo 3 / demais); vbaProject.bin preservado.
+- Comparação de auditoria: correspondência exata aprova; diferença de R$ 0,01 bloqueia.
+- Documento/conta repetido entre vendas é bloqueado.
+- Verificação estrutural: páginas Equals e validação FBL5N permanecem idênticas ao ZIP original.
+- Função gerar_script_vbs() permanece idêntica ao ZIP original.

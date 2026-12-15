@@ -5036,7 +5036,7 @@ pag_validacao_baixa = st.Page(
 )
 pag_fb75 = st.Page(
     "fb75_page.py",
-    title=titulo_menu_fluxo("fb75", "Lançamento FB75"),
+    title=titulo_menu_fluxo("fb75", "Lançamento SAP (FB75)"),
 )
 pag_validacao_sap = st.Page(
     _resolver_pagina_pasta(
