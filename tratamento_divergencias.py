@@ -14,6 +14,16 @@ import pandas as pd
 import streamlit as st
 
 
+def _persistir_decisoes_e_correcoes(chave_pagina: str) -> None:
+    """Guarda escolhas confirmadas para recuperação após reinício do portal."""
+    try:
+        from recuperacao_execucao import salvar_estado_interativo
+        salvar_estado_interativo([f"{chave_pagina}_decisoes", f"{chave_pagina}_overrides"])
+    except Exception:
+        # A indisponibilidade do backup não deve interromper o tratamento normal.
+        pass
+
+
 def _atualizar_selecao_lote(chave_checkbox: str, chave_multiselect: str, ids: list[str]) -> None:
     """Seleciona ou limpa todo o grupo quando o checkbox de lote é acionado."""
     st.session_state[chave_multiselect] = list(ids) if st.session_state.get(chave_checkbox) else []
@@ -187,6 +197,7 @@ def renderizar_painel_tratamento(
                 st.caption(f"Justificativa: {motivo_just}")
                 if st.button("Reabrir divergência", key=f"{chave_pagina}_{id_just}_reabrir"):
                     decisoes.pop(id_just, None)
+                    _persistir_decisoes_e_correcoes(chave_pagina)
                     st.rerun()
 
     # Justificativa em lote: habilitada somente quando há mais de duas linhas
@@ -270,6 +281,7 @@ def renderizar_painel_tratamento(
                                         "justificativa_em_lote": True,
                                         "motivo_origem": motivo,
                                     }
+                                _persistir_decisoes_e_correcoes(chave_pagina)
                                 st.success(f"Justificativa aplicada a {len(selecionados)} registro(s).")
                                 st.rerun()
 
@@ -327,6 +339,7 @@ def renderizar_painel_tratamento(
                         st.error("Informe uma justificativa antes de salvar.")
                     else:
                         decisoes[row_id] = {"acao": "justificar", "justificativa": justificativa.strip()}
+                        _persistir_decisoes_e_correcoes(chave_pagina)
                         st.rerun()
 
             elif acao == "Corrigir informação":
@@ -365,6 +378,7 @@ def renderizar_painel_tratamento(
                                 "id_origem": id_alvo, "valor": str(valor).strip(),
                             }
                             st.session_state[f"{chave_pagina}_force_reprocess"] = True
+                            _persistir_decisoes_e_correcoes(chave_pagina)
                             st.rerun()
 
     return pendentes

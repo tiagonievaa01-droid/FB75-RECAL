@@ -13,6 +13,10 @@ from tratamento_divergencias import (
     renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
 from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
+from recuperacao_execucao import (
+    registrar_upload, iniciar_etapa, salvar_artefato, renderizar_aviso_recuperacao,
+    recuperar_upload_artefato, recuperar_artefato,
+)
 
 # No topo do fb75_page.py (junto aos imports):
 from relatorio_fb75_sin import renderizar_central_relatorios_fb75
@@ -47,6 +51,7 @@ renderizar_cabecalho_sin(
     subtitulo="Cruzamento <strong>Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv)</strong> com atribuição por previsão de pagamento e trava de semáforo verde",
     badge="S.I.N. Implant System • Contas a Receber",
 )
+renderizar_aviso_recuperacao()
 renderizar_botao_instrucoes("fb75")
 renderizar_resumo_operacional(
     "Carregue a planilha XLSM e o CSV da operadora do mesmo período. Confira o mapeamento automático das colunas e veja quais vendas foram conciliadas; somente os itens aprovados liberam o arquivo para execução no SAP."
@@ -1000,22 +1005,35 @@ mapa_contas = {
 # --- CARREGAMENTO DOS DOIS ARQUIVOS ---
 col_up1, col_up2 = st.columns(2)
 with col_up1:
-    arquivo_xlsm = st.file_uploader(
+    arquivo_xlsm = registrar_upload("fb75", "fb75_xlsm_file", st.file_uploader(
         "📂 1. Planilha Excel Adquirentes (.xlsm / .xlsx)",
-        type=["xlsx", "xls", "xlsm"],
-    )
+        type=["xlsx", "xls", "xlsm"], key="fb75_xlsm_file",
+    ))
 with col_up2:
-    arquivo_csv = st.file_uploader(
+    arquivo_csv = registrar_upload("fb75", "fb75_csv_file", st.file_uploader(
         "📄 2. Arquivo CSV da Operadora (.csv)",
-        type=["csv"],
-    )
+        type=["csv"], key="fb75_csv_file",
+    ))
+
+if not arquivo_xlsm:
+    try:
+        arquivo_xlsm = recuperar_upload_artefato("baixa_automatica_xlsm")
+    except Exception:
+        arquivo_xlsm = None
 
 if arquivo_xlsm and not arquivo_csv:
     st.info("Carregue também o **Arquivo CSV da Operadora (.csv)** ao lado para iniciar o batimento e liberar a baixa.")
 
 if arquivo_xlsm and arquivo_csv:
+    iniciar_etapa("fb75", "Validação dos dados de lançamento FB75 iniciada.")
     # Exige a versão do XLSM liberada pela Validação de Baixa Automática.
     xlsm_baixa_liberado = st.session_state.get("validacao_baixa_auto_ultimo_resultado", {}).get("xlsm_final")
+    if not xlsm_baixa_liberado:
+        try:
+            artefato_baixa = recuperar_artefato("baixa_automatica_xlsm")
+            xlsm_baixa_liberado = artefato_baixa[1] if artefato_baixa else None
+        except Exception:
+            xlsm_baixa_liberado = None
     if xlsm_baixa_liberado and arquivo_xlsm.getvalue() != xlsm_baixa_liberado:
         registrar_etapa(
             "fb75", False,

@@ -13,7 +13,7 @@ O QUE É SALVO
 CONFIGURAÇÃO ÚNICA OBRIGATÓRIA
 1. Abra o projeto Supabase da S.I.N.
 2. Entre em SQL Editor.
-3. Execute o arquivo supabase/recuperacao_execucoes.sql. Ele cria a tabela portal_car_execucoes e o bucket privado portal-car-recuperacao.
+3. Execute o arquivo supabase/recuperacao_execucoes.sql. Ele cria a tabela portal_car_execucoes e o bucket privado portal-car-recuperacao. ATENÇÃO: o SQL do histórico semanal (historico_relatorio_semanal.sql) não cria essas estruturas de recuperação; este segundo SQL também é obrigatório.
 4. No Streamlit Cloud, abra Settings > Secrets.
 5. Mantenha as configurações de autenticação e Supabase já existentes e acrescente service_role_key na seção [supabase]. Exemplo:
 
@@ -35,7 +35,7 @@ SEGURANÇA
 COMO RETOMAR
 1. Entre novamente no portal com o mesmo e-mail corporativo.
 2. O portal localiza a última execução incompleta daquele usuário.
-3. Os arquivos guardados reaparecem como arquivos recuperados e são entregues à lógica da página sem exigir novo upload.
+3. Os arquivos guardados reaparecem como arquivos recuperados e são entregues à lógica da página sem exigir novo upload. O seletor nativo do Streamlit pode parecer vazio após a retomada, mas o conteúdo restaurado é entregue ao processamento e os nomes recuperados aparecem logo abaixo do upload.
 4. Acesse a etapa indicada e clique no botão de processamento ou em Retomar processamento.
 5. O portal reaplica as justificativas/correções confirmadas e utiliza os períodos de datas previamente salvos.
 6. As etapas concluídas continuam registradas; uma alteração em uma etapa anterior invalida as etapas posteriores, exigindo nova validação para manter a integridade do fluxo.

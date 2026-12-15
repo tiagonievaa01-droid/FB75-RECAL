@@ -27,6 +27,7 @@ from tratamento_divergencias import (
     obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
 from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
+from recuperacao_execucao import registrar_upload, iniciar_etapa, renderizar_aviso_recuperacao, botao_retomar_etapa
 
 try:
     st.set_page_config(
@@ -2540,6 +2541,7 @@ def render_pagina_validacao_sap_adq():
             "valor total, parcelas/linhas e texto da adquirente."
         ),
     )
+    renderizar_aviso_recuperacao()
     renderizar_botao_instrucoes("validacao_sap_adq")
     renderizar_resumo_operacional(
         "Envie FBL3N, FBL5N e os extratos das adquirentes do mesmo período. Execute a validação, confira o resumo por bandeira e trate as autorizações divergentes antes de exportar o relatório."
@@ -2591,36 +2593,36 @@ def render_pagina_validacao_sap_adq():
     with sap_col:
         st.markdown('<div class="sin-col-heading">1. Arquivos SAP — lado esquerdo</div>', unsafe_allow_html=True)
         st.caption("Envie as duas extrações do SAP. As contas/clientes determinam a bandeira automaticamente.")
-        f_fbl3n = st.file_uploader(
+        f_fbl3n = registrar_upload("validacao_sap_adq", "vsxadq_fbl3n_file", st.file_uploader(
             "SAP FBL3N — contas 112026 MASTER | 112025 VISA | 112028 ELO | 112023 AMEX",
             type=["xlsx", "csv"],
             key="vsxadq_fbl3n_file",
-        )
-        f_fbl5n = st.file_uploader(
+        ))
+        f_fbl5n = registrar_upload("validacao_sap_adq", "vsxadq_fbl5n_file", st.file_uploader(
             "SAP FBL5N — clientes 123321 MASTER | 123324 VISA | 123326 ELO | 123323 AMEX",
             type=["xlsx", "csv"],
             key="vsxadq_fbl5n_file",
-        )
+        ))
 
     with adq_col:
         st.markdown('<div class="sin-col-heading">2. Arquivos das adquirentes — lado direito</div>', unsafe_allow_html=True)
         st.caption("Envie os relatórios correspondentes ao mesmo período das extrações SAP.")
-        f_getnet = st.file_uploader(
+        f_getnet = registrar_upload("validacao_sap_adq", "vsxadq_getnet_file", st.file_uploader(
             "Adquirente GetNet — relatório CARTÕES (.csv ou .xlsx)",
             type=["csv", "xlsx"],
             key="vsxadq_getnet_file",
-        )
-        f_stone = st.file_uploader(
+        ))
+        f_stone = registrar_upload("validacao_sap_adq", "vsxadq_stone_file", st.file_uploader(
             "Adquirente Stone — relatório Report (.csv ou .xlsx)",
             type=["csv", "xlsx"],
             key="vsxadq_stone_file",
-        )
-        f_pagarme = st.file_uploader(
+        ))
+        f_pagarme = registrar_upload("validacao_sap_adq", "vsxadq_pagarme_files", st.file_uploader(
             "Adquirente Pagar.me — arquivos das filiais (.csv ou .xlsx)",
             type=["csv", "xlsx"],
             accept_multiple_files=True,
             key="vsxadq_pagarme_files",
-        )
+        ), aceitar_multiplos=True)
 
     st.info(
         "A chave principal é o código/número de autorização. Após localizar a mesma autorização, o sistema confere bandeira, "
@@ -2630,7 +2632,8 @@ def render_pagina_validacao_sap_adq():
         "Todos os uploads aceitam CSV ou XLSX."
     )
 
-    if st.button("Executar validação SAP x ADQ", type="primary", key="vsxadq_btn_validar", use_container_width=True) or consumir_reprocessamento("validacao_sap_adq"):
+    if st.button("Executar validação SAP x ADQ", type="primary", key="vsxadq_btn_validar", use_container_width=True) or botao_retomar_etapa("validacao_sap_adq") or consumir_reprocessamento("validacao_sap_adq"):
+        iniciar_etapa("validacao_sap_adq", "Validação das bases SAP contra adquirentes iniciada.")
         if not f_fbl3n or not f_fbl5n:
             st.error("Envie os dois relatórios do SAP: **FBL3N** e **FBL5N**.")
             return

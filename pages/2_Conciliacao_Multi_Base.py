@@ -15,6 +15,10 @@ from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_si
 from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar, renderizar_rodape_sin
 from tratamento_divergencias import renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento
 from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
+from recuperacao_execucao import (
+    registrar_upload, iniciar_etapa, salvar_artefato, renderizar_aviso_recuperacao,
+    recuperar_upload_artefato, botao_retomar_etapa,
+)
 
 try:
     st.set_page_config(
@@ -1035,6 +1039,7 @@ def render_pagina_conciliacao_multibase():
         titulo="Conciliação Multi-Base — Equals × XLSM × Adquirentes",
         subtitulo="Validação cruzada (Bandeira, Parcelas, Valores, Data, Cartão, Autorização e NSU) e Compilação CSV Equals",
     )
+    renderizar_aviso_recuperacao()
     renderizar_botao_instrucoes("validacao_equals")
     renderizar_resumo_operacional(
         "Envie os CSVs da Equals e as bases de comparação disponíveis. Clique em “Validar Bases” e confira as abas de "
@@ -1044,41 +1049,47 @@ def render_pagina_conciliacao_multibase():
     c1, c2, c3 = st.columns(3, gap="medium")
     with c1:
         st.markdown('<div class="sin-col-heading">1. Arquivos Equals (Dias Avulsos)</div>', unsafe_allow_html=True)
-        f_equals_list = st.file_uploader(
+        f_equals_list = registrar_upload("validacao_equals", "mb_equals_files", st.file_uploader(
             "Extratos Equals (.csv)",
             type=["csv"],
             accept_multiple_files=True,
             key="mb_equals_files",
-        )
-        f_xlsm_mb = st.file_uploader(
+        ), aceitar_multiplos=True)
+        f_xlsm_mb = registrar_upload("validacao_equals", "mb_xlsm_file", st.file_uploader(
             "Planilha Consolidada (.xlsm / .xlsx)",
             type=["xlsm", "xlsx"],
             key="mb_xlsm_file",
-        )
+        ))
 
     with c2:
         st.markdown('<div class="sin-col-heading">2. Adquirentes — GetNet & Pagar.me</div>', unsafe_allow_html=True)
-        f_getnet_mb = st.file_uploader(
+        f_getnet_mb = registrar_upload("validacao_equals", "mb_getnet_file", st.file_uploader(
             "Extrato GetNet (CARTÕES .xlsx)",
             type=["xlsx"],
             key="mb_getnet_file",
-        )
-        f_pagarme_mb = st.file_uploader(
+        ))
+        f_pagarme_mb = registrar_upload("validacao_equals", "mb_pagarme_files", st.file_uploader(
             "Extratos Pagar.me Filiais (.csv)",
             type=["csv"],
             accept_multiple_files=True,
             key="mb_pagarme_files",
-        )
+        ), aceitar_multiplos=True)
 
     with c3:
         st.markdown('<div class="sin-col-heading">3. Adquirente — Stone</div>', unsafe_allow_html=True)
-        f_stone_mb = st.file_uploader(
+        f_stone_mb = registrar_upload("validacao_equals", "mb_stone_file", st.file_uploader(
             "Extrato Stone (Report .xlsx)",
             type=["xlsx"],
             key="mb_stone_file",
-        )
+        ))
 
-    if st.button("Validar Bases e Compilar CSV Equals", type="primary", key="mb_btn_processar") or consumir_reprocessamento("validacao_equals"):
+    if not f_xlsm_mb:
+        try:
+            f_xlsm_mb = recuperar_upload_artefato("montagem_relatorio_xlsm")
+        except Exception:
+            f_xlsm_mb = None
+    if st.button("Validar Bases e Compilar CSV Equals", type="primary", key="mb_btn_processar") or botao_retomar_etapa("validacao_equals") or consumir_reprocessamento("validacao_equals"):
+        iniciar_etapa("validacao_equals", "Cruzamento dos extratos Equals com XLSM e adquirentes iniciado.")
         if not f_equals_list:
             st.error("Envie ao menos um arquivo CSV da Equals para iniciar a validação e compilação.")
             return
@@ -1086,6 +1097,12 @@ def render_pagina_conciliacao_multibase():
             st.error("Para seguir a sequência, envie o XLSM gerado na página Montar Dados Adquirentes.")
             return
         xlsm_etapa_anterior = st.session_state.get("montagem_dados_ultimo_resultado", {}).get("xlsm_out")
+        if not xlsm_etapa_anterior:
+            try:
+                artefato_etapa_anterior = recuperar_upload_artefato("montagem_relatorio_xlsm")
+                xlsm_etapa_anterior = artefato_etapa_anterior.getvalue() if artefato_etapa_anterior else None
+            except Exception:
+                xlsm_etapa_anterior = None
         if xlsm_etapa_anterior and f_xlsm_mb.getvalue() != xlsm_etapa_anterior:
             registrar_etapa("validacao_equals", False, "O XLSM enviado não corresponde ao arquivo aprovado na Montagem de Dados.", gerar_token_execucao(f_xlsm_mb.getvalue()))
             st.error("O XLSM carregado não é o arquivo liberado pela página Montar Dados Adquirentes. Baixe novamente o XLSM consolidado aprovado e carregue-o aqui.")
@@ -1343,6 +1360,10 @@ def render_pagina_conciliacao_multibase():
                     f_stone_mb.getvalue() if f_stone_mb else b"",
                 ),
             }
+            salvar_artefato(
+                "validacao_equals", "equals_csv_compilado",
+                f"Equals_Consolidado_{stamp}.csv", csv_compilado_bytes, "text/csv",
+            )
 
     resultado_mb = st.session_state.get("mb_ultimo_resultado")
     if resultado_mb:

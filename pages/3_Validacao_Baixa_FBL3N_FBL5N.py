@@ -27,6 +27,7 @@ from tratamento_divergencias import (
     obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
 from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
+from recuperacao_execucao import registrar_upload, iniciar_etapa, renderizar_aviso_recuperacao, botao_retomar_etapa
 
 try:
     st.set_page_config(
@@ -2424,6 +2425,7 @@ def render_pagina_validacao_baixa():
         titulo="Validação de Baixa — Adquirentes × (FBL3N ⊕ FBL5N)",
         subtitulo="Conferência 100% complementar entre <strong>Adquirentes</strong> (GetNet, Stone, Pagar.me Filiais) e <strong>SAP FBL3N / FBL5N</strong> (o que está na FBL5N não estará na FBL3N e vice-versa)",
     )
+    renderizar_aviso_recuperacao()
     renderizar_botao_instrucoes("validacao_sap")
     renderizar_resumo_operacional(
         "Envie os relatórios FBL3N e FBL5N e os extratos disponíveis das adquirentes do mesmo período. Clique em validar, revise os itens conciliados e trate as divergências antes de exportar o relatório."
@@ -2472,44 +2474,45 @@ def render_pagina_validacao_baixa():
     c1, c2, c3 = st.columns(3)
     with c1:
         st.markdown('<div class="sin-col-heading">1. Relatórios SAP (FBL3N e FBL5N)</div>', unsafe_allow_html=True)
-        f_fbl3n = st.file_uploader(
+        f_fbl3n = registrar_upload("validacao_sap", "vb_fbl3n_file", st.file_uploader(
             "Exportação SAP FBL3N (Contas 112023, 112025, 112026, 112028)",
             type=["xlsx", "xls", "csv"],
             key="vb_fbl3n_file",
-        )
-        f_fbl5n = st.file_uploader(
+        ))
+        f_fbl5n = registrar_upload("validacao_sap", "vb_fbl5n_file", st.file_uploader(
             "Exportação SAP FBL5N (Clientes 123323, 123324, 123321, 123326)",
             type=["xlsx", "xls", "csv"],
             key="vb_fbl5n_file",
-        )
+        ))
 
     with c2:
         st.markdown('<div class="sin-col-heading">2. Adquirentes — GetNet & Stone</div>', unsafe_allow_html=True)
-        f_getnet = st.file_uploader(
+        f_getnet = registrar_upload("validacao_sap", "vb_getnet_file", st.file_uploader(
             "Extrato GetNet (CARTÕES .xlsx)",
             type=["xlsx"],
             key="vb_getnet_file",
-        )
-        f_stone = st.file_uploader(
+        ))
+        f_stone = registrar_upload("validacao_sap", "vb_stone_file", st.file_uploader(
             "Extrato Stone (Report .xlsx)",
             type=["xlsx"],
             key="vb_stone_file",
-        )
+        ))
 
     with c3:
         st.markdown('<div class="sin-col-heading">3. Adquirente — Pagar.me (Filiais)</div>', unsafe_allow_html=True)
-        f_pagarme = st.file_uploader(
+        f_pagarme = registrar_upload("validacao_sap", "vb_pagarme_files", st.file_uploader(
             "Extratos Pagar.me Filiais (.csv)",
             type=["csv"],
             accept_multiple_files=True,
             key="vb_pagarme_files",
-        )
+        ), aceitar_multiplos=True)
         st.caption(
             "📄 A exportação em **PDF** e **Word (.docx)** fica sempre habilitada após a validação — "
             "tanto com **100% conciliado** quanto caso existam **divergências**."
         )
 
-    if st.button("Validar Baixa (Adquirentes × [FBL3N ⊕ FBL5N])", type="primary", key="vb_btn_validar") or consumir_reprocessamento("validacao_sap"):
+    if st.button("Validar Baixa (Adquirentes × [FBL3N ⊕ FBL5N])", type="primary", key="vb_btn_validar") or botao_retomar_etapa("validacao_sap") or consumir_reprocessamento("validacao_sap"):
+        iniciar_etapa("validacao_sap", "Validação dos extratos adquirentes com FBL3N e FBL5N iniciada.")
         if not f_fbl3n or not f_fbl5n:
             st.error("Envie os dois relatórios do SAP: **FBL3N** e **FBL5N**.")
             return

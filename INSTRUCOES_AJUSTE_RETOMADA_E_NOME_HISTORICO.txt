@@ -1,0 +1,35 @@
+S.I.N. PORTAL CAR — RETOMADA DOS UPLOADS E NOME DO XLSM HISTÓRICO
+
+ALTERAÇÕES NO CÓDIGO
+- Recuperação mostra a etapa registrada, quantidade de arquivos salvos e confirmações dos uploads restaurados.
+- Se o backup não estiver habilitado, o portal informa explicitamente que os arquivos ainda podem desaparecer ao sair.
+- Uploads da página Extratos de Cartões e dos logs do robô em FB75 também passam a ser persistidos.
+- Período mês/ano da página Extratos de Cartões é recuperado.
+- A planilha de Extratos de Cartões gerada pode ser recuperada como artefato.
+- O XLSM baixado do Histórico dos Relatórios Semanais passa a usar o nome:
+  RELATORIO SEMANAL DE VENDAS_SEMANA 1_DEZEMBRO_2026.xlsm
+  O mês, ano e semana são calculados a partir do registro selecionado.
+
+CONFIGURAÇÃO OBRIGATÓRIA NO SUPABASE
+O usuário já configurou o SQL do histórico semanal e o bucket relatorios-semanais.
+Para persistir os uploads entre sessões, ainda é necessário executar UMA VEZ:
+  supabase/recuperacao_execucoes.sql
+Esse SQL cria:
+  - tabela public.portal_car_execucoes
+  - bucket privado portal-car-recuperacao
+
+A chave privada do servidor já deve estar configurada no Streamlit Secrets como:
+  [supabase]
+  service_role_key = "sb_secret_..."
+Não colocar a chave em arquivos do GitHub nem compartilhá-la em capturas de tela.
+
+IMPORTANTE SOBRE O FILE UPLOADER
+O Streamlit não permite preencher visualmente o widget file_uploader com bytes recuperados. Por isso, após voltar ao portal, o seletor pode parecer vazio; o portal, porém, recupera o conteúdo do Supabase e o entrega automaticamente à lógica de processamento. Uma mensagem informa os nomes dos arquivos restaurados. Para iniciar outro processo, use a opção de nova execução ou o botão Limpar da página correspondente.
+
+PUBLICAÇÃO
+Substituir os arquivos modificados no GitHub mantendo o restante do projeto:
+- recuperacao_execucao.py
+- historico_relatorio_semanal.py
+- extratos_cartoes_page.py
+- relatorio_fb75_sin.py
+Nenhum SQL do histórico semanal precisa ser executado novamente. Execute apenas recuperacao_execucoes.sql se ainda não tiver sido executado.

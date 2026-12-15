@@ -10,6 +10,7 @@ from tema_sin import (
     renderizar_rodape_sin,
 )
 from fluxo_sequencial import exigir_etapa, confirmar_recalendarizacao, invalidar_fluxo_desde
+from recuperacao_execucao import iniciar_etapa, renderizar_aviso_recuperacao
 
 try:
     st.set_page_config(
@@ -51,6 +52,10 @@ renderizar_cabecalho_sin(
     badge="S.I.N. Implant System • Recalendarização de Cartões",
     mostrar_stepper=False,
 )
+renderizar_aviso_recuperacao()
+fluxo_inicio_recal = st.session_state.get("sin_portal_car_fluxo_sequencial", {})
+if not bool(fluxo_inicio_recal.get("recalendarizacao", {}).get("concluida")):
+    iniciar_etapa("recalendarizacao", "Módulo de recalendarização aberto; aguardando confirmação operacional.")
 renderizar_botao_instrucoes("recalendarizacao")
 
 

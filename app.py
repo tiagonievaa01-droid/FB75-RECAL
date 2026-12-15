@@ -26,6 +26,12 @@ from historico_relatorio_semanal import (
     hoje_sao_paulo, data_ultimo_domingo_concluido, periodo_semanal_mes,
     renderizar_historico_relatorios, callback_registrar_historico_montagem,
 )
+from recuperacao_execucao import (
+    inicializar_recuperacao, registrar_upload, iniciar_etapa,
+    salvar_artefato, recuperar_artefato, recuperar_upload_artefato,
+    renderizar_aviso_recuperacao, renderizar_controle_nova_execucao,
+    contexto_execucao, salvar_contexto_execucao, botao_retomar_etapa, salvar_estado_interativo,
+)
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
 # Isso evita conflitos com cópias de auth_supabase.py em outros diretórios do ambiente.
@@ -1976,11 +1982,27 @@ def pagina_montar_dados_adquirentes():
         titulo="Montagem Relatório Semanal",
         subtitulo="Consolidação das vendas das adquirentes e dos dados cadastrais dos clientes",
     )
+    renderizar_aviso_recuperacao()
     renderizar_resumo_operacional(
         "O Relatório Semanal reúne, em um único XLSM, as vendas das adquirentes e os dados dos clientes. "
         "Ele serve como base gerencial para as baixas e conciliações de vendas da semana selecionada."
     )
     renderizar_botao_instrucoes("montar_dados")
+    renderizar_controle_nova_execucao(widget_keys=(
+        "montagem_upload_relatorio_semanal", "montagem_upload_stone", "montagem_upload_pagarme_filiais",
+        "montagem_upload_getnet", "montagem_upload_controlpay", "montagem_upload_paygo",
+        "montagem_upload_pagarme_matriz", "montagem_upload_base_sap", "montagem_relatorio_semana_data_ref",
+        "mb_equals_files", "mb_xlsm_file", "mb_getnet_file", "mb_pagarme_files", "mb_stone_file",
+        "xlsm_e2", "fbl5n_e2", "fb75_xlsm_file", "fb75_csv_file",
+        "vb_fbl3n_file", "vb_fbl5n_file", "vb_getnet_file", "vb_stone_file", "vb_pagarme_files",
+        "vsxadq_fbl3n_file", "vsxadq_fbl5n_file", "vsxadq_getnet_file", "vsxadq_stone_file", "vsxadq_pagarme_files",
+    ))
+    contexto_salvo = contexto_execucao()
+    if "montagem_relatorio_semana_data_ref" not in st.session_state and contexto_salvo.get("data_ref"):
+        try:
+            st.session_state["montagem_relatorio_semana_data_ref"] = datetime.date.fromisoformat(contexto_salvo["data_ref"])
+        except Exception:
+            pass
 
     data_ref_semana = st.date_input(
         "Selecione uma data da semana que será montada",
@@ -1989,6 +2011,12 @@ def pagina_montar_dados_adquirentes():
         key="montagem_relatorio_semana_data_ref",
     )
     periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref_semana)
+    salvar_contexto_execucao({
+        "data_ref": data_ref_semana.isoformat(),
+        "periodo_inicio": periodo_inicio.isoformat(),
+        "periodo_fim": periodo_fim.isoformat(),
+        "semana_ref": int(semana_ref),
+    })
     st.caption(
         f"Período selecionado: **Semana {semana_ref} — "
         f"{periodo_inicio:%d/%m/%Y} a {periodo_fim:%d/%m/%Y}**. "
@@ -2001,43 +2029,43 @@ def pagina_montar_dados_adquirentes():
             "1. Bases Fundamentais",
             "Relatório gerencial que agrega as informações das adquirentes aos dados dos clientes para apoiar as baixas e a conciliação de vendas. No arquivo XLSM, a aba utilizada é Dados_Adquirentes; as demais abas serão mantidas, porém ocultas no arquivo final.",
         )
-        f_xlsm = st.file_uploader(
+        f_xlsm = registrar_upload("montar_dados", "montagem_upload_relatorio_semanal", st.file_uploader(
             "Planilha de Relatório Semanal (.xlsm)", type=["xlsm"],
             key="montagem_upload_relatorio_semanal",
-        )
+        ))
     with c2:
         renderizar_titulo_upload_com_info(
             "2. Adquirentes Principais",
             "Principais plataformas de dados das transações de cartões realizadas entre a S.I.N. e os clientes. Use os relatórios Stone, Pagar.me Filiais e GetNet.",
         )
-        f_stone = st.file_uploader(
+        f_stone = registrar_upload("montar_dados", "montagem_upload_stone", st.file_uploader(
             "Extrato Stone (Report .xlsx)", type=["xlsx"], key="montagem_upload_stone"
-        )
-        f_pagarme_filiais = st.file_uploader(
+        ))
+        f_pagarme_filiais = registrar_upload("montar_dados", "montagem_upload_pagarme_filiais", st.file_uploader(
             "Extratos Pagar.me Filiais (.csv)", type=["csv"], accept_multiple_files=True,
             key="montagem_upload_pagarme_filiais",
-        )
-        f_getnet = st.file_uploader(
+        ), aceitar_multiplos=True)
+        f_getnet = registrar_upload("montar_dados", "montagem_upload_getnet", st.file_uploader(
             "Extrato GetNet (CARTÕES .xlsx)", type=["xlsx"], key="montagem_upload_getnet"
-        )
+        ))
     with c3:
         renderizar_titulo_upload_com_info(
             "3. Relatórios de Apoio",
             "Arquivos complementares que enriquecem o histórico de vendas e ajudam a unificar as informações dos clientes e das adquirentes.",
         )
-        f_cp = st.file_uploader(
+        f_cp = registrar_upload("montar_dados", "montagem_upload_controlpay", st.file_uploader(
             "ControlPay (Vendas Analítico .xlsx)", type=["xlsx"], key="montagem_upload_controlpay"
-        )
-        f_paygo = st.file_uploader(
+        ))
+        f_paygo = registrar_upload("montar_dados", "montagem_upload_paygo", st.file_uploader(
             "Extrato PayGo (.csv)", type=["csv"], key="montagem_upload_paygo"
-        )
-        f_pagarme_matriz = st.file_uploader(
+        ))
+        f_pagarme_matriz = registrar_upload("montar_dados", "montagem_upload_pagarme_matriz", st.file_uploader(
             "Extratos Pagar.me Matriz (.csv)", type=["csv"], accept_multiple_files=True,
             key="montagem_upload_pagarme_matriz",
-        )
-        f_sap = st.file_uploader(
+        ), aceitar_multiplos=True)
+        f_sap = registrar_upload("montar_dados", "montagem_upload_base_sap", st.file_uploader(
             "Base ID SAP (.xlsx ou .csv)", type=["xlsx", "csv"], key="montagem_upload_base_sap"
-        )
+        ))
 
     # A origem do upload distingue Matriz e Filiais sem depender do nome do arquivo.
     f_pagarme = (
@@ -2067,7 +2095,8 @@ def pagina_montar_dados_adquirentes():
         st.session_state["montagem_base_sap_bytes"] = f_sap.getvalue()
         st.session_state["montagem_base_sap_nome"] = f_sap.name
 
-    if st.button("Processar Bases e Gerar .XLSM", type="primary") or consumir_reprocessamento("montar_dados"):
+    if st.button("Processar Bases e Gerar .XLSM", type="primary") or botao_retomar_etapa("montar_dados") or consumir_reprocessamento("montar_dados"):
+        iniciar_etapa("montar_dados", "Montagem e cruzamento das bases semanais iniciado.")
         if not (f_xlsm and f_sap):
             st.error("Envie a Planilha de Relatório Semanal (.xlsm) e a Base ID SAP (.xlsx ou .csv).")
         else:
@@ -2855,6 +2884,39 @@ def pagina_montar_dados_adquirentes():
                     df_novos["STATUS"] = "Creditar"
                     df_novos["MÊS"] = MESES_PT.get(periodo_inicio.month, "")
                     df_novos["SEMANAS"] = f"Semana {semana_ref}"
+
+                # Recupera correções de ID SAP confirmadas antes de uma eventual
+                # interrupção. A assinatura impede reaplicar IDs em outro conjunto de arquivos/período.
+                correcoes_ids_salvas = st.session_state.get("montagem_dados_correcoes_ids", {})
+                token_entrada_atual_recovery = token_entrada_montagem()
+                if isinstance(correcoes_ids_salvas, dict) and correcoes_ids_salvas:
+                    if correcoes_ids_salvas.get("input_token") == token_entrada_atual_recovery:
+                        lookup_ids_recuperado = build_sap_lookup_by_id(f_sap.getvalue())
+                        for idx_salvo, id_salvo in (correcoes_ids_salvas.get("ids", {}) or {}).items():
+                            try:
+                                idx_df_salvo = int(idx_salvo)
+                                id_lookup_salvo = clean_digits(id_salvo).lstrip("0") or "0"
+                                info_sap_salvo = lookup_ids_recuperado.get(id_lookup_salvo)
+                                if info_sap_salvo and idx_df_salvo in df_novos.index:
+                                    sap_id, sap_nome, sap_doc, cidade, estado = info_sap_salvo
+                                    df_novos.at[idx_df_salvo, "SAP"] = sap_id
+                                    df_novos.at[idx_df_salvo, "NOME CLIENTE"] = sap_nome
+                                    if sap_doc:
+                                        df_novos.at[idx_df_salvo, "CPF/CNPJ"] = sap_doc
+                                    df_novos.at[idx_df_salvo, "OBSERVAÇÃO LOCAL"] = cidade
+                                    df_novos.at[idx_df_salvo, "ESTADO"] = estado
+                                    descricao_salva = safe_str(df_novos.at[idx_df_salvo, "DESCRIÇÃO"])
+                                    partes_salvas = [
+                                        parte.strip() for parte in descricao_salva.split(" — ")
+                                        if parte.strip() and "NAO LOCALIZADO BASE SAP" not in norm_text(parte)
+                                    ]
+                                    df_novos.at[idx_df_salvo, "DESCRIÇÃO"] = " — ".join(partes_salvas) if partes_salvas else "-"
+                            except Exception:
+                                continue
+                    else:
+                        st.session_state.pop("montagem_dados_correcoes_ids", None)
+                        salvar_estado_interativo(["montagem_dados_correcoes_ids"])
+
                 if qtd_fora_periodo:
                     st.info(
                         f"{qtd_fora_periodo} linha(s) fora do período semanal selecionado foram deixadas fora da nova inclusão. "
@@ -2886,6 +2948,11 @@ def pagina_montar_dados_adquirentes():
                     "periodo_fim": periodo_fim.isoformat(),
                     "semana_ref": int(semana_ref),
                 }
+                salvar_artefato(
+                    "montar_dados", "montagem_relatorio_xlsm",
+                    f"Relatorio_Semanal_{periodo_inicio:%Y_%m}_Semana_{semana_ref}.xlsm",
+                    xlsm_out, "application/vnd.ms-excel.sheet.macroEnabled.12",
+                )
 
     # Resultado fica salvo na sessão para que decisões por linha permaneçam
     # disponíveis depois de cada clique no painel de tratamento.
@@ -2976,6 +3043,7 @@ def pagina_montar_dados_adquirentes():
                 else:
                     lookup_ids = build_sap_lookup_by_id(sap_bytes)
                     correcoes_ids = {}
+                    correcoes_ids_digitadas = {}
                     ids_invalidos = []
                     for idx_df, linha_editada in df_editor_ids.iterrows():
                         id_digitado = clean_digits(linha_editada.get("ID SAP Correto", ""))
@@ -2988,6 +3056,7 @@ def pagina_montar_dados_adquirentes():
                             ids_invalidos.append(id_digitado)
                             continue
                         correcoes_ids[int(idx_df)] = lookup_ids[id_lookup]
+                        correcoes_ids_digitadas[str(int(idx_df))] = id_digitado
 
                     if ids_invalidos:
                         st.error(
@@ -2997,6 +3066,13 @@ def pagina_montar_dados_adquirentes():
                     elif not correcoes_ids:
                         st.error("Informe ao menos um ID SAP correto para reprocessar.")
                     else:
+                        # Checkpoint das correções informadas. Se o computador desligar
+                        # durante a reconstrução do XLSM, os IDs serão reaplicados após retomar.
+                        st.session_state["montagem_dados_correcoes_ids"] = {
+                            "input_token": token_entrada_montagem(),
+                            "ids": correcoes_ids_digitadas,
+                        }
+                        salvar_estado_interativo(["montagem_dados_correcoes_ids"])
                         df_atualizado = df_novos_resultado.copy()
                         for idx_df, info_sap in correcoes_ids.items():
                             sap_id, sap_nome, sap_doc, cidade, estado = info_sap
@@ -3028,6 +3104,11 @@ def pagina_montar_dados_adquirentes():
                         resultado_montagem["val_conf"] = float(df_atualizado.loc[df_atualizado["STATUS TRANSACAO"] == "Confirmada", "VALOR"].sum()) if not df_atualizado.empty else 0.0
                         resultado_montagem["val_canc"] = float(df_atualizado.loc[df_atualizado["STATUS TRANSACAO"] == "Cancelada", "VALOR"].sum()) if not df_atualizado.empty else 0.0
                         st.session_state["montagem_dados_ultimo_resultado"] = resultado_montagem
+                        salvar_artefato(
+                            "montar_dados", "montagem_relatorio_xlsm",
+                            f"Relatorio_Semanal_{resultado_montagem.get('periodo_inicio', '')}_corrigido.xlsm",
+                            novo_xlsm, "application/vnd.ms-excel.sheet.macroEnabled.12",
+                        )
                         st.success("IDs SAP aplicados e XLSM reprocessado. Confira se ainda existe algum registro com 800921.")
                         st.rerun()
 
@@ -3107,6 +3188,22 @@ def pagina_montar_dados_adquirentes():
         else:
             st.warning("🔒 A próxima página permanece bloqueada até zerar todos os IDs 800921 e reprocessar com zero divergências.")
 
+    if not st.session_state.get("montagem_dados_ultimo_resultado"):
+        try:
+            artefato_recuperado = recuperar_artefato("montagem_relatorio_xlsm")
+        except Exception:
+            artefato_recuperado = None
+        if artefato_recuperado:
+            nome_recuperado, bytes_recuperados = artefato_recuperado
+            st.info("Relatório consolidado recuperado da execução anterior. Você pode baixá-lo sem refazer a montagem.")
+            st.download_button(
+                "Baixar Relatório Semanal recuperado (.XLSM)",
+                data=bytes_recuperados,
+                file_name=nome_recuperado,
+                mime="application/vnd.ms-excel.sheet.macroEnabled.12",
+                key="montagem_relatorio_recuperado_download",
+            )
+
     renderizar_historico_relatorios()
     renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Montagem Relatório Semanal")
 
@@ -3117,6 +3214,7 @@ def pagina_validacao_baixa_automatica():
         titulo="Validação de Baixa Automática",
         subtitulo="Conferência das autorizações do XLSM com as partidas do SAP FBL5N",
     )
+    renderizar_aviso_recuperacao()
     renderizar_botao_instrucoes("validacao_baixa_automatica")
     renderizar_resumo_operacional(
         "Carregue o XLSM e a FBL5N, informe o período e clique em validar. Confira os registros encontrados e as divergências; ao baixar, somente linhas Creditar com autorização, data, valor e parcelas compatíveis mudarão para Baixa Automática."
@@ -3125,11 +3223,16 @@ def pagina_validacao_baixa_automatica():
     c_e1, c_e2 = st.columns(2)
     with c_e1:
         st.markdown('<div class="sin-col-heading">1. Arquivo Consolidado (XLSM)</div>', unsafe_allow_html=True)
-        f_xlsm_etapa1 = st.file_uploader("Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2")
+        f_xlsm_etapa1 = registrar_upload("validacao_baixa_automatica", "xlsm_e2", st.file_uploader("Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2"))
     with c_e2:
         st.markdown('<div class="sin-col-heading">2. Relatório SAP FBL5N</div>', unsafe_allow_html=True)
-        f_fbl5n = st.file_uploader("Exportação SAP FBL5N (contas das bandeiras)", type=["xlsx", "xls", "csv"], key="fbl5n_e2")
+        f_fbl5n = registrar_upload("validacao_baixa_automatica", "fbl5n_e2", st.file_uploader("Exportação SAP FBL5N (contas das bandeiras)", type=["xlsx", "xls", "csv"], key="fbl5n_e2"))
 
+    if not f_xlsm_etapa1:
+        try:
+            f_xlsm_etapa1 = recuperar_upload_artefato("montagem_relatorio_xlsm")
+        except Exception:
+            f_xlsm_etapa1 = None
     if not (f_xlsm_etapa1 and f_fbl5n):
         st.info("Carregue os dois arquivos para visualizar o período de validação e iniciar o cruzamento.")
         renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
@@ -3138,6 +3241,12 @@ def pagina_validacao_baixa_automatica():
     xlsm_original = f_xlsm_etapa1.getvalue()
     fbl5n_bytes = f_fbl5n.getvalue()
     xlsm_montagem_liberado = st.session_state.get("montagem_dados_ultimo_resultado", {}).get("xlsm_out")
+    if not xlsm_montagem_liberado:
+        try:
+            artefato_montagem = recuperar_upload_artefato("montagem_relatorio_xlsm")
+            xlsm_montagem_liberado = artefato_montagem.getvalue() if artefato_montagem else None
+        except Exception:
+            xlsm_montagem_liberado = None
     if xlsm_montagem_liberado and xlsm_original != xlsm_montagem_liberado:
         registrar_etapa(
             "validacao_baixa_automatica", False,
@@ -3185,26 +3294,48 @@ def pagina_validacao_baixa_automatica():
 
     chave_periodo = assinatura_upload[:16]
     st.caption(f"Arquivos carregados: **{f_xlsm_etapa1.name}** e **{f_fbl5n.name}**")
+    contexto_baixa = contexto_execucao()
+    periodos_baixa_salvos = contexto_baixa.get("periodos_validacao_baixa", {})
+    periodo_baixa_salvo = periodos_baixa_salvos.get(assinatura_upload, {}) if isinstance(periodos_baixa_salvos, dict) else {}
+    try:
+        data_ini_recuperada = datetime.date.fromisoformat(periodo_baixa_salvo.get("data_inicial", ""))
+        if not (data_min_sugerida <= data_ini_recuperada <= data_max_sugerida):
+            data_ini_recuperada = data_min_sugerida
+    except Exception:
+        data_ini_recuperada = data_min_sugerida
+    try:
+        data_fim_recuperada = datetime.date.fromisoformat(periodo_baixa_salvo.get("data_final", ""))
+        if not (data_min_sugerida <= data_fim_recuperada <= data_max_sugerida):
+            data_fim_recuperada = data_max_sugerida
+    except Exception:
+        data_fim_recuperada = data_max_sugerida
     cp1, cp2 = st.columns(2)
     with cp1:
         data_inicial = st.date_input(
             "Data inicial da validação",
-            value=data_min_sugerida,
+            value=data_ini_recuperada,
             key=f"baixa_auto_data_ini_{chave_periodo}",
         )
     with cp2:
         data_final = st.date_input(
             "Data final da validação",
-            value=data_max_sugerida,
+            value=data_fim_recuperada,
             key=f"baixa_auto_data_fim_{chave_periodo}",
         )
+    periodos_baixa_salvos = dict(periodos_baixa_salvos) if isinstance(periodos_baixa_salvos, dict) else {}
+    periodos_baixa_salvos[assinatura_upload] = {
+        "data_inicial": data_inicial.isoformat(),
+        "data_final": data_final.isoformat(),
+    }
+    salvar_contexto_execucao({"periodos_validacao_baixa": periodos_baixa_salvos})
     st.caption("O período sugerido considera as datas existentes no XLSM. Ajuste o intervalo para limitar o cruzamento.")
 
     executar = st.button(
         "Validar FBL5N e Atualizar .XLSM", type="primary", key="validacao_baixa_auto_executar"
-    ) or consumir_reprocessamento("validacao_baixa_automatica")
+    ) or botao_retomar_etapa("validacao_baixa_automatica") or consumir_reprocessamento("validacao_baixa_automatica")
 
     if executar:
+        iniciar_etapa("validacao_baixa_automatica", "Cruzamento do XLSM com o SAP FBL5N iniciado.")
         st.session_state.pop("validacao_baixa_auto_ultimo_resultado", None)
         if data_inicial > data_final:
             st.error("A data inicial não pode ser posterior à data final.")
@@ -3530,6 +3661,11 @@ def pagina_validacao_baixa_automatica():
                         sorted(auth_overrides.items()),
                     ),
                 }
+                salvar_artefato(
+                    "validacao_baixa_automatica", "baixa_automatica_xlsm",
+                    f"XLSM_Baixa_Automatica_{data_ini_txt.replace('/', '-')}_a_{data_fim_txt.replace('/', '-')}.xlsm",
+                    xlsm_final, "application/vnd.ms-excel.sheet.macroEnabled.12",
+                )
             except Exception as exc:
                 st.error(f"Falha ao validar a FBL5N: {exc}")
 
@@ -3622,6 +3758,10 @@ def _esta_autenticado() -> bool:
 
 if not _esta_autenticado():
     st.stop()
+
+# Recupera a execução incompleta do usuário antes de montar o menu/páginas.
+# Se o Supabase não estiver preparado, o módulo registra aviso e mantém o portal operacional.
+inicializar_recuperacao()
 
 
 def _resolver_pagina_pasta(palavras_chave: tuple[str, ...], fallback_path: str) -> str:
