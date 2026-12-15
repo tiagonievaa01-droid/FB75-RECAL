@@ -2912,35 +2912,80 @@ def pagina_montar_dados_adquirentes():
                 # Os índices de autorização/NSU precisam refletir os valores corrigidos.
                 reconciler.rebuild_indexes()
 
-                # PASS 1 (PayGo): Data + Valor + Parcelas + Cartão + Bandeira são primários.
-                # NSU/REF.HOST é usado somente como último desempate se houver múltiplas candidatas.
-                # EC final 773 -> GetNet; EC final 899 -> Stone.
+                # PASS 1 (Estrito): PayGo e Pagar.Me Matriz buscam par exato por Auth/NSU ou Data+Valor
                 for item_pg in paygo_rows:
-                    item_pg["hit"] = reconciler.match_paygo_by_operational_fields(
-                        acq_required=item_pg.get("acq_req", "GetNet"),
-                        dt_br=item_pg.get("dt_venda_br", ""),
-                        val=item_pg.get("valor", 0),
-                        parcelas=item_pg.get("parcelas_pg", 0),
-                        card=item_pg.get("cartao_pg", ""),
-                        brand=item_pg.get("bandeira_pg", ""),
-                        st_class=item_pg.get("st_class", ""),
-                        nsu_candidates=item_pg.get("nsu_cands", []),
+                    item_pg["hit"] = reconciler.match(
+                        acq_required=item_pg["acq_req"],
+                        source_platform="PayGo",
+                        auth_candidates=item_pg["auth_cands"],
+                        nsu_candidates=item_pg["nsu_cands"],
+                        dt_br=item_pg["dt_venda_br"],
+                        val=item_pg["valor"],
+                        st_class=item_pg["st_class"],
+                        strict_only=True,
+                    )
+                for item_pm in pagarme_matriz_rows:
+                    item_pm["hit"] = reconciler.match(
+                        acq_required=item_pm["acq_req"],
+                        source_platform="Pagar.Me",
+                        auth_candidates=item_pm["auth_cands"],
+                        nsu_candidates=[item_pm["nsu_val"]],
+                        dt_br=item_pm["dt_venda_br"],
+                        val=item_pm["valor"],
+                        st_class=item_pm["st_class"],
+                        strict_only=True,
                     )
 
-                # PASS 2 (Pagar.me Matriz): autorização + data + valor + parcelas + bandeira são primários.
-                # NSU10 só desempata ou atua como último recurso com todos os critérios operacionais.
-                # Cartão da Matriz é ignorado por causa da máscara; o cartão oficial da Stone vai ao XLSM.
+                # PASS 2A (Prioridade Código de Autorização Pagar.Me Matriz -> GetNet/Stone,
+                # inclusive venda de R$ 1,00 na GetNet mesmo com NSU diferente)
                 for item_pm in pagarme_matriz_rows:
-                    item_pm["hit"] = reconciler.match_pagarme_matriz_by_authorization(
-                        auth_candidates=item_pm.get("auth_cands", []),
-                        dt_br=item_pm.get("dt_venda_br", ""),
-                        val=item_pm.get("valor", 0),
-                        parcelas=item_pm.get("parcelas_csv", 0),
-                        brand=item_pm.get("brand_csv", ""),
-                        st_class=item_pm.get("st_class", ""),
-                        nsu_candidate=item_pm.get("nsu_val", ""),
-                        acquirer_hint=item_pm.get("acq_req", ""),
-                    )
+                    if item_pm["hit"] is None:
+                        item_pm["hit"] = reconciler.match(
+                            acq_required=item_pm["acq_req"],
+                            source_platform="Pagar.Me",
+                            auth_candidates=item_pm["auth_cands"],
+                            nsu_candidates=[item_pm["nsu_val"]],
+                            dt_br=item_pm["dt_venda_br"],
+                            val=item_pm["valor"],
+                            st_class=item_pm["st_class"],
+                            auth_only_mode=True,
+                        )
+
+                # PASS 2B (Fallback Auth/NSU isolado para PayGo)
+                for item_pg in paygo_rows:
+                    if item_pg["hit"] is None:
+                        item_pg["hit"] = reconciler.match(
+                            acq_required=item_pg["acq_req"],
+                            source_platform="PayGo",
+                            auth_candidates=item_pg["auth_cands"],
+                            nsu_candidates=item_pg["nsu_cands"],
+                            dt_br=item_pg["dt_venda_br"],
+                            val=item_pg["valor"],
+                            st_class=item_pg["st_class"],
+                            strict_only=False,
+                        )
+
+                # PASS 3 (Regra EC 1426773 GetNet x PayGo):
+                # Cruza sempre por Valor + Bandeira + Número do Cartão.
+                for item_pg in paygo_rows:
+                    if item_pg["hit"] is None and item_pg["acq_req"] == "GetNet":
+                        item_pg["hit"] = reconciler.match_getnet_by_val_brand_card(
+                            val=item_pg["valor"],
+                            brand=item_pg["bandeira_pg"],
+                            card=item_pg["cartao_pg"],
+                            dt_br=item_pg["dt_venda_br"],
+                            st_class=item_pg["st_class"],
+                            prefer_ec_1426773=True,
+                        )
+                        if item_pg["hit"] is None:
+                            item_pg["hit"] = reconciler.match_getnet_by_val_brand_card(
+                                val=item_pg["valor"],
+                                brand=item_pg["bandeira_pg"],
+                                card=item_pg["cartao_pg"],
+                                dt_br=item_pg["dt_venda_br"],
+                                st_class=item_pg["st_class"],
+                                prefer_ec_1426773=False,
+                            )
 
                 # ==========================================================
                 # ETAPA B: CONSOLIDAÇÃO PAYGO (PLATAFORMA = 'PayGo' SEMPRE)
@@ -2972,45 +3017,6 @@ def pagina_montar_dados_adquirentes():
                         })
                         continue
 
-                    # Confere novamente os atributos operacionais que identificaram a venda.
-                    # já localizaram a venda entre PayGo e a adquirente.
-                    motivos_par = _comparar_atributos_cruzados(
-                        auth_origem="",  # A autorização oficial vem da adquirente.
-                        auth_adquirente=acq_hit.get("auth", ""),
-                        nsu_origem="",  # NSU/REF.HOST PayGo não é critério de associação.
-                        nsu_adquirente="",
-                        cartao_origem=item_pg.get("cartao_pg", ""),
-                        cartao_adquirente=acq_hit.get("card", ""),
-                        data_origem=item_pg.get("dt_venda_br", ""),
-                        data_adquirente=acq_hit.get("dt_br", ""),
-                        valor_origem=item_pg.get("valor", 0),
-                        valor_adquirente=acq_hit.get("val", 0),
-                        bandeira_origem=item_pg.get("bandeira_pg", ""),
-                        bandeira_adquirente=acq_hit.get("bandeira", ""),
-                        parcelas_origem=item_pg.get("parcelas_pg", 0),
-                        parcelas_adquirente=acq_hit.get("parcelas", 0),
-                    )
-                    if motivos_par:
-                        divergencias_batimento.append({
-                            "__id": f"PAYGO|{item_pg['linha_origem']}",
-                            "__id_paygo": f"PAYGO|{item_pg['linha_origem']}",
-                            "__id_adq": f"ACQ|{acq_hit.get('acq', '')}|{acq_hit.get('idx', '')}",
-                            "Origem": f"PayGo × {acq_hit.get('acq', 'Adquirente')}",
-                            "Cod_Autorizacao": item_pg.get("pedido_pg", "") or acq_hit.get("auth", ""),
-                            "NSU": clean_nsu10(item_pg.get("nsu_col", "")),
-                            "Cartao_PayGo": item_pg.get("cartao_pg", ""),
-                            "Cartao_Adquirente": acq_hit.get("card", ""),
-                            "Data_PayGo": item_pg.get("dt_venda_br", ""),
-                            "Data_Adquirente": acq_hit.get("dt_br", ""),
-                            "Valor_PayGo": item_pg.get("valor", ""),
-                            "Valor_Adquirente": acq_hit.get("val", ""),
-                            "Bandeira_PayGo": item_pg.get("bandeira_pg", ""),
-                            "Bandeira_Adquirente": acq_hit.get("bandeira", ""),
-                            "Parcelas_PayGo": item_pg.get("parcelas_pg", ""),
-                            "Parcelas_Adquirente": acq_hit.get("parcelas", ""),
-                            "Motivo": "; ".join(motivos_par),
-                        })
-
                     acq_final = acq_hit["acq"]
                     auth_final = clean_auth(acq_hit.get("auth", ""))
                     if not auth_final:
@@ -3037,16 +3043,38 @@ def pagina_montar_dados_adquirentes():
                     # com nomenclaturas do relatório GetNet/Equals.
                     st_final = item_pg["st_class"]
 
-                    # ControlPay identifica o cliente PayGo pelo mesmo conjunto operacional
-                    # confirmado na adquirente. NSU/REF.HOST do PayGo não são chave confiável.
-                    cp_hit = match_controlpay_by_paygo_operational_fields(
+                    auth_search = item_pg["pedido_pg"] or item_pg["ref_h1"] or item_pg["ref_h2"]
+                    # 1) Cruzamento direto REF.HOST (PayGo) == NSU/TID (ControlPay)
+                    cp_hit = match_controlpay_by_paygo_refhost(
+                        ref_host_raw=item_pg["ref_host_raw"],
+                        cp_nsu=cp_nsu,
                         cp_entries=cp_entries,
-                        dt_br=dt_final,
                         val=item_pg["valor"],
-                        parcelas=parcelas_final,
-                        card=item_pg.get("cartao_pg", ""),
-                        brand=item_pg.get("bandeira_pg", ""),
+                        dt_br=dt_final,
                     )
+
+                    # 2) Fallback pelas chaves originais de Autorização / NSU
+                    if not cp_hit:
+                        cp_hit = (
+                            cp_auth.get(auth_final)
+                            or cp_auth.get(auth_final.lstrip("0"))
+                            or cp_auth.get(auth_search)
+                            or cp_auth.get(item_pg["pedido_pg"])
+                            or cp_nsu.get(clean_digits(ref2_final))
+                        )
+
+                    # 3) Regra exclusiva EC 1426773 (GetNet x PayGo)
+                    is_ec_1426773 = (acq_final == "GetNet" and acq_hit.get("ec") == EC_GETNET_PAYGO)
+                    if is_ec_1426773 and (not cp_hit or norm_text(nom_val) in ("", "SINIMPLANTE")):
+                        cp_ec_hit = match_controlpay_ec1426773(
+                            cp_entries=cp_entries,
+                            val=item_pg["valor"],
+                            brand=bandeira_final,
+                            parcelas=parcelas_final,
+                            dt_br=dt_final,
+                        )
+                        if cp_ec_hit:
+                            cp_hit = cp_ec_hit
 
                     if cp_hit:
                         if cp_hit["doc"]:
@@ -3115,43 +3143,6 @@ def pagina_montar_dados_adquirentes():
                             ),
                         })
                         continue
-
-                    motivos_par_pm = _comparar_atributos_cruzados(
-                        auth_origem=item_pm.get("auth_code", ""),
-                        auth_adquirente=acq_hit.get("auth", ""),
-                        nsu_origem=(item_pm.get("nsu_val", "") if acq_hit.get("_match_method") in ("autorizacao_operacional_nsu_desempate", "nsu_fallback_operacional") else ""),
-                        nsu_adquirente=(acq_hit.get("nsu", acq_hit.get("cv", "")) if acq_hit.get("_match_method") in ("autorizacao_operacional_nsu_desempate", "nsu_fallback_operacional") else ""),
-                        cartao_origem="",  # Número de cartão da Matriz é deliberadamente desconsiderado.
-                        cartao_adquirente="",
-                        data_origem=item_pm.get("dt_venda_br", ""),
-                        data_adquirente=acq_hit.get("dt_br", ""),
-                        valor_origem=item_pm.get("valor", 0),
-                        valor_adquirente=acq_hit.get("val", 0),
-                        bandeira_origem=item_pm.get("brand_csv", ""),
-                        bandeira_adquirente=acq_hit.get("bandeira", ""),
-                        parcelas_origem=item_pm.get("parcelas_csv", 0),
-                        parcelas_adquirente=acq_hit.get("parcelas", 0),
-                    )
-                    if motivos_par_pm:
-                        divergencias_batimento.append({
-                            "__id": item_pm.get("__id", f"PAGARME|{item_pm.get('arquivo_origem', '')}|{item_pm.get('linha_origem', 0)}"),
-                            "__id_pagarme": item_pm.get("__id", ""),
-                            "__id_adq": f"ACQ|{acq_hit.get('acq', '')}|{acq_hit.get('idx', '')}",
-                            "Origem": f"Pagar.me × {acq_hit.get('acq', 'Adquirente')}",
-                            "Cod_Autorizacao": item_pm.get("auth_code", "") or acq_hit.get("auth", ""),
-                            "NSU": clean_nsu10(item_pm.get("nsu_val", "")),
-                            "Cartao_Pagarme": item_pm.get("card_csv", ""),
-                            "Cartao_Adquirente": acq_hit.get("card", ""),
-                            "Data_Pagarme": item_pm.get("dt_venda_br", ""),
-                            "Data_Adquirente": acq_hit.get("dt_br", ""),
-                            "Valor_Pagarme": item_pm.get("valor", ""),
-                            "Valor_Adquirente": acq_hit.get("val", ""),
-                            "Bandeira_Pagarme": item_pm.get("brand_csv", ""),
-                            "Bandeira_Adquirente": acq_hit.get("bandeira", ""),
-                            "Parcelas_Pagarme": item_pm.get("parcelas_csv", ""),
-                            "Parcelas_Adquirente": acq_hit.get("parcelas", ""),
-                            "Motivo": "; ".join(motivos_par_pm),
-                        })
 
                     acq_final = acq_hit["acq"]
                     auth_final = clean_auth(acq_hit.get("auth", ""))

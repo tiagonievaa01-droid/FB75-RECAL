@@ -1,0 +1,14 @@
+S.I.N. PORTAL CAR — INTEGRAÇÃO DOS DOIS PACOTES
+
+BASE DE INTERFACE: FB75-RECAL-main (14).zip
+BASE DE MOTOR ORIGINAL: FB75-RECAL-main (10)(1).zip
+
+Integração realizada:
+- Mantidos do pacote (14): layout, menus, travas/fluxo sequencial, manuais, histórico semanal/PDF, recuperação Supabase, justificativas individuais/em lote, controles de IDs 800921 e páginas independentes.
+- Restaurado do pacote (10)(1): algoritmo original de busca de pares da Validação Equals (_buscar_par_registro). Mantidas do pacote (14) as camadas de Status = Creditar, IDs de linha para correção/justificativa em lote e a exceção de cartão autorizada, que são recursos funcionais solicitados posteriormente.
+- No app.py, restaurada a sequência original de passes de conciliação PayGo/Pagar.me e o vínculo de cliente via ControlPay do pacote (10)(1), mantendo a interface, uploads persistentes, correções, histórico, travas e recuperação do pacote (14).
+- Removidos apenas diagnósticos posteriores que marcavam uma transação já conciliada como divergente; registros sem correspondência continuam na lista de divergências.
+- Mantidos os tratamentos especiais adicionais presentes no pacote (14), incluindo EC 4374425 (Bauru), EC 4374468 (Belo Horizonte), EC 1426773, EC 9529899 e terminal 16292261.
+- As demais páginas foram mantidas do pacote (14). Na comparação AST entre os pacotes, os motores de Validação Baixa, Validação SAP x ADQ, FB75 e demais módulos não apresentaram alterações nas funções de processamento; as mudanças nessas páginas eram de interface/integração.
+
+Arquivos de código alterados nesta integração: app.py e pages/2_Conciliacao_Multi_Base.py. Todos os demais arquivos vieram integralmente do pacote (14).

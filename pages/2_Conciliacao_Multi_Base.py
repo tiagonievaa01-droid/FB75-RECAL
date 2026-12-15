@@ -959,7 +959,19 @@ def _buscar_par_registro(eq: dict, pool: list):
         return False
 
     def _nsu_ok(cand):
-        return _nsu_match(eq, cand)
+        cands_nsu = [cand.get("nsu", ""), cand.get("nsu_alt", "")]
+        for n_eq in nsus_eq:
+            if not n_eq:
+                continue
+            n_eq_nz = n_eq.lstrip("0")
+            for cn in cands_nsu:
+                if not cn:
+                    continue
+                if cn == n_eq or (n_eq_nz and cn.lstrip("0") == n_eq_nz):
+                    return True
+                if len(cn) >= 6 and len(n_eq) >= 6 and (cn.startswith(n_eq[:10]) or n_eq.startswith(cn[:10])):
+                    return True
+        return False
 
     cands_auth = [c for c in pool if not c["matched"] and _auth_ok(c)]
     if cands_auth:
