@@ -2729,11 +2729,17 @@ def pagina_montar_dados_adquirentes():
                 qtd_stone_oficial = _contar_status_oficial(
                     df_st, ("ULTIMO STATUS", "STATUS"), ("DATA DA VENDA", "DATA VENDA", "DATA")
                 )
+                # A contagem oficial considera TODAS as vendas elegíveis presentes no
+                # relatório GetNet, inclusive as linhas do EC 9529899. Esse EC define
+                # uma rota especial de associação em determinados cruzamentos, mas não
+                # retira a venda do universo oficial do relatório GetNet. Quando a
+                # Pagar.me Matriz informa Acquirer=GetNet, essas mesmas linhas são
+                # enriquecidas pela Matriz e continuam contabilizadas como ADQUIRENTE=GetNet.
                 qtd_getnet_oficial = _contar_status_oficial(
                     df_get,
                     ("STATUS DA TRANSAÇÃO", "STATUS DA TRANSACAO", "STATUS"),
                     ("DATA/HORA DA VENDA", "DATA DA VENDA", "DATA"),
-                    excluir_ec_gateway=True,
+                    excluir_ec_gateway=False,
                 )
                 qtd_pagarme_filiais_oficial = 0
 
@@ -3468,19 +3474,33 @@ def pagina_montar_dados_adquirentes():
                 df_novos, qtd_fora_periodo = filtrar_registros_periodo(
                     df_novos, periodo_inicio, periodo_fim
                 )
+                qtd_stone_geradas = 0
+                qtd_getnet_geradas = 0
                 qtd_pagarme_filiais_geradas = 0
-                if not df_novos.empty and {"PLATAFORMA", "ADQUIRENTE"}.issubset(df_novos.columns):
-                    qtd_pagarme_filiais_geradas = int((
-                        df_novos["PLATAFORMA"].map(norm_text).eq("FILIAIS")
-                        & df_novos["ADQUIRENTE"].map(norm_text).eq("PAGARME")
-                    ).sum())
+                if not df_novos.empty and "ADQUIRENTE" in df_novos.columns:
+                    adquirentes_saida = df_novos["ADQUIRENTE"].map(norm_text)
+                    # A origem/plataforma de apoio (PayGo ou Pagar.Me Matriz) não muda
+                    # a adquirente oficial do registro. Por isso a conferência é feita
+                    # por ADQUIRENTE, e não pela coluna PLATAFORMA.
+                    qtd_stone_geradas = int(adquirentes_saida.eq("STONE").sum())
+                    qtd_getnet_geradas = int(adquirentes_saida.eq("GETNET").sum())
+                    if "PLATAFORMA" in df_novos.columns:
+                        qtd_pagarme_filiais_geradas = int((
+                            df_novos["PLATAFORMA"].map(norm_text).eq("FILIAIS")
+                            & adquirentes_saida.eq("PAGARME")
+                        ).sum())
                 qtd_fonte_oficial = int(qtd_stone_oficial + qtd_getnet_oficial + qtd_pagarme_filiais_oficial)
                 qtd_xlsm_geradas = int(len(df_novos))
                 fontes_oficiais_enviadas = bool(f_stone and f_getnet and f_pagarme_filiais)
+                completude_por_adquirente = bool(
+                    qtd_stone_oficial == qtd_stone_geradas
+                    and qtd_getnet_oficial == qtd_getnet_geradas
+                    and qtd_pagarme_filiais_oficial == qtd_pagarme_filiais_geradas
+                )
                 completude_100 = bool(
                     fontes_oficiais_enviadas
                     and qtd_fonte_oficial == qtd_xlsm_geradas
-                    and qtd_pagarme_filiais_oficial == qtd_pagarme_filiais_geradas
+                    and completude_por_adquirente
                 )
                 divergencias_batimento = filtrar_divergencias_periodo(
                     divergencias_batimento, periodo_inicio, periodo_fim
@@ -3550,9 +3570,12 @@ def pagina_montar_dados_adquirentes():
                     "val_conf": val_conf,
                     "val_canc": val_canc,
                     "qtd_stone_oficial": int(qtd_stone_oficial),
+                    "qtd_stone_geradas": int(qtd_stone_geradas),
                     "qtd_getnet_oficial": int(qtd_getnet_oficial),
+                    "qtd_getnet_geradas": int(qtd_getnet_geradas),
                     "qtd_pagarme_filiais_oficial": int(qtd_pagarme_filiais_oficial),
                     "qtd_pagarme_filiais_geradas": int(qtd_pagarme_filiais_geradas),
+                    "completude_por_adquirente": bool(completude_por_adquirente),
                     "qtd_fonte_oficial": int(qtd_fonte_oficial),
                     "qtd_xlsm_geradas": int(qtd_xlsm_geradas),
                     "fontes_oficiais_enviadas": bool(fontes_oficiais_enviadas),
@@ -3581,10 +3604,24 @@ def pagina_montar_dados_adquirentes():
 
         st.markdown("#### Conferência de completude dos relatórios oficiais")
         df_completude = pd.DataFrame([
-            {"Relatório oficial": "Stone", "Vendas elegíveis": resultado_montagem.get("qtd_stone_oficial", 0)},
-            {"Relatório oficial": "GetNet", "Vendas elegíveis": resultado_montagem.get("qtd_getnet_oficial", 0)},
-            {"Relatório oficial": "Pagar.me Filiais", "Vendas elegíveis": resultado_montagem.get("qtd_pagarme_filiais_oficial", 0),
-             "Incluídas no XLSM": resultado_montagem.get("qtd_pagarme_filiais_geradas", 0)},
+            {
+                "Relatório oficial": "Stone",
+                "Vendas elegíveis": resultado_montagem.get("qtd_stone_oficial", 0),
+                "Incluídas no XLSM": resultado_montagem.get("qtd_stone_geradas", 0),
+                "Diferença": resultado_montagem.get("qtd_stone_oficial", 0) - resultado_montagem.get("qtd_stone_geradas", 0),
+            },
+            {
+                "Relatório oficial": "GetNet",
+                "Vendas elegíveis": resultado_montagem.get("qtd_getnet_oficial", 0),
+                "Incluídas no XLSM": resultado_montagem.get("qtd_getnet_geradas", 0),
+                "Diferença": resultado_montagem.get("qtd_getnet_oficial", 0) - resultado_montagem.get("qtd_getnet_geradas", 0),
+            },
+            {
+                "Relatório oficial": "Pagar.me Filiais",
+                "Vendas elegíveis": resultado_montagem.get("qtd_pagarme_filiais_oficial", 0),
+                "Incluídas no XLSM": resultado_montagem.get("qtd_pagarme_filiais_geradas", 0),
+                "Diferença": resultado_montagem.get("qtd_pagarme_filiais_oficial", 0) - resultado_montagem.get("qtd_pagarme_filiais_geradas", 0),
+            },
         ])
         st.dataframe(df_completude, use_container_width=True, hide_index=True)
         qtd_fonte_oficial_ui = int(resultado_montagem.get("qtd_fonte_oficial", 0))
@@ -3595,10 +3632,16 @@ def pagina_montar_dados_adquirentes():
             st.error(
                 f"Fechamento não aprovado: os relatórios oficiais indicam {qtd_fonte_oficial_ui} venda(s), "
                 f"mas o XLSM contém {qtd_xlsm_geradas_ui}. Diferença: {qtd_fonte_oficial_ui - qtd_xlsm_geradas_ui}. "
-                "Revise os registros omitidos; zero divergências de cruzamento não comprova completude."
+                "Confira também a coluna Diferença por adquirente; zero divergências de cruzamento não comprova completude."
             )
         else:
-            st.success(f"Fechamento 100%: {qtd_xlsm_geradas_ui} venda(s) oficial(is) incluída(s) no XLSM, conforme Stone + GetNet + Pagar.me Filiais.")
+            st.success(
+                "Fechamento 100%: "
+                f"Stone {resultado_montagem.get('qtd_stone_geradas', 0)}/ {resultado_montagem.get('qtd_stone_oficial', 0)}; "
+                f"GetNet {resultado_montagem.get('qtd_getnet_geradas', 0)}/ {resultado_montagem.get('qtd_getnet_oficial', 0)}; "
+                f"Pagar.me Filiais {resultado_montagem.get('qtd_pagarme_filiais_geradas', 0)}/ {resultado_montagem.get('qtd_pagarme_filiais_oficial', 0)}. "
+                f"Total: {qtd_xlsm_geradas_ui} vendas no XLSM."
+            )
 
         avisos_cancelamento = resultado_montagem.get("avisos_status_pagarme", [])
         if avisos_cancelamento:
