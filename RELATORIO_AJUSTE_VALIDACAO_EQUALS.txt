@@ -1,0 +1,36 @@
+S.I.N. PORTAL CAR — ATUALIZAÇÃO DA PÁGINA VALIDAÇÃO EQUALS
+
+ARQUIVO DE ORIGEM
+Texto colado(3).txt enviado nesta conversa.
+
+ARQUIVO DE SAÍDA
+pages/2_Conciliacao_Multi_Base.py
+
+ALTERAÇÕES DE INTERFACE
+- Título alterado para “Validação dos Arquivos Equals”.
+- Resumo operacional atualizado para explicar o processo semanal e a compilação dos CSVs.
+- Estrutura reorganizada em três grupos de upload: Arquivos Equals da Semana; Relatório Semanal Consolidado; Adquirentes Principais.
+- Campo de informação (help/ícone i) acrescentado a cada uploader.
+- Informações D+1 incluídas: movimento 07/12 → arquivo final 20261208; movimento 08/12 → final 20261209.
+- Caminho de rede exibido: Z:\Relatorios_SAP\Conciliadora\Venda.
+- Modal de aviso de VPN antes de liberar o uploader Equals.
+- Links oficiais de login GetNet, Stone e Pagar.me incluídos.
+
+PERSISTÊNCIA
+- As chamadas registrar_upload e suas chaves originais foram preservadas para Equals CSV, XLSM, GetNet XLSX, Stone XLSX e Pagar.me Filiais CSV.
+- Os arquivos recuperados do Supabase continuam disponíveis pelo mecanismo existente registrar_upload/recuperacao_execucao.
+
+MOTOR PRESERVADO
+- Funções de extração, normalização e cruzamento não foram alteradas.
+- Filtro Status = Creditar no XLSM preservado.
+- Compilação de todos os CSVs Equals em um único CSV preservada.
+- Painel padrão de divergências, correções e justificativas preservado.
+- Bloqueio sequencial e critério de liberação em 100% preservados.
+- Nenhum outro módulo/página foi modificado.
+
+VALIDAÇÃO
+- py_compile: aprovado.
+- Checagens estáticas dos 5 uploads persistidos, help/tooltips, caminho de rede, D+1, modal, compilação CSV, painel de divergências e bloqueio sequencial: aprovadas.
+
+LIMITAÇÃO DO NAVEGADOR
+O Streamlit executado no navegador não pode abrir/programaticamente navegar até a unidade mapeada Z: por política de segurança do navegador. A página apresenta o modal de VPN e o caminho exato; o usuário abre a pasta pelo Explorador de Arquivos e seleciona os CSVs no uploader.

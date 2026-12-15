@@ -1043,57 +1043,173 @@ def _df_to_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Divergencias") -> byt
 
 
 # ==============================================================================
-# RENDERIZAÇÃO DA PÁGINA — CONCILIAÇÃO MULTI-BASE (EQUALS × XLSM × ADQUIRENTES)
+# ACESSO À PASTA DE REDE E INFORMAÇÕES DOS ARQUIVOS EQUALS
 # ==============================================================================
+EQUALS_PASTA_REDE = r"Z:\Relatorios_SAP\Conciliadora\Venda"
+EQUALS_VPN_SESSION_KEY = "mb_equals_vpn_confirmada"
+
+
+def _dialogo_acesso_pasta_equals():
+    """Exibe a orientação de VPN antes de liberar o seletor dos CSVs Equals.
+
+    Por segurança do navegador, o Streamlit não consegue abrir diretamente uma
+    unidade mapeada Z: no computador do usuário. O modal informa o caminho e
+    orienta a abrir a pasta pelo Explorador de Arquivos antes do upload.
+    """
+    def _conteudo_dialogo():
+        st.warning(
+            "Está trabalhando em Home Office? Conecte primeiro a VPN corporativa "
+            "da S.I.N. Sem a VPN, a unidade de rede Z: não ficará disponível."
+        )
+        st.markdown("**Pasta dos relatórios Equals:**")
+        st.code(EQUALS_PASTA_REDE, language=None)
+        st.markdown(
+            "1. Conecte a VPN, caso esteja fora da rede corporativa.\n"
+            "2. Abra o Explorador de Arquivos do Windows (`Win + E`).\n"
+            "3. Cole o caminho acima na barra de endereço e pressione Enter.\n"
+            "4. Selecione os CSVs da semana e carregue-os no campo abaixo."
+        )
+        st.info(
+            "Regra D+1: o arquivo do movimento de 07/12 deve terminar em `20261208`; "
+            "o arquivo do movimento de 08/12 deve terminar em `20261209`. "
+            "Sempre utilize a data do dia seguinte no final do nome do arquivo."
+        )
+        if st.button(
+            "VPN/rede conferida — liberar upload",
+            type="primary",
+            key="mb_equals_confirmar_vpn",
+            use_container_width=True,
+        ):
+            st.session_state[EQUALS_VPN_SESSION_KEY] = True
+            st.rerun()
+
+    if hasattr(st, "dialog"):
+        @st.dialog("Antes de selecionar os arquivos Equals")
+        def _modal():
+            _conteudo_dialogo()
+        _modal()
+    else:
+        # Compatibilidade com versões antigas do Streamlit sem st.dialog.
+        with st.expander("Atenção: acesso à rede S.I.N.", expanded=True):
+            _conteudo_dialogo()
+
+
+# ============================================================================
+# RENDERIZAÇÃO DA PÁGINA — VALIDAÇÃO DOS ARQUIVOS EQUALS
+# ============================================================================
 def render_pagina_conciliacao_multibase():
     exigir_etapa("validacao_equals")
     _render_sin_header(
-        titulo="Conciliação Multi-Base — Equals × XLSM × Adquirentes",
-        subtitulo="Validação cruzada (Bandeira, Parcelas, Valores, Data, Cartão, Autorização e NSU) e Compilação CSV Equals",
+        titulo="Validação dos Arquivos Equals",
+        subtitulo=(
+            "Conferência semanal dos CSVs Equals contra o Relatório Semanal consolidado "
+            "e os relatórios oficiais de GetNet, Stone e Pagar.me Filiais. Ao concluir, "
+            "os arquivos diários da Equals são reunidos em um único CSV, preservando "
+            "a estrutura original para utilização no SAP."
+        ),
     )
-    renderizar_aviso_recuperacao()
     renderizar_botao_instrucoes("validacao_equals")
+    renderizar_aviso_recuperacao()
     renderizar_resumo_operacional(
-        "Envie os CSVs da Equals e as bases de comparação disponíveis. Clique em “Validar Bases” e confira as abas de "
-        "transações validadas e divergências; corrija ou justifique cada pendência antes de seguir."
+        "1. Carregue todos os CSVs Equals da semana. 2. Carregue o XLSM do Relatório "
+        "Semanal Consolidado gerado na montagem. 3. Carregue os relatórios oficiais "
+        "GetNet, Stone e Pagar.me Filiais do mesmo período. Clique em validar, confira "
+        "o fechamento e trate as divergências antes de exportar o CSV único."
+    )
+    st.info(
+        "Critério de conclusão: as transações Equals devem ser conferidas com o XLSM "
+        "e com as adquirentes correspondentes. A compilação reúne todos os dias enviados "
+        "em um único CSV, sem alterar a ordem ou a estrutura original das colunas. "
+        "A etapa só será liberada quando a validação atingir 100% e não houver divergências pendentes."
     )
 
     c1, c2, c3 = st.columns(3, gap="medium")
+
+    # 1. ARQUIVOS EQUALS DA SEMANA
     with c1:
-        st.markdown('<div class="sin-col-heading">1. Arquivos Equals (Dias Avulsos)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sin-col-heading">1. Arquivos Equals da Semana</div>', unsafe_allow_html=True)
+        st.caption("Extratos diários em CSV — selecione todos os dias que compõem a semana.")
+        if st.button(
+            "Acessar orientação da pasta de rede",
+            key="mb_equals_abrir_orientacao_rede",
+            use_container_width=True,
+        ):
+            _dialogo_acesso_pasta_equals()
+
+        vpn_confirmada = bool(st.session_state.get(EQUALS_VPN_SESSION_KEY, False))
         f_equals_list = registrar_upload("validacao_equals", "mb_equals_files", st.file_uploader(
-            "Extratos Equals (.csv)",
+            "Arquivos Equals da Semana (.csv)",
             type=["csv"],
             accept_multiple_files=True,
             key="mb_equals_files",
+            disabled=not vpn_confirmada,
+            help=(
+                "Use os CSVs diários da semana, disponíveis na pasta de rede "
+                "Z:\\Relatorios_SAP\\Conciliadora\\Venda. Em Home Office, conecte a VPN antes. "
+                "A extração segue D+1: movimento de 07/12 → final 20261208; movimento de 08/12 "
+                "→ final 20261209. Selecione todos os dias da semana para compilação em um único CSV."
+            ),
         ), aceitar_multiplos=True)
+        st.caption(f"Pasta de origem: `{EQUALS_PASTA_REDE}`")
+        if not vpn_confirmada:
+            st.caption("O upload será liberado após confirmar a orientação de VPN/rede.")
+
+    # 2. RELATÓRIO SEMANAL CONSOLIDADO
+    with c2:
+        st.markdown('<div class="sin-col-heading">2. Relatório Semanal Consolidado</div>', unsafe_allow_html=True)
+        st.caption("Arquivo XLSM aprovado na página Montagem Relatório Semanal.")
         f_xlsm_mb = registrar_upload("validacao_equals", "mb_xlsm_file", st.file_uploader(
-            "Planilha Consolidada (.xlsm / .xlsx)",
+            "Relatório Semanal Consolidado (.xlsm / .xlsx)",
             type=["xlsm", "xlsx"],
             key="mb_xlsm_file",
+            help=(
+                "Carregue o XLSM consolidado gerado na Montagem Relatório Semanal. "
+                "Ele reúne as vendas oficiais das adquirentes, dados dos clientes, "
+                "autorizações, bandeiras, parcelas e status. É a base de comparação "
+                "da Validação Equals; utilize o mesmo período dos CSVs Equals."
+            ),
         ))
 
-    with c2:
-        st.markdown('<div class="sin-col-heading">2. Adquirentes — GetNet & Pagar.me</div>', unsafe_allow_html=True)
+    # 3. RELATÓRIOS DAS ADQUIRENTES PRINCIPAIS
+    with c3:
+        st.markdown('<div class="sin-col-heading">3. Adquirentes Principais</div>', unsafe_allow_html=True)
+        st.caption("Relatórios oficiais do mesmo período dos arquivos Equals.")
         f_getnet_mb = registrar_upload("validacao_equals", "mb_getnet_file", st.file_uploader(
-            "Extrato GetNet (CARTÕES .xlsx)",
+            "Relatório GetNet — CARTÕES (.xlsx)",
             type=["xlsx"],
             key="mb_getnet_file",
+            help=(
+                "Relatório oficial de vendas GetNet. Acesse o portal GetNet, consulte "
+                "o período da semana e exporte o relatório CARTÕES em XLSX. "
+                "Portal: https://minhaconta.getnet.com.br/login"
+            ),
         ))
+        st.markdown("[Acessar portal GetNet](https://minhaconta.getnet.com.br/login)")
+
+        f_stone_mb = registrar_upload("validacao_equals", "mb_stone_file", st.file_uploader(
+            "Relatório Stone — Report (.xlsx)",
+            type=["xlsx"],
+            key="mb_stone_file",
+            help=(
+                "Relatório oficial de vendas Stone. Acesse o portal Stone, consulte "
+                "o período da semana e exporte o relatório Report em XLSX. "
+                "Portal: https://conta.stone.com.br/login"
+            ),
+        ))
+        st.markdown("[Acessar portal Stone](https://conta.stone.com.br/login)")
+
         f_pagarme_mb = registrar_upload("validacao_equals", "mb_pagarme_files", st.file_uploader(
-            "Extratos Pagar.me Filiais (.csv)",
+            "Relatórios Pagar.me Filiais (.csv)",
             type=["csv"],
             accept_multiple_files=True,
             key="mb_pagarme_files",
+            help=(
+                "Relatórios oficiais das filiais Pagar.me. Acesse o portal, selecione "
+                "o período da semana e exporte todos os CSVs correspondentes às filiais. "
+                "Portal: https://id.pagar.me/signin"
+            ),
         ), aceitar_multiplos=True)
-
-    with c3:
-        st.markdown('<div class="sin-col-heading">3. Adquirente — Stone</div>', unsafe_allow_html=True)
-        f_stone_mb = registrar_upload("validacao_equals", "mb_stone_file", st.file_uploader(
-            "Extrato Stone (Report .xlsx)",
-            type=["xlsx"],
-            key="mb_stone_file",
-        ))
+        st.markdown("[Acessar portal Pagar.me](https://id.pagar.me/signin)")
 
     if not f_xlsm_mb:
         try:
