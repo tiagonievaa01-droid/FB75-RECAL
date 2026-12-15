@@ -1,0 +1,51 @@
+S.I.N. PORTAL CAR - AJUSTE PONTUAL FB75
+Data: 15/12/2026
+
+ARQUIVO A SUBSTITUIR
+- relatorio_fb75_sin.py
+
+INSTALACAO
+1. Faça uma cópia de segurança do relatorio_fb75_sin.py atual.
+2. Substitua somente relatorio_fb75_sin.py na raiz do projeto, na mesma pasta de fb75_page.py.
+3. Faça commit e push no GitHub.
+4. Aguarde o deploy do Streamlit e teste o fechamento FB75.
+
+O QUE MUDA
+1. PDF mais compacto, em A4 retrato, com somente os campos essenciais da FBL3N:
+   - Número do documento SAP.
+   - Conta do Razão.
+   - Valor.
+   Todas as linhas da exportação FBL3N permanecem no PDF.
+2. O PDF mantém os indicadores do fechamento e o resumo por adquirente/bandeira,
+   com valor total, parcelas, quantidade de vendas e STATUS (Crédito Manual ou
+   Crédito Internacional). O PDF não inclui mais todas as colunas extensas da FBL3N,
+   nem a listagem técnica completa do log.
+3. O XLSX não foi alterado. Continua com as abas, colunas e detalhamento completos.
+4. A atualização do XLSM só altera a coluna STATUS das linhas selecionadas e
+   confirmadas, quando o STATUS atual da linha ainda for CREDITAR.
+5. Linhas com STATUS BAIXA AUTOMATICA, incluindo semanas anteriores, e quaisquer
+   outros status são preservadas sem alteração, mesmo que apareçam na lista de linhas
+   candidatas. IDs SAP ausentes também permanecem sem classificação.
+6. O retorno da atualização informa quantas linhas BAIXA AUTOMATICA e outros status
+   foram preservadas.
+
+ARQUIVOS QUE NAO DEVEM SER SUBSTITUIDOS NESTE AJUSTE
+- app.py
+- fb75_page.py
+- historico_fb75.py
+- pages/2_Conciliacao_Multi_Base.py (Validação Equals)
+- qualquer arquivo do gerador VBScript
+
+TESTES LOCAIS
+- Sintaxe Python aprovada.
+- PDF A4 retrato validado em amostra com múltiplas páginas e 230 linhas; todos os
+  230 documentos foram encontrados no texto extraído.
+- Relatório PDF contém os campos essenciais e o resumo agrupado.
+- XLSX permanece produzido pela rotina original, sem mudanças nesta função.
+- Atualização testada no XLSM real: somente linhas CREDITAR foram alteradas.
+- Linhas BAIXA AUTOMATICA, CREDITO MANUAL e ESTORNO PARCIAL permaneceram intactas.
+- Projeto VBA permaneceu idêntico após atualizar as linhas elegíveis.
+
+OBSERVACAO
+Esta é uma atualização candidata. Marcar como versão estável somente após o usuário
+validar no Streamlit com os arquivos e a execução SAP reais.

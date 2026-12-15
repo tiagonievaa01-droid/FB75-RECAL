@@ -490,7 +490,14 @@ def atualizar_status_xlsm_pos_fb75(
         raise ValueError("O XLSM original não está disponível para atualização.")
     linhas = {int(x) for x in linhas_confirmadas if str(x).strip().isdigit()}
     if not linhas:
-        return xlsm_bytes, {"alteradas": 0, "credito_manual": 0, "credito_internacional": 0}
+        return xlsm_bytes, {
+            "alteradas": 0,
+            "credito_manual": 0,
+            "credito_internacional": 0,
+            "sem_id_sap": 0,
+            "baixa_automatica_preservadas": 0,
+            "outros_status_preservados": 0,
+        }
 
     NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -574,6 +581,8 @@ def atualizar_status_xlsm_pos_fb75(
     credito_internacional = 0
     sem_id_sap = 0
     alteradas = 0
+    baixa_automatica_preservadas = 0
+    outros_status_preservados = 0
     for row_el in sheet_data.findall(f"{{{NS}}}row"):
         try:
             numero_linha = int(row_el.attrib.get("r", "0"))
@@ -583,7 +592,14 @@ def atualizar_status_xlsm_pos_fb75(
             continue
         cells = {re.sub(r"\d", "", c.attrib.get("r", "")).upper(): c for c in row_el.findall(f"{{{NS}}}c")}
         status_atual = _normalizar_coluna(cell_value(cells.get(idx_status)))
+        # Regra de proteção: somente CREDITAR pode ser alterado nesta etapa.
+        # BAIXA AUTOMATICA (da semana atual ou anterior) e qualquer outro status
+        # permanecem exatamente como estão, mesmo que a linha apareça na seleção.
         if status_atual != "CREDITAR":
+            if status_atual == "BAIXA AUTOMATICA":
+                baixa_automatica_preservadas += 1
+            elif status_atual:
+                outros_status_preservados += 1
             continue
         sap_id = _normalizar_id_sap_cliente(cell_value(cells.get(idx_sap)))
         # ID SAP ausente nao deve ser classificado artificialmente como credito manual.
@@ -610,6 +626,8 @@ def atualizar_status_xlsm_pos_fb75(
         "credito_manual": credito_manual,
         "credito_internacional": credito_internacional,
         "sem_id_sap": sem_id_sap,
+        "baixa_automatica_preservadas": baixa_automatica_preservadas,
+        "outros_status_preservados": outros_status_preservados,
     }
 
 
@@ -962,42 +980,46 @@ def _gerar_pdf_fechamento_fb75(
     col_conta: str,
     col_valor: str,
 ) -> bytes:
-    """Relatório PDF S.I.N. paginado, com todos os registros/colunas recebidos."""
+    """Gera PDF executivo compacto: apenas documentos, contas, valores e resumo.
 
+    O XLSX permanece completo. No PDF são omitidos os campos extensos do log,
+    os detalhes técnicos de conferência e as colunas auxiliares da FBL3N.
+    Todas as linhas da FBL3N são mantidas no detalhamento resumido.
+    """
     class PDFRelatorioSIN(FPDF):
         def footer(self):
             self.set_y(-9)
-            self.set_font("Helvetica", "I", 6)
+            self.set_font("Helvetica", "I", 6.5)
             self.set_text_color(100, 116, 139)
             self.cell(0, 4, _pdf_text(
-                f"S.I.N. Implant System | Relatório de auditoria financeira | Uso interno | Página {self.page_no()}/{{nb}}"
+                f"S.I.N. Implant System | Relatório de lançamentos SAP | Uso interno | Página {self.page_no()}/{{nb}}"
             ), align="C")
 
-    pdf = PDFRelatorioSIN(orientation="L", unit="mm", format="A4")
+    pdf = PDFRelatorioSIN(orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=False, margin=12)
     pdf.set_margins(10, 10, 10)
     pdf.alias_nb_pages()
 
-    page_width = 277
-    top_table = 34
-    bottom_limit = 196
+    page_width = 190.0
+    top_table = 36.0
+    bottom_limit = 285.0
 
     def cabecalho(titulo: str, subtitulo: str = ""):
         pdf.set_fill_color(35, 39, 48)
         pdf.rect(10, 8, page_width, 17, "F")
         pdf.set_fill_color(240, 138, 0)
-        pdf.rect(10, 25, page_width, 1.5, "F")
+        pdf.rect(10, 25, page_width, 1.4, "F")
         pdf.set_xy(14, 10)
         pdf.set_text_color(255, 255, 255)
-        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_font("Helvetica", "B", 10.5)
         pdf.cell(0, 6, _pdf_text(titulo), ln=True)
         pdf.set_x(14)
-        pdf.set_font("Helvetica", "", 7.5)
+        pdf.set_font("Helvetica", "", 7.1)
         pdf.cell(0, 5, _pdf_text(subtitulo), ln=True)
         try:
             logo_path = os.path.join(os.path.dirname(__file__), "s.i.n.-logo-rgb-colorido.png")
             if os.path.exists(logo_path):
-                pdf.image(logo_path, x=263, y=10, w=18)
+                pdf.image(logo_path, x=181, y=10, w=15)
         except Exception:
             pass
 
@@ -1006,201 +1028,217 @@ def _gerar_pdf_fechamento_fb75(
         cabecalho(titulo, subtitulo)
         pdf.set_y(top_table)
 
-    def fmt_valor_da_coluna(coluna: str, valor):
-        norm = _normalizar_coluna(coluna)
-        if any(k in norm for k in ("VALOR", "MONTANTE", "AMOUNT", "DMBTR")):
-            cent = _valor_centavos(valor)
-            if cent is not None:
-                return _valor_fmt_brl(cent / 100.0)
-        return _texto_seguro(valor)
+    def fmt_celula(coluna: str, valor) -> str:
+        normal = _normalizar_coluna(coluna)
+        if any(k in normal for k in ("VALOR", "MONTANTE", "AMOUNT", "DMBTR")):
+            centavos = _valor_centavos(valor)
+            if centavos is not None:
+                return _valor_fmt_brl(centavos / 100.0)
+        return _pdf_text(valor)
 
-    def wrap_texto(texto: str, largura: float) -> list[str]:
+    def quebrar(texto: str, largura: float, tamanho: float = 7.0) -> list[str]:
         texto = _pdf_text(texto)
         if not texto:
             return [""]
+        pdf.set_font("Helvetica", "", tamanho)
         palavras = texto.split()
         linhas: list[str] = []
         atual = ""
         for palavra in palavras:
-            candidato = palavra if not atual else atual + " " + palavra
-            if pdf.get_string_width(candidato) <= largura:
-                atual = candidato
+            tentativa = palavra if not atual else atual + " " + palavra
+            if pdf.get_string_width(tentativa) <= largura:
+                atual = tentativa
                 continue
             if atual:
                 linhas.append(atual)
                 atual = ""
-            # Divide palavras individuais maiores que a largura, sem descartar caracteres.
-            pedaco = ""
+            parte = ""
             for char in palavra:
-                if pdf.get_string_width(pedaco + char) <= largura:
-                    pedaco += char
+                if pdf.get_string_width(parte + char) <= largura:
+                    parte += char
                 else:
-                    if pedaco:
-                        linhas.append(pedaco)
-                    pedaco = char
-            atual = pedaco
+                    if parte:
+                        linhas.append(parte)
+                    parte = char
+            atual = parte
         if atual:
             linhas.append(atual)
         return linhas or [""]
 
-    def desenhar_tabela(df: pd.DataFrame, titulo: str, subtitulo: str = "", grupo_max_colunas: int = 6):
-        if df is None:
-            df = pd.DataFrame()
-        colunas = [str(c) for c in df.columns if str(c).strip()]
-        if not colunas:
+    def tabela_compacta(df: pd.DataFrame, titulo: str, colunas: list[str], larguras: list[float],
+                        formatadores: dict[str, object] | None = None, subtitulo: str = ""):
+        formatadores = formatadores or {}
+        if pdf.get_y() > 245:
             nova_pagina(titulo, subtitulo)
-            pdf.set_font("Helvetica", "", 8)
+        else:
+            pdf.ln(3)
+            pdf.set_font("Helvetica", "B", 9)
+            pdf.set_text_color(0, 98, 157)
+            pdf.cell(page_width, 6, _pdf_text(titulo), ln=True)
+            if subtitulo:
+                pdf.set_font("Helvetica", "", 6.8)
+                pdf.set_text_color(90, 100, 110)
+                pdf.multi_cell(page_width, 3.8, _pdf_text(subtitulo))
+
+        def desenhar_cabecalho():
+            y = pdf.get_y()
+            x = 10.0
+            pdf.set_font("Helvetica", "B", 7)
+            for nome, largura in zip(colunas, larguras):
+                pdf.set_fill_color(0, 98, 157)
+                pdf.set_draw_color(0, 98, 157)
+                pdf.rect(x, y, largura, 7, "DF")
+                pdf.set_xy(x + 1, y + 1.5)
+                pdf.set_text_color(255, 255, 255)
+                pdf.cell(largura - 2, 4, _pdf_text(nome), align="C")
+                x += largura
+            pdf.set_y(y + 7)
+
+        desenhar_cabecalho()
+        if df is None or df.empty:
+            pdf.set_font("Helvetica", "", 7)
             pdf.set_text_color(35, 39, 48)
-            pdf.cell(page_width, 8, _pdf_text("Nenhum registro disponível."), border=1, ln=True)
+            pdf.cell(page_width, 7, _pdf_text("Nenhum registro disponível."), border=1, ln=True)
             return
 
-        grupos = [colunas[i:i + grupo_max_colunas] for i in range(0, len(colunas), grupo_max_colunas)]
-        total_grupos = len(grupos)
-        registros = list(df.iterrows())
-        for numero_grupo, colunas_grupo in enumerate(grupos, start=1):
-            titulo_grupo = titulo if total_grupos == 1 else f"{titulo} - COLUNAS {numero_grupo}/{total_grupos}"
-            nova_pagina(titulo_grupo, subtitulo)
-            pdf.set_font("Helvetica", "B", 6.4)
-            # Prioriza largura para os campos longos; distribui igualmente o espaço restante.
-            larguras_brutas = []
-            for c in colunas_grupo:
-                norm = _normalizar_coluna(c)
-                peso = 1.0
-                if any(k in norm for k in ("DOCUMENTO", "REFERENCIA", "ATRIBUICAO", "TEXTO", "CLIENTE", "MENSAGEM")):
-                    peso = 1.35
-                if any(k in norm for k in ("VALOR", "MONTANTE", "CONTA", "STATUS")):
-                    peso = 1.05
-                larguras_brutas.append(peso)
-            soma_pesos = sum(larguras_brutas) or 1.0
-            larguras = [page_width * p / soma_pesos for p in larguras_brutas]
-
-            def cabecalho_tabela():
-                pdf.set_font("Helvetica", "B", 6.2)
-                pdf.set_text_color(255, 255, 255)
-                x = 10
-                y = pdf.get_y()
-                line_h = 3.5
-                wraps = [wrap_texto(c, w - 2) for c, w in zip(colunas_grupo, larguras)]
-                altura = max(7.0, max(len(w) for w in wraps) * line_h + 2)
-                for col, width, lines in zip(colunas_grupo, larguras, wraps):
-                    pdf.set_fill_color(0, 98, 157)
-                    pdf.rect(x, y, width, altura, "DF")
-                    pdf.set_xy(x + 1, y + 1)
-                    for line in lines:
-                        pdf.cell(width - 2, line_h, line)
-                        pdf.set_xy(x + 1, pdf.get_y() + line_h)
-                    x += width
-                pdf.set_y(y + altura)
+        for indice, (_, row) in enumerate(df.iterrows()):
+            textos = []
+            for coluna in colunas:
+                valor = row.get(coluna, "")
+                if coluna in formatadores:
+                    try:
+                        valor = formatadores[coluna](valor)
+                    except Exception:
+                        valor = _pdf_text(valor)
+                elif coluna == "Valor total (R$)":
+                    valor = _valor_fmt_brl(valor)
+                else:
+                    valor = _pdf_text(valor)
+                textos.append(str(valor))
+            wraps = [quebrar(txt, largura - 2, 6.8) for txt, largura in zip(textos, larguras)]
+            altura = max(6.5, max(len(w) for w in wraps) * 3.5 + 2)
+            if pdf.get_y() + altura > bottom_limit:
+                nova_pagina(titulo, (subtitulo + " | Continuação").strip(" |"))
+                desenhar_cabecalho()
+            y = pdf.get_y()
+            x = 10.0
+            for largura, linhas in zip(larguras, wraps):
+                pdf.set_fill_color(255, 255, 255) if indice % 2 == 0 else pdf.set_fill_color(247, 249, 251)
+                pdf.set_draw_color(208, 215, 222)
+                pdf.rect(x, y, largura, altura, "DF")
+                pdf.set_font("Helvetica", "", 6.8)
                 pdf.set_text_color(35, 39, 48)
-                pdf.set_font("Helvetica", "", 6.1)
+                for numero, linha in enumerate(linhas):
+                    pdf.text(x + 1.2, y + 3.9 + numero * 3.5, linha)
+                x += largura
+            pdf.set_y(y + altura)
 
-            cabecalho_tabela()
-            if not registros:
-                pdf.set_text_color(35, 39, 48)
-                pdf.cell(page_width, 7, _pdf_text("Nenhum registro disponível."), border=1, ln=True)
-                continue
-
-            for idx, (_, row) in enumerate(registros):
-                textos = [fmt_valor_da_coluna(c, row.get(c, "")) for c in colunas_grupo]
-                wraps = [wrap_texto(t, w - 2) for t, w in zip(textos, larguras)]
-                line_h = 3.5
-                altura = max(6.0, max(len(w) for w in wraps) * line_h + 2)
-                if pdf.get_y() + altura > bottom_limit:
-                    nova_pagina(titulo_grupo, subtitulo + f" | Continuação do grupo {numero_grupo}/{total_grupos}")
-                    cabecalho_tabela()
-                x = 10
-                y = pdf.get_y()
-                for width, lines in zip(larguras, wraps):
-                    pdf.set_fill_color(255, 255, 255) if idx % 2 == 0 else pdf.set_fill_color(247, 249, 251)
-                    pdf.set_draw_color(208, 215, 222)
-                    pdf.rect(x, y, width, altura, "DF")
-                    pdf.set_text_color(35, 39, 48)  # texto escuro em todas as linhas de dados
-                    pdf.set_font("Helvetica", "", 6.1)
-                    for line_idx, line in enumerate(lines):
-                        pdf.text(x + 1, y + 3.7 + line_idx * line_h, line)
-                    x += width
-                pdf.set_y(y + altura)
-
-    # Página executiva
+    # Página executiva e indicadores
     nova_pagina(
-        "S.I.N. IMPLANT SYSTEM | RELATÓRIO DE LANÇAMENTOS SAP - FB75 x FBL3N",
-        f"Contas a Receber | Usuário do Portal: {usuario_portal or 'Não identificado'} | Execução: {data_execucao:%d/%m/%Y %H:%M:%S} | {periodo_execucao or 'Período não informado'}",
+        "S.I.N. IMPLANT SYSTEM | RELATÓRIO DE LANÇAMENTOS SAP",
+        f"FB75 x FBL3N | Usuário: {usuario_portal or 'Não identificado'} | Execução: {data_execucao:%d/%m/%Y %H:%M:%S} | {periodo_execucao or 'Período não informado'}",
     )
-    total_docs = len(final_df) if final_df is not None else 0
-    sucessos = int((final_df["Status"].astype(str).str.upper() == "SUCESSO").sum()) if total_docs and "Status" in final_df else 0
-    valor_log = float(final_df.loc[final_df["Status"].astype(str).str.upper() == "SUCESSO", "Valor_Num"].sum()) if sucessos and "Valor_Num" in final_df else 0.0
+    total_log = len(final_df) if final_df is not None else 0
+    sucessos = int((final_df["Status"].astype(str).str.upper() == "SUCESSO").sum()) if total_log and "Status" in final_df else 0
+    valor_log_cent = sum((_valor_centavos(v) or 0) for v in final_df.loc[
+        final_df["Status"].astype(str).str.upper() == "SUCESSO", "Valor_Num"
+    ].tolist()) if sucessos and "Valor_Num" in final_df else 0
     parcelas = int(final_df.loc[final_df["Status"].astype(str).str.upper() == "SUCESSO", "Parcelas_Num"].sum()) if sucessos and "Parcelas_Num" in final_df else 0
     linhas_fbl = len(fbl3n_df) if fbl3n_df is not None else 0
     valor_fbl_cent = sum((_valor_centavos(v) or 0) for v in fbl3n_df[col_valor].tolist()) if fbl3n_df is not None and col_valor in fbl3n_df else 0
-    valor_fbl = valor_fbl_cent / 100.0
     qtd_conf = int((conferencia["Conferido"] == "SIM").sum()) if conferencia is not None and not conferencia.empty else 0
     qtd_total_conf = len(conferencia) if conferencia is not None else 0
-    pct = (qtd_conf / qtd_total_conf * 100.0) if qtd_total_conf else 0.0
+    percentual = (qtd_conf / qtd_total_conf * 100.0) if qtd_total_conf else 0.0
 
-    kpis = [
-        ("VENDAS NO LOG", str(total_docs)),
-        ("SUCESSOS SAP", str(sucessos)),
+    cards = [
+        ("DOCUMENTOS SAP", str(sucessos)),
         ("LINHAS FBL3N", str(linhas_fbl)),
-        ("PARCELAS SAP", str(parcelas)),
-        ("VALOR DO LOG", _valor_fmt_brl(valor_log)),
-        ("VALOR FBL3N", _valor_fmt_brl(valor_fbl)),
+        ("PARCELAS", str(parcelas)),
+        ("VALOR NO LOG", _valor_fmt_brl(valor_log_cent / 100)),
+        ("VALOR FBL3N", _valor_fmt_brl(valor_fbl_cent / 100)),
     ]
-    largura_kpi = (page_width - 5 * 1.8) / 6
-    for i, (label, value) in enumerate(kpis):
-        x = 10 + i * (largura_kpi + 1.8)
+    gap = 2.0
+    card_w = (page_width - gap * (len(cards) - 1)) / len(cards)
+    for i, (rotulo, valor) in enumerate(cards):
+        x = 10 + i * (card_w + gap)
         pdf.set_fill_color(235, 243, 249)
         pdf.set_draw_color(0, 98, 157)
-        pdf.rect(x, 38, largura_kpi, 17, "FD")
-        pdf.set_xy(x + 2, 40)
-        pdf.set_font("Helvetica", "B", 6.4)
+        pdf.rect(x, 37, card_w, 16, "FD")
+        pdf.set_xy(x + 2, 39)
+        pdf.set_font("Helvetica", "B", 5.8)
         pdf.set_text_color(71, 85, 105)
-        pdf.cell(largura_kpi - 4, 4, _pdf_text(label))
-        pdf.set_xy(x + 2, 46)
-        pdf.set_font("Helvetica", "B", 9)
+        pdf.cell(card_w - 4, 3.5, _pdf_text(rotulo), align="C")
+        pdf.set_xy(x + 2, 44)
+        pdf.set_font("Helvetica", "B", 8.1)
         pdf.set_text_color(0, 98, 157)
-        pdf.cell(largura_kpi - 4, 6, _pdf_text(value))
-    pdf.set_xy(10, 62)
-    pdf.set_font("Helvetica", "B", 9)
+        pdf.cell(card_w - 4, 6, _pdf_text(valor), align="C")
+
+    pdf.set_xy(10, 57)
+    pdf.set_font("Helvetica", "B", 8)
     pdf.set_text_color(0, 98, 157)
-    status_conf = f"CONFERÊNCIA DOCUMENTAL FBL3N: {qtd_conf}/{qtd_total_conf} ({pct:.1f}%)" if qtd_total_conf else "CONFERÊNCIA DOCUMENTAL FBL3N: PENDENTE"
-    pdf.cell(0, 7, _pdf_text(status_conf), ln=True)
+    if qtd_total_conf:
+        linha_status = f"CONFERÊNCIA DOCUMENTAL: {qtd_conf}/{qtd_total_conf} ({percentual:.1f}%)"
+    else:
+        linha_status = "CONFERÊNCIA DOCUMENTAL: PENDENTE"
+    pdf.cell(page_width, 5, _pdf_text(linha_status), ln=True)
     pdf.set_x(10)
-    pdf.set_font("Helvetica", "", 8)
+    pdf.set_font("Helvetica", "", 7)
     pdf.set_text_color(35, 39, 48)
-    pdf.multi_cell(page_width, 5, _pdf_text(
-        "Este relatório apresenta o arquivo de execução do robô, a exportação FBL3N disponibilizada para conferência e o resumo final por adquirente/bandeira. "
-        "A atualização do XLSM é permitida somente para lançamentos com SUCESSO e correspondência exata de documento, conta e valor."
+    pdf.multi_cell(page_width, 4, _pdf_text(
+        "Detalhamento resumido da FBL3N com os campos essenciais: número do documento SAP, conta do Razão e montante. "
+        "O relatório Excel mantém todas as colunas e abas completas da auditoria."
     ))
 
-    # Completo: inclui todas as linhas e todas as colunas da exportação entregue, sem filtrar registros extras.
+    # Detalhamento essencial da FBL3N: todas as linhas, somente os três campos-chave.
+    fbl_resumida = pd.DataFrame()
     if fbl3n_df is not None and not fbl3n_df.empty:
-        desenhar_tabela(
-            fbl3n_df, "DETALHAMENTO COMPLETO DA EXPORTAÇÃO SAP FBL3N",
-            f"Todas as {len(fbl3n_df)} linhas recebidas | Documento: {col_doc} | Conta Razão: {col_conta} | Valor: {col_valor}",
-            grupo_max_colunas=6,
-        )
-
-    if conferencia is not None and not conferencia.empty:
-        desenhar_tabela(
-            conferencia, "CONFERÊNCIA DOCUMENTAL — ROBÔ FB75 x FBL3N",
-            f"Documentos conferidos: {qtd_conf}/{qtd_total_conf} | Aderência documental: {pct:.1f}%",
-            grupo_max_colunas=6,
-        )
-
-    if final_df is not None and not final_df.empty:
-        colunas_log = [c for c in final_df.columns if not str(c).startswith("_")]
-        desenhar_tabela(
-            final_df[colunas_log], "DETALHAMENTO COMPLETO DO LOG DO ROBÔ FB75",
-            f"Todas as {len(final_df)} linhas do(s) log(s) enviados | Usuário do Portal: {usuario_portal or 'Não identificado'}",
-            grupo_max_colunas=6,
-        )
-
-    desenhar_tabela(
-        resumo if resumo is not None else pd.DataFrame(),
-        "RESUMO FINAL POR ADQUIRENTE E BANDEIRA",
-        f"Classificação pelo ID SAP do cliente na coluna SAP do XLSM | Usuário: {usuario_portal or 'Não identificado'} | {data_execucao:%d/%m/%Y %H:%M:%S}",
-        grupo_max_colunas=6,
+        fbl_resumida = pd.DataFrame({
+            "Documento SAP": fbl3n_df[col_doc].apply(_pdf_text),
+            "Conta do Razão": fbl3n_df[col_conta].apply(_pdf_text),
+            "Valor (R$)": fbl3n_df[col_valor].apply(lambda v: fmt_celula(col_valor, v)),
+        })
+    tabela_compacta(
+        fbl_resumida,
+        "DETALHAMENTO FBL3N - DOCUMENTO, CONTA E VALOR",
+        ["Documento SAP", "Conta do Razão", "Valor (R$)"],
+        [52.0, 78.0, 60.0],
+        subtitulo=f"Todas as {linhas_fbl} linhas da exportação FBL3N, sem omitir registros.",
     )
+
+    # Resumo por adquirente/bandeira: valores, parcelas, quantidade e classificação do crédito.
+    resumo_pdf = resumo.copy() if resumo is not None else pd.DataFrame()
+    colunas_resumo = ["Adquirente", "Bandeira", "Valor total (R$)", "Parcelas", "Vendas", "STATUS"]
+    if resumo_pdf.empty:
+        resumo_pdf = pd.DataFrame(columns=colunas_resumo)
+    else:
+        for col in colunas_resumo:
+            if col not in resumo_pdf.columns:
+                resumo_pdf[col] = ""
+        resumo_pdf = resumo_pdf[colunas_resumo]
+    tabela_compacta(
+        resumo_pdf,
+        "RESUMO POR ADQUIRENTE E BANDEIRA",
+        colunas_resumo,
+        [34.0, 29.0, 35.0, 21.0, 18.0, 53.0],
+        subtitulo="Consolidação dos lançamentos confirmados por adquirente, bandeira e tipo de crédito.",
+    )
+
+    # Rodapé executivo adicional: total de linhas e valores da FBL3N.
+    if pdf.get_y() + 18 > bottom_limit:
+        nova_pagina("FECHAMENTO DO RELATÓRIO")
+    pdf.ln(3)
+    pdf.set_fill_color(235, 243, 249)
+    pdf.set_draw_color(0, 98, 157)
+    pdf.rect(10, pdf.get_y(), page_width, 13, "FD")
+    y_final = pdf.get_y()
+    pdf.set_xy(13, y_final + 2)
+    pdf.set_font("Helvetica", "B", 7.2)
+    pdf.set_text_color(35, 39, 48)
+    pdf.cell(page_width - 6, 4, _pdf_text(
+        f"FECHAMENTO FBL3N: {linhas_fbl} linhas | Total informado: {_valor_fmt_brl(valor_fbl_cent / 100)} | "
+        f"Documentos SAP com SUCESSO: {sucessos} | Parcelas: {parcelas}"
+    ))
+    pdf.set_y(y_final + 14)
 
     return bytes(pdf.output())
 
@@ -1514,8 +1552,11 @@ def renderizar_central_relatorios_fb75(
             if resultado_xlsm.get("assinatura") == assinatura_fechamento and resultado_xlsm.get("bytes"):
                 cont = resultado_xlsm.get("contagem", {})
                 st.success(
-                    f"STATUS atualizado: {cont.get('credito_manual', 0)} Crédito Manual e "
+                    f"STATUS atualizado somente nas linhas que estavam como Creditar: "
+                    f"{cont.get('credito_manual', 0)} Crédito Manual e "
                     f"{cont.get('credito_internacional', 0)} Crédito Internacional. "
+                    f"Baixa Automática preservadas: {cont.get('baixa_automatica_preservadas', 0)}; "
+                    f"outros status preservados: {cont.get('outros_status_preservados', 0)}; "
                     f"IDs SAP ausentes preservados: {cont.get('sem_id_sap', 0)}."
                 )
                 st.download_button("⬇️ BAIXAR RELATÓRIO SEMANAL CONSOLIDADO ATUALIZADO (.XLSM)",
