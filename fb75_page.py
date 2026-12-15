@@ -1405,8 +1405,15 @@ else:
 
     consumir_reprocessamento("fb75")
     excel = pd.ExcelFile(io.BytesIO(arquivo_xlsm.getvalue()))
+    # Resolve o nome da aba removendo separadores, espaços e variações de acentuação.
+    # O XLSM oficial utiliza "Dados_Adquirentes" (com underscore), enquanto algumas
+    # versões/rotinas podem apresentar "Dados Adquirentes" (com espaço).
+    # A seleção continua fixa nesta única aba; não há escolha manual pelo usuário.
+    def _chave_nome_aba(valor) -> str:
+        return re.sub(r"[^A-Z0-9]", "", normalizar_chave_coluna(valor))
+
     aba_selecionada = next(
-        (nome for nome in excel.sheet_names if normalizar_chave_coluna(nome) == "DADOS ADQUIRENTES"),
+        (nome for nome in excel.sheet_names if _chave_nome_aba(nome) == "DADOSADQUIRENTES"),
         None,
     )
     if not aba_selecionada:
