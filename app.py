@@ -156,29 +156,19 @@ def norm_text(s) -> str:
 
 
 def classify_transaction_status(raw_status) -> str:
-    """Classificação tolerante utilizada nos relatórios Stone e GetNet."""
-    st_norm = norm_text(raw_status)
-    if not st_norm:
-        return ""
-    if any(k in st_norm for k in ("CANCEL", "REFUND", "ESTORN", "CHARGEBACK", "DESFEIT")):
-        return "Cancelada"
-    if any(k in st_norm for k in ("CONFIRM", "APROV", "TRANSACAO EXECUTADA COM SUCESSO", "PAID", "AUTHORIZ")):
+    """Aceita exclusivamente os quatro estados operacionais autorizados pela regra CAR."""
+    st_norm = norm_text(raw_status).strip(" .;:-")
+    if st_norm in {"CONFIRMADA", "CONFIRMADO", "APROVADA", "APROVADO", "TRANSACAO EXECUTADA COM SUCESSO"}:
         return "Confirmada"
+    if st_norm in {"CANCELADA", "CANCELADO"}:
+        return "Cancelada"
+    # Não aceitar estados parciais/pendentes por conterem palavras como CONFIRM ou APPROVED.
     return ""
 
 
 def paygo_status_exato(raw_status) -> str:
-    """
-    Regra exclusiva da PayGo: aceita somente os textos CONFIRMADA e CANCELADA.
-    Não converte Aprovada, Aguardando confirmação, Paid ou qualquer variação semântica.
-    A comparação ignora apenas caixa alta/baixa e espaços externos.
-    """
-    status = safe_str(raw_status).strip().upper()
-    if status == "CONFIRMADA":
-        return "Confirmada"
-    if status == "CANCELADA":
-        return "Cancelada"
-    return ""
+    """PayGo: mesma lista estrita de status autorizados, sem aceitar estados intermediários."""
+    return classify_transaction_status(raw_status)
 
 
 def get_row_val(row, *candidates, contains_keywords=None):
@@ -531,6 +521,25 @@ def parse_int_safe(v, default: int = 1) -> int:
         return int(digits) if digits else default
 
 
+def parse_installment_count(v, default: int = 0) -> int:
+    """Lê a quantidade total de parcelas sem transformar '01/03' em 103."""
+    raw = safe_str(v)
+    if not raw or raw == "-":
+        return default
+    txt = norm_text(raw)
+    # Formatos de parcela atual/total: 01/03, 1 de 3, parcela 1/3.
+    m = re.search(r"\b(\d{1,2})\s*(?:/|DE)\s*(\d{1,2})\b", txt)
+    if m:
+        total = int(m.group(2))
+        return total if total > 0 else default
+    # Formatos como 3X, 3 PARCELAS.
+    m = re.search(r"\b(\d{1,2})\s*(?:X|PARCELAS?)\b", txt)
+    if m:
+        total = int(m.group(1))
+        return total if total > 0 else default
+    return parse_int_safe(raw, default=default)
+
+
 def norm_adquirente(acq) -> str:
     raw = safe_str(acq)
     if not raw:
@@ -682,7 +691,7 @@ def fast_read_excel_xml(
             found_ec = extract_known_ec(row_joined)
             if found_ec and r_num <= resolved_header_row:
                 current_section_ec = found_ec
-            elif found_ec and any(k in norm_text(row_joined) for k in ("ESTABELECIMENTO", "EC", "FILIAL", "TOTAL")):
+            elif found_ec and any(k in norm_text(row_joined) for k in ("ESTABELECIMENTO", "EC", "FILIAL", "TOTAL", "BAURU", "BELO HORIZONTE")):
                 current_section_ec = found_ec
 
         if r_num < resolved_header_row:
@@ -953,7 +962,7 @@ def index_controlpay(cp_bytes: bytes):
         val_cp = round(abs(parse_brl_float(get_row_val(r, "Valor", "Valor Bruto", "Valor Total", contains_keywords=["VALOR"]))), 2)
         brand_cp = norm_brand(get_row_val(r, "Bandeira", "Produto", "Forma de Pagamento", contains_keywords=["BANDEIRA"]))
         # Sem parcelas informadas, o ControlPay não pode validar por presunção de parcela única.
-        parc_cp = parse_int_safe(get_row_val(r, "Parcelas", "Qtd. Parcelas", "Nº Parcelas", contains_keywords=["PARCELA"]), default=0)
+        parc_cp = parse_installment_count(get_row_val(r, "Parcelas", "Qtd. Parcelas", "Nº Parcelas", "Quantidade de Parcelas", contains_keywords=["PARCELA"]), default=0)
         dt_cp = format_date_br(get_row_val(r, "Data", "Data da Venda", "Data Transação", contains_keywords=["DATA"]), "")
         ec_cp = extract_known_ec(get_row_val(r, "Estabelecimento", "EC", contains_keywords=["ESTABELECIMENTO"]))
 
@@ -1042,7 +1051,7 @@ def match_controlpay_by_paygo_operational_fields(
     """
     data_ref = format_date_br(dt_br, "")
     valor_ref = round(abs(parse_brl_float(val)), 2)
-    parcelas_ref = parse_int_safe(parcelas, default=0)
+    parcelas_ref = parse_installment_count(parcelas, default=0)
     cartao_ref = safe_str(card)
     bandeira_ref = norm_brand(brand)
 
@@ -1154,12 +1163,28 @@ class AcquirerReconciler:
                 nsu = clean_digits(get_row_val(r, "STONE ID", "NSU"))
                 card = get_row_val(r, "N DO CARTAO", "Nº DO CARTÃO", "NUMERO DO CARTAO", "CARTAO", contains_keywords=["CARTAO"])
                 doc = clean_digits(get_row_val(r, "DOCUMENTO", "CPF/CNPJ"))
-                dt_br = format_date_br(get_row_val(r, "DATA DA VENDA", "DATA"), default_date)
+                dt_br = format_date_br(get_row_val(r, "DATA DA VENDA", "DATA VENDA", "DATA/HORA DA VENDA", "DATA"), "")
                 val = round(abs(parse_brl_float(get_row_val(r, "VALOR BRUTO", "VALOR"))), 2)
                 if not auth and not nsu and val <= 0:
                     continue
                 bandeira_raw = get_row_val(r, "BANDEIRA")
-                if not is_supported_brand(bandeira_raw):
+                parcelas_raw = get_row_val(
+                    r, "N DE PARCELAS", "Nº DE PARCELAS", "NUMERO DE PARCELAS",
+                    "QTD DE PARCELAS", "QUANTIDADE DE PARCELAS", "PARCELAS",
+                    contains_keywords=["PARCELA"],
+                )
+                parcelas_num = parse_installment_count(parcelas_raw, default=0)
+                # Somente transações aprovadas/confirmadas/canceladas e com os dados completos
+                # podem servir de fonte oficial de autorização/cartão para os cruzamentos.
+                if (
+                    not is_supported_brand(bandeira_raw)
+                    or not st_class
+                    or not auth
+                    or not dt_br
+                    or val <= 0
+                    or parcelas_num <= 0
+                    or not clean_digits(card)
+                ):
                     continue
                 item = {
                     "idx": len(self.items),
@@ -1178,7 +1203,7 @@ class AcquirerReconciler:
                     "bandeira": bandeira_raw,
                     "brand_norm": norm_brand(bandeira_raw),
                     "modalidade": get_row_val(r, "PRODUTO", "MODALIDADE"),
-                    "parcelas": get_row_val(r, "N DE PARCELAS", "Nº DE PARCELAS", "PARCELAS"),
+                    "parcelas": parcelas_num,
                     "status": st_class,
                     "matched": False,
                 }
@@ -1211,14 +1236,16 @@ class AcquirerReconciler:
                     contains_keywords=["ESTABELECIMENTO"],
                 )
                 ec_sec_raw = safe_str(r.get("__SECTION_EC__")) if "__SECTION_EC__" in r.index else ""
-                ec_val = extract_known_ec(ec_col_raw) or clean_digits(ec_col_raw) or extract_known_ec(ec_sec_raw)
+                row_context = " ".join(safe_str(r.get(col_name)) for col_name in r.index if col_name != "__SECTION_EC__")
+                # Priorizar os ECs conhecidos em qualquer campo e no cabeçalho de seção.
+                # Não deixar um código numérico genérico de estabelecimento bloquear o EC da seção.
+                ec_val = (
+                    extract_known_ec(ec_col_raw)
+                    or extract_known_ec(ec_sec_raw)
+                    or extract_known_ec(row_context)
+                )
                 if not ec_val:
-                    for col_name in r.index:
-                        if col_name != "__SECTION_EC__":
-                            cand_ec = extract_known_ec(r.get(col_name))
-                            if cand_ec:
-                                ec_val = cand_ec
-                                break
+                    ec_val = clean_digits(ec_col_raw)
 
                 terminal_raw = get_row_val(
                     r,
@@ -1283,7 +1310,7 @@ class AcquirerReconciler:
                         "DATA VENDA",
                         contains_keywords=["DATA", "VENDA"],
                     ),
-                    default_date,
+                    "",
                 )
                 val = round(
                     abs(
@@ -1300,11 +1327,24 @@ class AcquirerReconciler:
                 )
                 bandeira_raw = get_row_val(r, "BANDEIRA", contains_keywords=["BANDEIRA"])
 
-                # Não criar registros GetNet/Stone com bandeira ausente ou fora do conjunto oficial.
-                if not is_supported_brand(bandeira_raw):
-                    continue
+                parcelas_raw = get_row_val(
+                    r, "N DE PARCELAS", "Nº DE PARCELAS", "NUMERO DE PARCELAS",
+                    "QTD DE PARCELAS", "QUANTIDADE DE PARCELAS", "PARCELAS",
+                    contains_keywords=["PARCELA"],
+                )
+                parcelas_num = parse_installment_count(parcelas_raw, default=0)
 
-                if not auth and not cv and val <= 0 and not card:
+                # Somente transações completas entram no cruzamento ou na fila de divergências.
+                # Status, autorização oficial, data, valor, parcelas, cartão e bandeira são obrigatórios.
+                if (
+                    not is_supported_brand(bandeira_raw)
+                    or not st_class
+                    or not auth
+                    or not dt_br
+                    or val <= 0
+                    or parcelas_num <= 0
+                    or not clean_digits(card)
+                ):
                     continue
 
                 item = {
@@ -1325,7 +1365,7 @@ class AcquirerReconciler:
                     "bandeira": bandeira_raw,
                     "brand_norm": norm_brand(bandeira_raw),
                     "modalidade": get_row_val(r, "MODALIDADE", "PRODUTO", contains_keywords=["MODALIDADE"]),
-                    "parcelas": get_row_val(r, "PARCELAS", "QTD. PARCELAS", contains_keywords=["PARCELA"]),
+                    "parcelas": parcelas_num,
                     "status": st_class,
                     "matched": False,
                 }
@@ -1559,7 +1599,7 @@ class AcquirerReconciler:
         """
         data_ref = format_date_br(dt_br, "")
         valor_ref = round(abs(parse_brl_float(val)), 2)
-        parcelas_ref = parse_int_safe(parcelas, default=0)
+        parcelas_ref = parse_installment_count(parcelas, default=0)
         cartao_ref = safe_str(card)
         bandeira_ref = norm_brand(brand)
 
@@ -1682,17 +1722,14 @@ class AcquirerReconciler:
         brand: str,
         st_class: str = "",
         nsu_candidate: str = "",
+        acquirer_hint: str = "",
     ):
-        """Pagar.me Matriz x Stone: autorização primeiro; NSU10 só no fim.
+        """Pagar.me Matriz: autorização primeiro; Stone como rota padrão e GetNet quando a origem for GetNet/EC 9529899.
 
-        Primeira tentativa: autorização + data + valor + parcelas + bandeira.
-        O cartão da Matriz é sempre ignorado, pois vem mascarado; o cartão gravado
-        no XLSM vem da Stone.
-
-        O NSU (10 primeiros dígitos) só é consultado se a chave primária não
-        localizar a venda ou se houver múltiplas candidatas. No fallback por NSU,
-        data, valor, parcelas, bandeira, status e autorização disponível na Stone
-        continuam sendo verificados; NSU isolado nunca aprova uma venda.
+        A Matriz pode apresentar máscara de cartão: seu cartão nunca participa do batimento.
+        O XLSM sempre recebe o cartão da adquirente efetivamente escolhida.
+        NSU10 é apenas último desempate/fallback, mantendo data, valor, parcelas, bandeira,
+        status e autorização disponível como critérios de segurança.
         """
         auths = []
         for raw_auth in auth_candidates or []:
@@ -1701,41 +1738,69 @@ class AcquirerReconciler:
                 for variante in (auth, auth.lstrip("0")):
                     if variante and variante not in auths:
                         auths.append(variante)
+
         data_ref = format_date_br(dt_br, "")
         valor_ref = round(abs(parse_brl_float(val)), 2)
-        parcelas_ref = parse_int_safe(parcelas, default=0)
+        parcelas_ref = parse_installment_count(parcelas, default=0)
         bandeira_ref = norm_brand(brand)
         nsu_ref = clean_nsu10(nsu_candidate)
+        hint = norm_adquirente(acquirer_hint) if safe_str(acquirer_hint) else ""
 
         if (
             not data_ref or valor_ref <= 0 or parcelas_ref <= 0
-            or not is_supported_brand(bandeira_ref)
+            or not is_supported_brand(bandeira_ref) or not auths
         ):
             return None
 
-        candidatos_base = []
-        for it in self.items:
-            if it.get("matched") or it.get("acq") != "Stone":
-                continue
-            if it.get("is_bauru_4374425") or it.get("is_bh_4374468", False) or it.get("is_terminal_teste_16292261", False):
-                continue
-            if format_date_br(it.get("dt_br"), "") != data_ref:
-                continue
-            diferenca_valor = abs(float(it.get("val", 0) or 0) - valor_ref)
-            if diferenca_valor > 0.05:
-                continue
-            parcelas_cand = parse_int_safe(it.get("parcelas"), default=0)
-            if parcelas_cand <= 0 or parcelas_cand != parcelas_ref:
-                continue
-            bandeira_cand = norm_brand(it.get("bandeira", ""))
-            if not is_supported_brand(bandeira_cand) or bandeira_cand != bandeira_ref:
-                continue
-            if st_class and it.get("status") and it.get("status") != st_class:
-                continue
-            if not clean_auth(it.get("auth", "")) or not clean_digits(it.get("card", "")):
-                continue
-            it["_match_val_diff"] = diferenca_valor
-            candidatos_base.append(it)
+        # EC 9529899 é o identificador da rota Pagar.me via GetNet.
+        tem_marcador_getnet_pagarme = any(
+            it.get("acq") == "GetNet"
+            and it.get("ec") == EC_GETNET_GATEWAY_9529899
+            and not it.get("matched")
+            and any(clean_auth(it.get("auth", "")).lstrip("0") == a.lstrip("0") for a in auths)
+            for it in self.items
+        )
+        priorizar_getnet = hint == "GetNet" or tem_marcador_getnet_pagarme
+        # Rota GetNet explícita/EC 899: validar exclusivamente na GetNet. Sem rota
+        # identificada, Stone é a fonte padrão e GetNet EC 899 é fallback permitido.
+        ordem_fontes = ("GetNet",) if priorizar_getnet else ("Stone", "GetNet")
+
+        def candidatos_da_fonte(fonte):
+            candidatos = []
+            for it in self.items:
+                if it.get("matched") or it.get("acq") != fonte:
+                    continue
+                if (
+                    it.get("is_bauru_4374425") or it.get("is_bh_4374468", False)
+                    or it.get("is_terminal_teste_16292261")
+                ):
+                    continue
+                if fonte == "GetNet":
+                    # Nunca absorver EC 773 (PayGo) nem ECs de filiais.
+                    if it.get("ec") == EC_GETNET_PAYGO:
+                        continue
+                    if it.get("ec") in (EC_GETNET_BAURU_FILIAIS, EC_GETNET_BELO_HORIZONTE_FILIAIS):
+                        continue
+                    if it.get("ec") != EC_GETNET_GATEWAY_9529899 and hint != "GetNet":
+                        continue
+                if not clean_auth(it.get("auth", "")) or not clean_digits(it.get("card", "")):
+                    continue
+                if format_date_br(it.get("dt_br"), "") != data_ref:
+                    continue
+                diferenca_valor = abs(float(it.get("val", 0) or 0) - valor_ref)
+                if diferenca_valor > 0.05:
+                    continue
+                parcelas_cand = parse_installment_count(it.get("parcelas"), default=0)
+                if parcelas_cand <= 0 or parcelas_cand != parcelas_ref:
+                    continue
+                bandeira_cand = norm_brand(it.get("bandeira", ""))
+                if not is_supported_brand(bandeira_cand) or bandeira_cand != bandeira_ref:
+                    continue
+                if st_class and it.get("status") != st_class:
+                    continue
+                it["_match_val_diff"] = diferenca_valor
+                candidatos.append(it)
+            return candidatos
 
         def por_nsu(candidatos):
             if not nsu_ref:
@@ -1750,29 +1815,31 @@ class AcquirerReconciler:
             hit["_match_method"] = metodo
             return hit
 
-        # 1) Autorização + validações operacionais são a regra principal.
-        candidatos_auth = []
-        if auths:
-            for it in candidatos_base:
-                auth_stone = clean_auth(it.get("auth", ""))
-                if any(auth_stone.lstrip("0") == a.lstrip("0") for a in auths):
-                    candidatos_auth.append(it)
+        # Tentar a fonte indicada pela rota, mantendo a segunda fonte como fallback permitido.
+        for fonte in ordem_fontes:
+            base = candidatos_da_fonte(fonte)
+            if not base:
+                continue
 
-        if len(candidatos_auth) == 1:
-            # NSU não reprova uma chave primária única e consistente.
-            return marcar(candidatos_auth[0], "autorizacao_operacional")
+            candidatos_auth = [
+                it for it in base
+                if any(clean_auth(it.get("auth", "")).lstrip("0") == a.lstrip("0") for a in auths)
+            ]
+            if len(candidatos_auth) == 1:
+                return marcar(candidatos_auth[0], f"autorizacao_operacional_{fonte.lower()}")
+            if len(candidatos_auth) > 1:
+                desempate = por_nsu(candidatos_auth)
+                if len(desempate) == 1:
+                    return marcar(desempate[0], f"autorizacao_operacional_nsu_desempate_{fonte.lower()}")
+                # Ambiguidade na rota mais provável não deve ser resolvida escolhendo outra adquirente.
+                return None
 
-        if len(candidatos_auth) > 1:
-            desempate = por_nsu(candidatos_auth)
-            if len(desempate) == 1:
-                return marcar(desempate[0], "autorizacao_operacional_nsu_desempate")
-            return None
-
-        # 2) Último recurso: NSU10 + todos os demais critérios operacionais.
-        # Só entra aqui quando a autorização não encontrou candidato único.
-        candidatos_nsu = por_nsu(candidatos_base)
-        if len(candidatos_nsu) == 1:
-            return marcar(candidatos_nsu[0], "nsu_fallback_operacional")
+            # Último recurso dentro da mesma rota: NSU10, sem dispensar os demais critérios.
+            candidatos_nsu = por_nsu(base)
+            if len(candidatos_nsu) == 1:
+                return marcar(candidatos_nsu[0], f"nsu_fallback_operacional_{fonte.lower()}")
+            if len(candidatos_nsu) > 1:
+                return None
 
         return None
 
@@ -1941,7 +2008,22 @@ class AcquirerReconciler:
         return res
 
     def get_unmatched_acquirer_items(self):
-        return [it for it in self.items if not it["matched"]]
+        """Retorna somente sobras genéricas; filiais especiais/teste nunca viram ausência no PayGo/Pagar.me."""
+        especiais = {EC_GETNET_BAURU_FILIAIS, EC_GETNET_BELO_HORIZONTE_FILIAIS}
+        resultado = []
+        for it in self.items:
+            if it.get("matched"):
+                continue
+            ec_detectado = extract_known_ec(it.get("ec", ""))
+            if (
+                it.get("is_bauru_4374425")
+                or it.get("is_bh_4374468", False)
+                or it.get("is_terminal_teste_16292261")
+                or ec_detectado in especiais
+            ):
+                continue
+            resultado.append(it)
+        return resultado
 
 
 def _normalizar_auth_baixa_automatica(valor) -> str:
@@ -2550,9 +2632,9 @@ def pagina_montar_dados_adquirentes():
                 if f_paygo:
                     df_pg = read_csv_smart(f_paygo.getvalue())
                     for idx, r in df_pg.iterrows():
-                        # PayGo é a fonte oficial do status nesta etapa. Aceitar somente
-                        # CONFIRMADA/CANCELADA, sem inferir equivalências a partir do Equals.
-                        status_paygo_raw = get_row_val(r, "STATUS TRANSACAO", "STATUS")
+                        # PayGo aceita somente Confirmada, Aprovada, Transação executada com sucesso ou Cancelada.
+                        # Estados pendentes/intermediários são ignorados, sem cruzamento.
+                        status_paygo_raw = get_row_val(r, "STATUS TRANSACAO", "STATUS DA TRANSACAO", "STATUS")
                         st_class = paygo_status_exato(status_paygo_raw)
                         if not st_class:
                             continue
@@ -2571,9 +2653,12 @@ def pagina_montar_dados_adquirentes():
                         pedido_pg = clean_auth(get_row_val(r, "PEDIDO", "PEDIDOS"))
                         nsu_col = clean_digits(get_row_val(r, "NSU", "NSU HOST"))
                         nom_val = get_row_val(r, "NOME CLIENTE")
-                        dt_venda_br = format_date_br(get_row_val(r, "TRANSACAO"), "")
-                        valor = abs(parse_brl_float(get_row_val(r, "VALOR")))
-                        bandeira_pg = get_row_val(r, "BANDEIRA") or get_row_val(r, "PRODUTO")
+                        dt_venda_br = format_date_br(
+                            get_row_val(r, "TRANSACAO", "DATA DA VENDA", "DATA VENDA", "DATA TRANSACAO", "DATA"),
+                            "",
+                        )
+                        valor = abs(parse_brl_float(get_row_val(r, "VALOR", "VALOR BRUTO", "AMOUNT")))
+                        bandeira_pg = get_row_val(r, "BANDEIRA", "PRODUTO", "CARD BRAND")
                         cartao_pg = get_row_val(
                             r,
                             "CARTAO",
@@ -2582,6 +2667,8 @@ def pagina_montar_dados_adquirentes():
                             "Nº DO CARTÃO",
                             "NUMERO DO CARTAO",
                             "NÚMERO DO CARTÃO",
+                            "NUMERO CARTAO",
+                            "PAN",
                             "Card_Number",
                             "Card Number",
                             "Masked_Card_Number",
@@ -2618,11 +2705,21 @@ def pagina_montar_dados_adquirentes():
                             "QUANTIDADE DE PARCELAS",
                             "QTDE PARCELAS",
                             "QTD PARCELAS",
+                            "TOTAL PARCELAS",
+                            "INSTALLMENTS",
                             contains_keywords=["PARCELA"],
                         )
-                        parcelas_pg = parse_int_safe(parcelas_pg_raw, default=0)
+                        parcelas_pg = parse_installment_count(parcelas_pg_raw, default=0)
                         if ajustes_pg.get("Parcelas PayGo"):
-                            parcelas_pg = parse_int_safe(ajustes_pg["Parcelas PayGo"], default=1)
+                            parcelas_pg = parse_installment_count(ajustes_pg["Parcelas PayGo"], default=0)
+
+                        # PayGo só participa quando os cinco dados operacionais estão preenchidos.
+                        # NSU/autorização de origem não substituem esses campos.
+                        if (
+                            not dt_venda_br or valor <= 0 or parcelas_pg <= 0
+                            or not clean_digits(cartao_pg) or not is_supported_brand(bandeira_pg)
+                        ):
+                            continue
 
                         acq_raw_pg = get_row_val(r, "ADQUIRENTE")
                         acq_req = "GetNet" if acq_raw_pg == "" else norm_adquirente(acq_raw_pg)
@@ -2705,6 +2802,18 @@ def pagina_montar_dados_adquirentes():
                         cp_hit = None
                         card_csv = extract_pagarme_card(r)
 
+                        parcelas_pm = parse_installment_count(
+                            get_row_val(r, "Installments", "Parcelas", "Quantidade de Parcelas"), default=0
+                        )
+                        brand_pm = get_row_val(r, "Card_Brand", "Bandeira", "Produto")
+                        # Status, autorização, data, valor, parcelas e bandeira são obrigatórios.
+                        # O cartão da Matriz não é obrigatório nem comparado por causa da máscara.
+                        if (
+                            not st_class or not auth_code or not dt_venda_br or valor <= 0
+                            or parcelas_pm <= 0 or not is_supported_brand(brand_pm)
+                        ):
+                            continue
+
                         if is_pagarme_filiais:
                             reg, alerta = build_registro(
                                 plataforma="Filiais",
@@ -2715,7 +2824,7 @@ def pagina_montar_dados_adquirentes():
                                 nsu=nsu_val,
                                 bandeira=get_row_val(r, "Card_Brand"),
                                 cartao=card_csv,
-                                parcelas=get_row_val(r, "Installments"),
+                                parcelas=parcelas_pm,
                                 metodo_pgto=get_row_val(r, "Payment_Method"),
                                 sap_idx=sap_idx,
                                 doc_val=doc_val,
@@ -2742,8 +2851,8 @@ def pagina_montar_dados_adquirentes():
                                 "dt_venda_br": dt_venda_br,
                                 "valor": valor,
                                 "card_csv": card_csv,
-                                "brand_csv": get_row_val(r, "Card_Brand"),
-                                "parcelas_csv": get_row_val(r, "Installments"),
+                                "brand_csv": brand_pm,
+                                "parcelas_csv": parcelas_pm,
                                 "hit": None,
                             })
 
@@ -2830,6 +2939,7 @@ def pagina_montar_dados_adquirentes():
                         brand=item_pm.get("brand_csv", ""),
                         st_class=item_pm.get("st_class", ""),
                         nsu_candidate=item_pm.get("nsu_val", ""),
+                        acquirer_hint=item_pm.get("acq_req", ""),
                     )
 
                 # ==========================================================
@@ -2858,7 +2968,7 @@ def pagina_montar_dados_adquirentes():
                             "Bandeira": norm_brand(item_pg["bandeira_pg"]),
                             "Valor": round(item_pg["valor"], 2),
                             "Status": item_pg["st_class"],
-                            "Motivo": "Não localizado por Data + Valor + Parcelas + Cartão + Bandeira; NSU e autorização PayGo não são usados no batimento.",
+                            "Motivo": "Não localizado por Data + Valor + Parcelas + Cartão + Bandeira na rota GetNet (EC 773) ou Stone (EC 899); NSU dos 10 primeiros dígitos é somente o último desempate. Autorização de origem PayGo não é utilizada.",
                         })
                         continue
 
@@ -2998,7 +3108,11 @@ def pagina_montar_dados_adquirentes():
                             "Bandeira": norm_brand(get_row_val(r, "Card_Brand")),
                             "Valor": round(item_pm["valor"], 2),
                             "Status": item_pm["st_class"],
-                            "Motivo": "Não localizado na Stone por autorização + data + valor + parcelas + bandeira; NSU (10 primeiros dígitos) é a última tentativa de desempate/fallback.",
+                            "Motivo": (
+                                "Não localizado na adquirente da rota Pagar.me (Stone como padrão; GetNet quando indicado pelo EC 9529899 ou pela origem), "
+                                "após validar autorização + status aprovado/confirmado/cancelado + data + valor + parcelas + bandeira; "
+                                "NSU (10 primeiros dígitos) é apenas o último desempate/fallback."
+                            ),
                         })
                         continue
 
@@ -3166,6 +3280,13 @@ def pagina_montar_dados_adquirentes():
                     add_if_unique(reg, alerta, unique_token=f"ACQ_{teste_item['idx']}")
 
                 for sobra in reconciler.get_unmatched_acquirer_items():
+                    ec_sobra = extract_known_ec(sobra.get("ec", "")) or safe_str(sobra.get("ec", ""))
+                    if sobra.get("acq") == "GetNet" and ec_sobra == EC_GETNET_PAYGO:
+                        motivo_sobra = "EC 1426773: venda GetNet elegível, mas sem correspondência inequívoca no PayGo pelos critérios operacionais."
+                    elif sobra.get("acq") == "GetNet" and ec_sobra == EC_GETNET_GATEWAY_9529899:
+                        motivo_sobra = "EC 9529899: venda da rota Pagar.me via GetNet, mas sem correspondência inequívoca por autorização e critérios operacionais."
+                    else:
+                        motivo_sobra = "Transação elegível da adquirente sem correspondência inequívoca na origem correspondente; revisar autorização, data, valor, parcelas, cartão e bandeira."
                     divergencias_batimento.append({
                         "__id": f"ACQ|{sobra.get('acq', '')}|{sobra.get('idx', '')}",
                         "Origem": f"Extrato {sobra['acq']}" + (f" (EC {sobra['ec']})" if sobra.get("ec") else ""),
@@ -3177,7 +3298,7 @@ def pagina_montar_dados_adquirentes():
                         "Bandeira": sobra["brand_norm"],
                         "Valor": round(sobra["val"], 2),
                         "Status": sobra["status"],
-                        "Motivo": "Presente na adquirente, mas ausente no PayGo e Pagar.me Matriz",
+                        "Motivo": motivo_sobra,
                     })
 
                 df_novos = pd.DataFrame(registros)
