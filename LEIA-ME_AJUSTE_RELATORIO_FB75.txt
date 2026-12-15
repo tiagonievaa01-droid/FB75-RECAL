@@ -1,0 +1,45 @@
+S.I.N. PORTAL CAR — FECHAMENTO FB75 (PDF, XLSX E ATUALIZAÇÃO DO XLSM)
+Data: 15/12/2026
+
+ARQUIVO A SUBSTITUIR
+- relatorio_fb75_sin.py
+
+LOCAL
+- Substituir o arquivo relatorio_fb75_sin.py na raiz do projeto, na mesma pasta de fb75_page.py.
+- Não é necessário substituir app.py nem fb75_page.py.
+
+O QUE FOI AJUSTADO
+1. A auditoria final não depende mais de expected_lancamentos mantido temporariamente na sessão Streamlit.
+2. A lista de lançamentos é reconstruída usando o número da linha do XLSM informado no log do VBScript e os dados da aba Dados_Adquirentes.
+3. O log do robô é confrontado com a exportação FBL3N por número do documento SAP, conta do Razão e valor exato em centavos.
+4. São disponibilizados os relatórios PDF e XLSX. O PDF apresenta indicadores, detalhamento da exportação FBL3N e, na última página, o resumo por adquirente, bandeira, valor total, parcelas e STATUS.
+5. O XLSX inclui abas de resumo por adquirente/bandeira, detalhamento FBL3N, conferência dos documentos e dados do robô.
+6. Foi incluído o botão explícito para atualizar o STATUS do Relatório Semanal Consolidado (.XLSM), após auditoria documental 100% e anexação da evidência visual FBL3N.
+7. O botão atualiza exclusivamente linhas que ainda estejam com STATUS = Creditar e que tenham sido confirmadas pelo log e FBL3N.
+8. A classificação usa o ID SAP do cliente na coluna SAP do XLSM: começa com 3 = Crédito Internacional; demais IDs válidos = Crédito Manual. IDs ausentes são preservados e não são classificados artificialmente.
+9. A atualização preserva o VBA e todos os demais componentes do arquivo XLSM; somente as células STATUS das linhas aprovadas são alteradas.
+
+CRITÉRIOS PARA LIBERAR A ATUALIZAÇÃO DO XLSM
+- Todos os registros finais do log devem estar com SUCESSO e conter número de documento SAP.
+- Todos os documentos devem existir na exportação FBL3N, na conta do Razão correspondente, com valor idêntico até o centavo.
+- A captura visual da FBL3N deve estar anexada.
+- O XLSM original aprovado na etapa anterior deve estar disponível.
+
+PRESERVAÇÕES
+- Não altera o gerador VBScript.
+- Não altera a página Validação Equals.
+- Não altera a lógica de montagem de dados nem o cruzamento prévio da FB75.
+- Não altera app.py ou fb75_page.py.
+
+TESTES LOCAIS EXECUTADOS
+- py_compile do módulo aprovado.
+- Leitura do XLSM real enviado, com identificação da aba e das linhas físicas.
+- Conferência sintética log × FBL3N com valores exatos.
+- Diferença de R$ 0,01 rejeitada.
+- Geração do PDF e XLSX, incluindo resumo por adquirente/bandeira e STATUS.
+- Atualização de exemplo para Crédito Manual e Crédito Internacional.
+- Linha previamente em Baixa Automática permaneceu intacta.
+- VBA do XLSM permaneceu idêntico.
+
+OBSERVAÇÃO
+Os testes utilizaram o XLSM real fornecido e logs/FBL3N sintéticos para validar o processamento; o arquivo de exportação FBL3N e o log reais da execução no SAP ainda devem ser usados no teste final dentro do portal.

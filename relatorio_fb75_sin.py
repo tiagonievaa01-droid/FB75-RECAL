@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import zipfile
 import posixpath
@@ -570,6 +571,7 @@ def atualizar_status_xlsm_pos_fb75(
 
     credito_manual = 0
     credito_internacional = 0
+    sem_id_sap = 0
     alteradas = 0
     for row_el in sheet_data.findall(f"{{{NS}}}row"):
         try:
@@ -582,7 +584,11 @@ def atualizar_status_xlsm_pos_fb75(
         status_atual = _normalizar_coluna(cell_value(cells.get(idx_status)))
         if status_atual != "CREDITAR":
             continue
-        sap_id = re.sub(r"\D", "", _texto_seguro(cell_value(cells.get(idx_sap))))
+        sap_id = _normalizar_id_sap_cliente(cell_value(cells.get(idx_sap)))
+        # ID SAP ausente nao deve ser classificado artificialmente como credito manual.
+        if not sap_id:
+            sem_id_sap += 1
+            continue
         novo_status = "Crédito Internacional" if sap_id.startswith("3") else "Crédito Manual"
         _atualizar_celula_inline(row_el, idx_status, novo_status, NS)
         alteradas += 1
@@ -602,6 +608,7 @@ def atualizar_status_xlsm_pos_fb75(
         "alteradas": alteradas,
         "credito_manual": credito_manual,
         "credito_internacional": credito_internacional,
+        "sem_id_sap": sem_id_sap,
     }
 
 
@@ -686,7 +693,9 @@ def _comparar_execucao_fbl3n(final_df: pd.DataFrame, expected_lancamentos: list[
         status_log = "Não localizado"
         valor_fbl_cent = None
         qtd_linhas_fbl = 0
-        if log is None:
+        if esperado.get("_Erro_XLSM"):
+            motivo = _texto_seguro(esperado.get("_Erro_XLSM"))
+        elif log is None:
             motivo = "Linha não encontrada no log do robô"
         else:
             status_log = _texto_seguro(log.get("Status")).upper()
@@ -728,6 +737,477 @@ def _comparar_execucao_fbl3n(final_df: pd.DataFrame, expected_lancamentos: list[
     return pd.DataFrame(saida)
 
 
+def _normalizar_id_sap_cliente(valor) -> str:
+    """Normaliza o ID SAP do cliente preservando seu primeiro algarismo, inclusive notação científica."""
+    texto = _texto_seguro(valor)
+    if not texto:
+        return ""
+    candidato = texto.replace(",", ".")
+    if re.fullmatch(r"[+-]?\d+(?:\.\d+)?[eE][+-]?\d+", candidato):
+        try:
+            texto = format(Decimal(candidato).quantize(Decimal("1")), "f")
+        except Exception:
+            pass
+    if texto.endswith(".0"):
+        texto = texto[:-2]
+    return re.sub(r"\D", "", texto)
+
+
+def _normalizar_bandeira_relatorio(valor) -> str:
+    texto = _normalizar_coluna(valor)
+    compacto = re.sub(r"[^A-Z0-9]", "", texto)
+    if "AMEX" in compacto or "AMERICAN" in compacto:
+        return "AMEX"
+    if "VISA" in compacto:
+        return "VISA"
+    if "MASTER" in compacto or "MAESTRO" in compacto:
+        return "MASTER"
+    if "ELO" in compacto:
+        return "ELO"
+    if "HIPER" in compacto:
+        return "HIPERCARD"
+    return compacto
+
+
+def _ler_metadados_xlsm_por_linha(xlsm_bytes: bytes) -> dict[int, dict]:
+    """Lê os dados da aba Dados_Adquirentes indexados pela linha física do Excel.
+
+    O robô grava Linha_Excel com o índice físico do DataFrame criado a partir do
+    cabeçalho detectado no XLSM; por isso a chave coincide com o número real da linha.
+    """
+    if not xlsm_bytes:
+        return {}
+    wb = openpyxl.load_workbook(io.BytesIO(xlsm_bytes), read_only=True, data_only=True, keep_vba=True)
+    try:
+        ws = next((sh for sh in wb.worksheets if _normalizar_coluna(sh.title) == "DADOS_ADQUIRENTES"), None)
+        if ws is None:
+            raise ValueError("A aba Dados_Adquirentes não foi localizada no XLSM.")
+        header_row = None
+        headers = None
+        for row_num, row in enumerate(ws.iter_rows(min_row=1, max_row=min(ws.max_row, 30), values_only=True), start=1):
+            norm = [_normalizar_coluna(v) for v in row]
+            present = set(norm)
+            if {"STATUS", "SAP", "PEDIDOS", "VALOR"}.issubset(present):
+                header_row = row_num
+                headers = norm
+                break
+        if header_row is None or headers is None:
+            raise ValueError("Não foi possível identificar SAP, STATUS, PEDIDOS e VALOR no cabeçalho de Dados_Adquirentes.")
+
+        idx = {}
+        aliases = {
+            "SAP": {"SAP", "ID SAP"},
+            "STATUS": {"STATUS"},
+            "PEDIDOS": {"PEDIDOS", "PEDIDO"},
+            "VALOR": {"VALOR"},
+            "BANDEIRA": {"BANDEIRA"},
+            "ADQUIRENTE": {"ADQUIRENTE"},
+            "PARCELAS": {"PARCELAS", "PARCELA"},
+            "TRANSACAO": {"TRANSACAO", "DATA DA VENDA", "DATA VENDA"},
+        }
+        for key, options in aliases.items():
+            idx[key] = next((i for i, h in enumerate(headers) if h in options), None)
+
+        resultado = {}
+        for row_num, row in enumerate(ws.iter_rows(min_row=header_row + 1, values_only=True), start=header_row + 1):
+            if not any(v is not None and str(v).strip() for v in row):
+                continue
+            def get(key):
+                pos = idx.get(key)
+                return row[pos] if pos is not None and pos < len(row) else ""
+            resultado[row_num] = {
+                "SAP": get("SAP"),
+                "STATUS": get("STATUS"),
+                "PEDIDOS": get("PEDIDOS"),
+                "VALOR": get("VALOR"),
+                "BANDEIRA": get("BANDEIRA"),
+                "ADQUIRENTE": get("ADQUIRENTE"),
+                "PARCELAS": get("PARCELAS"),
+                "TRANSACAO": get("TRANSACAO"),
+            }
+        return resultado
+    finally:
+        wb.close()
+
+
+def _montar_expected_lancamentos_xlsm(
+    final_df: pd.DataFrame,
+    xlsm_bytes: bytes | None,
+    mapa_contas: dict | None,
+) -> tuple[list[dict], dict[int, dict]]:
+    """Reconstrói a lista esperada pela linha do XLSM, sem depender da sessão da validação FB75."""
+    metadados = _ler_metadados_xlsm_por_linha(xlsm_bytes or b"") if xlsm_bytes else {}
+    mapa = {_normalizar_bandeira_relatorio(k): _normalizar_conta(v) for k, v in (mapa_contas or {}).items()}
+    esperados = []
+    if final_df is None or final_df.empty:
+        return esperados, metadados
+    for _, log in final_df.iterrows():
+        try:
+            linha = int(log.get("Linha_Excel_Num", 0) or 0)
+        except Exception:
+            linha = 0
+        meta = metadados.get(linha, {})
+        bandeira = _normalizar_bandeira_relatorio(meta.get("BANDEIRA", ""))
+        conta = mapa.get(bandeira, "")
+        erro = ""
+        if not meta:
+            erro = "Linha informada no log não localizada na aba Dados_Adquirentes do XLSM"
+        elif not _normalizar_id_sap_cliente(meta.get("SAP")):
+            erro = "ID SAP do cliente ausente no XLSM"
+        elif not bandeira:
+            erro = "Bandeira ausente no XLSM"
+        elif not conta:
+            erro = f"Conta do Razão não mapeada para a bandeira {bandeira}"
+        valor = meta.get("VALOR", "") if meta else ""
+        esperados.append({
+            "Linha_Excel": linha,
+            "Cliente_SAP": _normalizar_id_sap_cliente(meta.get("SAP")) or _texto_seguro(log.get("Cliente")),
+            "Referencia": _texto_seguro(meta.get("PEDIDOS")) or _texto_seguro(log.get("Referencia_Pedido")),
+            "Valor_Total": valor if _texto_seguro(valor) else log.get("Valor_Num"),
+            "Conta_Razao": conta,
+            "Bandeira": bandeira,
+            "Adquirente": _normalizar_coluna(meta.get("ADQUIRENTE", "")),
+            "Parcelas": meta.get("PARCELAS", log.get("Parcelas_Num", 0)),
+            "_Erro_XLSM": erro,
+        })
+    return esperados, metadados
+
+
+def _montar_detalhamento_fechamento(
+    final_df: pd.DataFrame,
+    esperados: list[dict],
+    conferencia: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    esperado_por_linha = {int(x.get("Linha_Excel", 0) or 0): x for x in esperados}
+    conf_por_linha = {}
+    if conferencia is not None and not conferencia.empty:
+        for _, row in conferencia.iterrows():
+            try:
+                conf_por_linha[int(row.get("Linha XLSM", 0) or 0)] = row.to_dict()
+            except Exception:
+                continue
+    linhas = []
+    if final_df is not None:
+        for _, log in final_df.iterrows():
+            try:
+                linha = int(log.get("Linha_Excel_Num", 0) or 0)
+            except Exception:
+                linha = 0
+            esperado = esperado_por_linha.get(linha, {})
+            conf = conf_por_linha.get(linha, {})
+            cliente = _normalizar_id_sap_cliente(esperado.get("Cliente_SAP"))
+            if not cliente:
+                tipo_credito = "ID SAP ausente"
+            elif cliente.startswith("3"):
+                tipo_credito = "Crédito Internacional"
+            else:
+                tipo_credito = "Crédito Manual"
+            conferido = str(conf.get("Conferido", "NÃO")).upper() == "SIM"
+            status_log = _texto_seguro(log.get("Status")).upper()
+            linhas.append({
+                "Linha XLSM": linha,
+                "Cliente SAP": cliente,
+                "Referência": _texto_seguro(esperado.get("Referencia")) or _texto_seguro(log.get("Referencia_Pedido")),
+                "Adquirente": _texto_seguro(esperado.get("Adquirente")),
+                "Bandeira": _texto_seguro(esperado.get("Bandeira")),
+                "Conta Razão": _texto_seguro(esperado.get("Conta_Razao")),
+                "Valor total (R$)": float(log.get("Valor_Num", 0) or 0),
+                "Parcelas": int(log.get("Parcelas_Num", 0) or 0),
+                "Documento SAP": _texto_seguro(log.get("Numero_Documento_SAP")),
+                "Status robô": status_log,
+                "Status para XLSM": tipo_credito,
+                "Conferência FBL3N": "OK" if conferido else "PENDENTE",
+                "Valor FBL3N (centavos)": conf.get("Valor FBL3N (centavos)"),
+                "Linhas FBL3N": conf.get("Linhas FBL3N", 0),
+                "Divergência": _texto_seguro(conf.get("Divergência")) or _texto_seguro(esperado.get("_Erro_XLSM")),
+            })
+    detalhe = pd.DataFrame(linhas)
+    if detalhe.empty:
+        return detalhe, pd.DataFrame(columns=["Adquirente", "Bandeira", "Valor total (R$)", "Parcelas", "Vendas", "STATUS"])
+    base_ok = detalhe[(detalhe["Status robô"] == "SUCESSO") & (detalhe["Conferência FBL3N"] == "OK") & detalhe["Cliente SAP"].ne("")].copy()
+    if base_ok.empty:
+        resumo = pd.DataFrame(columns=["Adquirente", "Bandeira", "Valor total (R$)", "Parcelas", "Vendas", "STATUS"])
+    else:
+        resumo = base_ok.groupby(["Adquirente", "Bandeira", "Status para XLSM"], dropna=False).agg(
+            **{"Valor total (R$)": ("Valor total (R$)", "sum"), "Parcelas": ("Parcelas", "sum"), "Vendas": ("Linha XLSM", "count")}
+        ).reset_index().rename(columns={"Status para XLSM": "STATUS"})
+    return detalhe, resumo
+
+
+def _valor_fmt_brl(valor) -> str:
+    try:
+        n = float(valor)
+    except Exception:
+        n = 0.0
+    return f"R$ {n:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _pdf_text(valor) -> str:
+    texto = _texto_seguro(valor)
+    # As fontes base do FPDF suportam Latin-1; manter os acentos que fazem parte do português.
+    texto = texto.encode("latin-1", errors="replace").decode("latin-1")
+    return texto.replace("\r", " ").replace("\n", " ")
+
+
+def _gerar_pdf_fechamento_fb75(
+    final_df: pd.DataFrame,
+    fbl3n_df: pd.DataFrame,
+    resumo: pd.DataFrame,
+    usuario_portal: str,
+    data_execucao: datetime,
+    periodo_execucao: str,
+    conferencia: pd.DataFrame,
+    col_doc: str,
+    col_conta: str,
+    col_valor: str,
+) -> bytes:
+    """Relatório PDF corporativo S.I.N. com detalhamento da FBL3N e resumo gerencial."""
+    pdf = FPDF(orientation="L", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=12)
+    pdf.add_page()
+
+    def cabecalho(titulo, subtitulo=""):
+        pdf.set_fill_color(35, 39, 48)
+        pdf.rect(10, 8, 277, 17, "F")
+        pdf.set_fill_color(240, 138, 0)
+        pdf.rect(10, 25, 277, 1.5, "F")
+        pdf.set_xy(14, 10)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.cell(0, 6, _pdf_text(titulo), ln=True)
+        pdf.set_x(14)
+        pdf.set_font("Helvetica", "", 8)
+        pdf.cell(0, 5, _pdf_text(subtitulo), ln=True)
+        try:
+            logo_path = os.path.join(os.path.dirname(__file__), "s.i.n.-logo-rgb-colorido.png")
+            if os.path.exists(logo_path):
+                pdf.image(logo_path, x=263, y=10, w=18)
+        except Exception:
+            pass
+
+    total_docs = len(final_df)
+    sucessos = int((final_df["Status"].astype(str).str.upper() == "SUCESSO").sum()) if not final_df.empty else 0
+    valor_log = float(final_df.loc[final_df["Status"].astype(str).str.upper() == "SUCESSO", "Valor_Num"].sum()) if not final_df.empty else 0.0
+    parcelas = int(final_df.loc[final_df["Status"].astype(str).str.upper() == "SUCESSO", "Parcelas_Num"].sum()) if not final_df.empty else 0
+    linhas_fbl = int(conferencia["Linhas FBL3N"].fillna(0).sum()) if conferencia is not None and not conferencia.empty else 0
+    valor_fbl_cent = int(conferencia["Valor FBL3N (centavos)"].fillna(0).sum()) if conferencia is not None and not conferencia.empty else 0
+    valor_fbl = valor_fbl_cent / 100.0
+    qtd_conf = int((conferencia["Conferido"] == "SIM").sum()) if conferencia is not None and not conferencia.empty else 0
+    pct = (qtd_conf / len(conferencia) * 100.0) if conferencia is not None and len(conferencia) else 0.0
+
+    cabecalho(
+        "S.I.N. IMPLANT SYSTEM | RELATORIO DE LANCAMENTOS SAP - FB75 x FBL3N",
+        f"Contas a Receber | Usuario do Portal: {usuario_portal or 'Nao identificado'} | Execucao: {data_execucao:%d/%m/%Y %H:%M:%S} | {periodo_execucao or 'Periodo nao informado'}",
+    )
+    pdf.set_y(31)
+    kpis = [
+        ("VENDAS NO LOG", f"{total_docs}"),
+        ("SUCESSOS SAP", f"{sucessos}"),
+        ("LINHAS FBL3N", f"{linhas_fbl}"),
+        ("PARCELAS SAP", f"{parcelas}"),
+        ("VALOR DO LOG", _valor_fmt_brl(valor_log)),
+        ("VALOR FBL3N", _valor_fmt_brl(valor_fbl)),
+    ]
+    largura = 44.8
+    for i, (label, value) in enumerate(kpis):
+        x = 10 + i * (largura + 1.8)
+        pdf.set_fill_color(235, 243, 249)
+        pdf.set_draw_color(0, 98, 157)
+        pdf.rect(x, 31, largura, 15, "FD")
+        pdf.set_xy(x + 2, 33)
+        pdf.set_font("Helvetica", "B", 6.5)
+        pdf.set_text_color(71, 85, 105)
+        pdf.cell(largura - 4, 4, _pdf_text(label))
+        pdf.set_xy(x + 2, 38)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.set_text_color(0, 98, 157)
+        pdf.cell(largura - 4, 6, _pdf_text(value))
+
+    pdf.set_y(50)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.set_text_color(0, 98, 157)
+    pdf.cell(0, 6, _pdf_text(f"CONFERENCIA DOCUMENTAL FBL3N: {qtd_conf}/{len(conferencia)} ({pct:.1f}%)" if len(conferencia) else "CONFERENCIA DOCUMENTAL FBL3N: PENDENTE"), ln=True)
+
+    # Detalhamento da exportação SAP: colunas essenciais e escolhidas no mapeamento da página.
+    pdf.add_page()
+    cabecalho("DETALHAMENTO DA EXPORTACAO SAP FBL3N", f"Documentos contabilizados relacionados ao lote FB75 | Usuario: {usuario_portal or 'Nao identificado'}")
+    preferred = [col_doc, col_conta, col_valor]
+    aliases = [
+        ["DATA DO DOCUMENTO", "DATA DOCUMENTO", "BLDAT", "DATA DE LANCAMENTO", "BUDAT"],
+        ["ATRIBUICAO", "ATRIB", "ZUONR"],
+        ["REFERENCIA", "XBLNR", "NUMERO REFERENCIA"],
+        ["TEXTO", "SGTXT", "TEXTO CABECALHO"],
+        ["MOEDA", "WAERS"],
+    ]
+    for candidates in aliases:
+        found = next((c for c in fbl3n_df.columns if any(k in c for k in candidates)), None)
+        if found and found not in preferred:
+            preferred.append(found)
+    cols_pdf = [c for c in preferred if c in fbl3n_df.columns][:8]
+    # Mantém apenas documentos presentes no log, quando o campo é identificável.
+    docs_log = {_normalizar_doc(x) for x in final_df.loc[final_df["Status"].astype(str).str.upper() == "SUCESSO", "Numero_Documento_SAP"].tolist()}
+    tabela_fbl = fbl3n_df.copy()
+    if col_doc in tabela_fbl.columns and docs_log:
+        tabela_fbl = tabela_fbl[tabela_fbl[col_doc].apply(_normalizar_doc).isin(docs_log)]
+    if not cols_pdf:
+        cols_pdf = list(tabela_fbl.columns[:7])
+    ncols = max(1, len(cols_pdf))
+    page_width = 277
+    base_widths = [28, 28, 31, 24, 39, 38, 57, 32]
+    widths = base_widths[:ncols]
+    factor = page_width / sum(widths)
+    widths = [w * factor for w in widths]
+
+    def tabela_cabecalho():
+        pdf.set_fill_color(0, 98, 157)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 6.5)
+        for col, width in zip(cols_pdf, widths):
+            pdf.cell(width, 7, _pdf_text(col)[:22], border=1, align="C", fill=True)
+        pdf.ln()
+
+    pdf.set_y(31)
+    tabela_cabecalho()
+    pdf.set_font("Helvetica", "", 6.5)
+    pdf.set_text_color(30, 41, 59)
+    for idx, (_, row) in enumerate(tabela_fbl.iterrows()):
+        if pdf.get_y() > 188:
+            pdf.add_page()
+            cabecalho("DETALHAMENTO DA EXPORTACAO SAP FBL3N", f"Continuação | Usuario: {usuario_portal or 'Nao identificado'}")
+            pdf.set_y(31)
+            tabela_cabecalho()
+            pdf.set_font("Helvetica", "", 6.5)
+        pdf.set_fill_color(255, 255, 255) if idx % 2 == 0 else pdf.set_fill_color(247, 249, 251)
+        for col, width in zip(cols_pdf, widths):
+            val = row.get(col, "")
+            if col == col_valor:
+                cent = _valor_centavos(val)
+                val = _valor_fmt_brl((cent or 0) / 100.0) if cent is not None else val
+            txt = _pdf_text(val)
+            max_chars = max(8, int(width / 1.25))
+            if len(txt) > max_chars:
+                txt = txt[:max_chars - 1] + "..."
+            pdf.cell(width, 6, txt, border=1, align="C" if col in {col_doc, col_conta, col_valor} else "L", fill=True)
+        pdf.ln()
+    if tabela_fbl.empty:
+        pdf.cell(page_width, 8, "Nenhum documento do log foi localizado no arquivo FBL3N.", border=1, ln=True)
+
+    # Resumo por adquirente/bandeira/status fica ao final do relatório, conforme solicitado.
+    pdf.add_page()
+    cabecalho("RESUMO FINAL POR ADQUIRENTE E BANDEIRA", f"Usuario do Portal: {usuario_portal or 'Nao identificado'} | Execucao: {data_execucao:%d/%m/%Y %H:%M:%S}")
+    pdf.set_y(34)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.set_text_color(0, 98, 157)
+    pdf.cell(0, 7, _pdf_text("CLASSIFICACAO DO CREDITO PELO ID SAP DO CLIENTE NO XLSM"), ln=True)
+    resumo_headers = ["Adquirente", "Bandeira", "Valor total (R$)", "Parcelas", "Vendas", "STATUS"]
+    resumo_widths = [47, 37, 43, 28, 24, 98]
+    pdf.set_fill_color(0, 98, 157)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 7)
+    for head, width in zip(resumo_headers, resumo_widths):
+        pdf.cell(width, 7, _pdf_text(head), border=1, align="C", fill=True)
+    pdf.ln()
+    pdf.set_font("Helvetica", "", 7)
+    if resumo is not None and not resumo.empty:
+        for idx, row in resumo.iterrows():
+            pdf.set_fill_color(255, 255, 255) if idx % 2 == 0 else pdf.set_fill_color(247, 249, 251)
+            vals = [row.get("Adquirente", ""), row.get("Bandeira", ""), _valor_fmt_brl(row.get("Valor total (R$)", 0)),
+                    row.get("Parcelas", 0), row.get("Vendas", 0), row.get("STATUS", "")]
+            for val, width in zip(vals, resumo_widths):
+                pdf.cell(width, 7, _pdf_text(val), border=1, align="C", fill=True)
+            pdf.ln()
+        total_resumo = float(resumo["Valor total (R$)"].sum())
+        total_parcelas_resumo = int(resumo["Parcelas"].sum())
+        total_vendas_resumo = int(resumo["Vendas"].sum())
+        pdf.set_fill_color(235, 243, 249)
+        pdf.set_font("Helvetica", "B", 7)
+        total_vals = ["TOTAL CONFIRMADO", "Todas", _valor_fmt_brl(total_resumo), total_parcelas_resumo, total_vendas_resumo, "Conforme ID SAP"]
+        for val, width in zip(total_vals, resumo_widths):
+            pdf.cell(width, 8, _pdf_text(val), border=1, align="C", fill=True)
+        pdf.ln()
+    else:
+        pdf.cell(sum(resumo_widths), 8, "Sem lancamentos confirmados para consolidar.", border=1, ln=True)
+
+    pdf.set_y(pdf.h - 18)
+    pdf.set_font("Helvetica", "I", 6)
+    pdf.set_text_color(100, 116, 139)
+    pdf.cell(0, 4, _pdf_text("S.I.N. Implant System | Relatorio de auditoria financeira | Uso interno"), align="C")
+    return bytes(pdf.output())
+
+
+def _gerar_excel_fechamento_fb75(
+    final_df: pd.DataFrame,
+    hist_df: pd.DataFrame,
+    fbl3n_df: pd.DataFrame,
+    detalhe: pd.DataFrame,
+    resumo: pd.DataFrame,
+    conferencia: pd.DataFrame,
+    usuario_portal: str,
+    data_execucao: datetime,
+    status_auditoria: str,
+    periodo_execucao: str,
+) -> bytes:
+    base = gerar_excel_sin_fb75(final_df, hist_df)
+    base = _enriquecer_excel_auditoria(base, usuario_portal, data_execucao, conferencia, status_auditoria,
+                                       data_registro_portal=_agora_sao_paulo(), periodo_execucao=periodo_execucao)
+    wb = openpyxl.load_workbook(io.BytesIO(base))
+    fill_header = PatternFill("solid", fgColor=COR_AZUL_SIN)
+    font_header = Font(name="Trebuchet MS", bold=True, color="FFFFFF")
+    thin = Side(style="thin", color=COR_BORDA)
+
+    def escrever_df(nome, df, widths=None):
+        if nome in wb.sheetnames:
+            del wb[nome]
+        ws = wb.create_sheet(nome)
+        if df is None or df.empty:
+            ws.append(["Sem registros disponíveis."])
+            return
+        ws.append([str(c) for c in df.columns])
+        for cell in ws[1]:
+            cell.font = font_header
+            cell.fill = fill_header
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = Border(bottom=thin)
+        for row in df.itertuples(index=False, name=None):
+            vals = []
+            for val in row:
+                try:
+                    if pd.isna(val):
+                        vals.append(None)
+                        continue
+                except Exception:
+                    pass
+                if hasattr(val, "item"):
+                    try:
+                        val = val.item()
+                    except Exception:
+                        pass
+                vals.append(val if isinstance(val, (str, int, float, datetime)) or val is None else str(val))
+            ws.append(vals)
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+        ws.row_dimensions[1].height = 30
+        for i, col in enumerate(df.columns, start=1):
+            if widths and i <= len(widths):
+                width = widths[i - 1]
+            else:
+                sample = [len(str(col))] + [len(str(v)) for v in df[col].head(100).fillna("").tolist()]
+                width = min(max(max(sample) + 2, 12), 42)
+            ws.column_dimensions[get_column_letter(i)].width = width
+            if any(k in _normalizar_coluna(col) for k in ["VALOR", "MONTANTE"]):
+                for r in range(2, ws.max_row + 1):
+                    ws.cell(r, i).number_format = 'R$ #,##0.00'
+        return ws
+
+    escrever_df("Resumo_Adquirente_Bandeira", resumo, [24, 18, 22, 14, 12, 28])
+    escrever_df("Detalhamento_FBL3N", fbl3n_df)
+    escrever_df("Conferencia_Documentos", conferencia)
+    escrever_df("Detalhamento_FB75", detalhe)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 def _data_hora_execucao_logs(arquivos) -> datetime | None:
     """Extrai o horário de início registrado no nome resultado_fb75_AAAAMMDD_HHMMSS.txt."""
     encontrados = []
@@ -761,10 +1241,14 @@ def renderizar_central_relatorios_fb75(
     mapa_contas: dict | None = None,
     periodo_execucao: str = "",
 ):
-    """Auditoria pós-execução: log do robô × FBL3N, evidência visual e atualização controlada do XLSM."""
+    """Fechamento pós-execução: reconstrói a lista pelo XLSM, confere log × FBL3N e gera PDF/XLSX."""
     st.markdown("---")
-    st.subheader("Auditoria pós-execução SAP — FB75 × FBL3N")
-    st.caption("Depois de concluir o VBScript, carregue o log gerado pelo robô, a exportação FBL3N com todas as bandeiras/contas e a(s) captura(s) da tela do SAP. A página confronta documentos, contas e valores antes de atualizar STATUS no XLSM. O horário de execução é extraído do nome do log; o horário de envio das evidências também fica registrado.")
+    st.subheader("Relatório final e atualização do Relatório Semanal Consolidado")
+    st.caption(
+        "A validação prévia da FB75 não é repetida. O fechamento utiliza o log final do VBScript, "
+        "a linha correspondente no Relatório Semanal Consolidado e a exportação FBL3N para conferir "
+        "documento, conta e valor exato. Ao final, disponibiliza relatório PDF/Excel e a atualização seletiva do STATUS."
+    )
     from recuperacao_execucao import registrar_upload, salvar_artefato
 
     user_now = usuario_portal or "usuário não identificado"
@@ -777,15 +1261,15 @@ def renderizar_central_relatorios_fb75(
         log_widget = st.file_uploader(
             "Log do VBScript (.txt)", type=["txt"], accept_multiple_files=True,
             key="uploader_logs_fb75_sin",
-            help="Arquivo resultado_fb75_AAAAMMDD_HHMMSS.txt gerado pelo próprio robô ao finalizar a execução.",
+            help="Arquivo resultado_fb75_AAAAMMDD_HHMMSS.txt gerado pelo robô ao finalizar a execução.",
         )
-        logs = registrar_upload("fb75", "uploader_logs_fb75_sin", log_widget, aceitar_multiplos=True)
+        logs = registrar_upload("fb75", "uploader_logs_fb75_sin", log_widget, aceitar_multiplos=True) or []
     with col_fbl3n:
         st.markdown("**2. Exportação SAP FBL3N**")
         fbl3n_widget = st.file_uploader(
             "Exportação FBL3N (.xlsx ou .csv)", type=["xlsx", "csv"],
             key="fb75_fbl3n_export_upload",
-            help="Exporte da FBL3N todas as contas Razão das bandeiras relacionadas aos lançamentos executados, incluindo número do documento, conta e montante.",
+            help="Exportação SAP com todos os documentos e contas Razão das bandeiras executadas, contendo número do documento, conta e montante.",
         )
         fbl3n_file = registrar_upload("fb75", "fb75_fbl3n_export_upload", fbl3n_widget)
     with col_print:
@@ -793,149 +1277,191 @@ def renderizar_central_relatorios_fb75(
         print_widget = st.file_uploader(
             "Capturas de tela do SAP (.png ou .jpg)", type=["png", "jpg", "jpeg"],
             accept_multiple_files=True, key="fb75_print_fbl3n_upload",
-            help="Anexe as capturas feitas depois de finalizar o robô, com a consulta FBL3N carregada. Inclua todas as telas necessárias para evidenciar todas as bandeiras/contas.",
+            help="Anexe a(s) tela(s) da FBL3N após concluir o robô. Inclua todas as telas necessárias para evidenciar as bandeiras/contas.",
         )
-        print_files = registrar_upload("fb75", "fb75_print_fbl3n_upload", print_widget, aceitar_multiplos=True)
+        print_files = registrar_upload("fb75", "fb75_print_fbl3n_upload", print_widget, aceitar_multiplos=True) or []
 
-    print_files = print_files or []
-    # Usa o timestamp do log do robô para nomear as capturas, nunca o horário do clique de download.
+    for idx_print, print_file in enumerate(print_files, start=1):
+        try:
+            st.image(print_file.getvalue(), caption=f"Evidência FBL3N {idx_print} — {user_now}", use_container_width=True)
+        except Exception:
+            pass
+
+    if not logs:
+        st.info("Após concluir o robô SAP, carregue o arquivo resultado_fb75_*.txt para iniciar o fechamento.")
+        return
+
+    lista_logs = [(arq.name, arq.getvalue()) for arq in logs]
+    try:
+        final_df, hist_df = consolidar_logs_fb75(lista_logs)
+    except Exception as exc:
+        st.error(f"Não foi possível ler o log do robô: {exc}")
+        return
+    if final_df.empty:
+        st.warning("O arquivo de log não contém registros de execução.")
+        return
+
     data_execucao = _data_hora_execucao_logs(logs) or agora
-    if print_files:
-        for idx_print, print_file in enumerate(print_files, start=1):
-            st.image(print_file.getvalue(), caption=f"Evidência FBL3N {idx_print} — {user_now} — execução {data_execucao:%d/%m/%Y %H:%M:%S}", use_container_width=True)
-            print_bytes = print_file.getvalue()
-            nome_original = getattr(print_file, "name", "captura.jpg")
-            ext_print = ".png" if nome_original.lower().endswith(".png") else ".jpg"
-            nome_print = f"Comprovante_FBL3N_{usuario_nome}_{data_execucao:%Y%m%d_%H%M%S}_{idx_print:02d}{ext_print}"
-            st.download_button("⬇️ Baixar comprovante FBL3N " + str(idx_print), data=print_bytes, file_name=nome_print,
-                               mime="image/png" if ext_print == ".png" else "image/jpeg", key=f"fb75_download_print_{idx_print}")
-            try:
-                salvar_artefato("fb75", f"fb75_print_{agora:%Y%m%d_%H%M%S}_{idx_print:02d}", nome_print, print_bytes,
-                               "image/png" if ext_print == ".png" else "image/jpeg")
-            except Exception:
-                pass
+    xlsm_mapa_ok = bool(arquivo_xlsm_bytes)
+    try:
+        esperados, metadados_xlsm = _montar_expected_lancamentos_xlsm(final_df, arquivo_xlsm_bytes, mapa_contas)
+    except Exception as exc:
+        esperados, metadados_xlsm = [], {}
+        st.error(f"Não foi possível recuperar os dados de identificação do XLSM: {exc}")
 
-    if logs:
-        lista_logs = [(arq.name, arq.getvalue()) for arq in logs]
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Vendas no log", f"{len(final_df)}")
+    c2.metric("SUCESSO", f"{int((final_df['Status'].astype(str).str.upper() == 'SUCESSO').sum())}")
+    c3.metric("Erros / bloqueios", f"{int((final_df['Status'].astype(str).str.upper() != 'SUCESSO').sum())}")
+    c4.metric("Valor no log", _valor_fmt_brl(final_df.loc[final_df["Status"].astype(str).str.upper() == "SUCESSO", "Valor_Num"].sum()))
+    st.dataframe(final_df.drop(columns=[c for c in ["Execucao_Lote", "Arquivo_Origem", "Origem_Consolidacao"] if c in final_df.columns]),
+                 use_container_width=True, hide_index=True)
+
+    fbl3n_df = None
+    conferencia = pd.DataFrame()
+    col_doc = col_conta = col_valor = None
+    if fbl3n_file:
         try:
-            final_df, hist_df = consolidar_logs_fb75(lista_logs)
+            fbl3n_df = _ler_exportacao_fbl3n(fbl3n_file)
         except Exception as exc:
-            st.error(f"Não foi possível ler o log do robô: {exc}")
-            return
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Registros no log consolidado", f"{len(final_df)}")
-        c2.metric("SUCESSO", f"{int((final_df['Status'].astype(str).str.upper() == 'SUCESSO').sum())}")
-        c3.metric("Erros/bloqueios", f"{int((final_df['Status'].astype(str).str.upper() != 'SUCESSO').sum())}")
-        c4.metric("Valor registrado no log", f"R$ {final_df['Valor_Num'].sum():,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
-        st.dataframe(final_df.drop(columns=[c for c in ["Execucao_Lote", "Arquivo_Origem", "Origem_Consolidacao"] if c in final_df.columns]),
-                     use_container_width=True, hide_index=True)
+            st.error(f"Não foi possível ler a exportação FBL3N: {exc}")
 
-        fbl3n_df = None
-        conferencia = pd.DataFrame()
-        if fbl3n_file:
-            try:
-                fbl3n_df = _ler_exportacao_fbl3n(fbl3n_file)
-            except Exception as exc:
-                st.error(f"Não foi possível ler a exportação FBL3N: {exc}")
+    if fbl3n_df is not None and not fbl3n_df.empty:
+        cols = list(fbl3n_df.columns)
+        auto_doc = next((c for c in cols if any(x in c for x in ["NUMERO DOCUMENTO", "N DOCUMENTO", "DOCUMENTO SAP", "BELNR", "DOCUMENTO"])), cols[0])
+        auto_conta = next((c for c in cols if any(x in c for x in ["CONTA RAZAO", "CONTA DO RAZAO", "CONTA", "HKONT", "G L ACCOUNT"])), cols[min(1, len(cols)-1)])
+        auto_valor = next((c for c in cols if any(x in c for x in ["MONTANTE EM MOEDA LOCAL", "VALOR EM MOEDA LOCAL", "MONTANTE", "VALOR", "DMBTR", "AMOUNT"])), cols[min(2, len(cols)-1)])
+        st.markdown("**Mapeamento das colunas FBL3N**")
+        m1, m2, m3 = st.columns(3)
+        with m1:
+            col_doc = st.selectbox("Número do documento SAP", cols, index=cols.index(auto_doc), key="fb75_fbl3n_col_doc")
+        with m2:
+            col_conta = st.selectbox("Conta do Razão", cols, index=cols.index(auto_conta), key="fb75_fbl3n_col_conta")
+        with m3:
+            col_valor = st.selectbox("Montante / valor", cols, index=cols.index(auto_valor), key="fb75_fbl3n_col_valor")
 
-        if fbl3n_df is not None and not fbl3n_df.empty:
-            cols = list(fbl3n_df.columns)
-            auto_doc = next((c for c in cols if any(x in c for x in ["NUMERO DOCUMENTO", "N DOCUMENTO", "DOCUMENTO SAP", "BELNR", "DOCUMENTO"])), cols[0])
-            auto_conta = next((c for c in cols if any(x in c for x in ["CONTA RAZAO", "CONTA DO RAZAO", "CONTA", "HKONT", "G L ACCOUNT"])), cols[min(1, len(cols)-1)])
-            auto_valor = next((c for c in cols if any(x in c for x in ["MONTANTE EM MOEDA LOCAL", "VALOR EM MOEDA LOCAL", "MONTANTE", "VALOR", "DMBTR", "AMOUNT"])), cols[min(2, len(cols)-1)])
-            st.markdown("**Mapeamento das colunas FBL3N**")
-            m1, m2, m3 = st.columns(3)
-            with m1:
-                col_doc = st.selectbox("Número do documento SAP", cols, index=cols.index(auto_doc), key="fb75_fbl3n_col_doc")
-            with m2:
-                col_conta = st.selectbox("Conta do Razão", cols, index=cols.index(auto_conta), key="fb75_fbl3n_col_conta")
-            with m3:
-                col_valor = st.selectbox("Montante / valor", cols, index=cols.index(auto_valor), key="fb75_fbl3n_col_valor")
-
-            if expected_lancamentos:
-                conferencia = _comparar_execucao_fbl3n(final_df, expected_lancamentos, fbl3n_df, col_doc, col_conta, col_valor)
-                if not conferencia.empty:
-                    qtd_ok = int((conferencia["Conferido"] == "SIM").sum())
-                    qtd_total = len(conferencia)
-                    st.markdown("### Conferência dos lançamentos com a FBL3N")
-                    k1, k2, k3 = st.columns(3)
-                    k1.metric("Documentos conferidos", f"{qtd_ok} / {qtd_total}")
-                    k2.metric("Divergências", f"{qtd_total - qtd_ok}")
-                    k3.metric("Aderência", f"{(qtd_ok / qtd_total * 100):.1f}%" if qtd_total else "0,0%")
-                    st.dataframe(conferencia, use_container_width=True, hide_index=True)
-                    if qtd_ok == qtd_total:
-                        st.success("Todas as linhas previstas foram localizadas na FBL3N, com conta e valor idênticos.")
-                    else:
-                        st.error("Existem documentos ausentes ou divergências na conferência FBL3N. O XLSM não será atualizado.")
-            else:
-                st.warning("O resultado atual da validação FB75 não está disponível nesta sessão; não é possível confrontar a auditoria com a lista prevista.")
-
-        elif fbl3n_file:
-            st.warning("A exportação FBL3N não contém linhas legíveis.")
+        if not xlsm_mapa_ok:
+            st.warning("O XLSM consolidado não está disponível nesta etapa. O relatório poderá ser exportado, mas não será possível atualizar STATUS com segurança.")
+        elif not esperados:
+            st.warning("Não foi possível reconstruir as linhas lançadas a partir do log e da coluna SAP do XLSM.")
         else:
-            st.info("Carregue a exportação FBL3N com todas as contas Razão das bandeiras para executar a conferência documental.")
+            conferencia = _comparar_execucao_fbl3n(final_df, esperados, fbl3n_df, col_doc, col_conta, col_valor)
+            if not conferencia.empty:
+                qtd_ok = int((conferencia["Conferido"] == "SIM").sum())
+                qtd_total = len(conferencia)
+                pct = (qtd_ok / qtd_total * 100.0) if qtd_total else 0.0
+                st.markdown("### Correspondência documental com a FBL3N")
+                k1, k2, k3 = st.columns(3)
+                k1.metric("Documentos conferidos", f"{qtd_ok} / {qtd_total}")
+                k2.metric("Divergências", f"{qtd_total - qtd_ok}")
+                k3.metric("Aderência", f"{pct:.1f}%")
+                st.dataframe(conferencia, use_container_width=True, hide_index=True)
+                if qtd_ok == qtd_total:
+                    st.success("Todos os documentos do log foram localizados na FBL3N com conta e valor idênticos. A validação prévia da FB75 não precisou ser repetida.")
+                else:
+                    st.error("Existem documentos ausentes ou divergências na FBL3N. O XLSM permanecerá intacto.")
+    elif fbl3n_file:
+        st.warning("A exportação FBL3N não contém linhas legíveis.")
+    else:
+        st.info("Carregue a exportação FBL3N para confrontar número do documento, conta do Razão e valor.")
 
-        total_esperado = len(expected_lancamentos or [])
-        logs_todos_sucesso = bool(total_esperado) and len(final_df) >= total_esperado
-        if logs_todos_sucesso:
-            # Confronta o conjunto esperado com as linhas finais consolidadas, sem aprovar logs incompletos.
-            log_por_linha = {int(r["Linha_Excel_Num"]): str(r["Status"]).upper() for _, r in final_df.iterrows()}
-            logs_todos_sucesso = all(log_por_linha.get(int(item["Linha_Excel"]), "") == "SUCESSO" for item in expected_lancamentos)
-        fbl3n_100 = bool(not conferencia.empty and len(conferencia) == total_esperado and (conferencia["Conferido"] == "SIM").all())
-        captura_ok = bool(print_files)
-        auditoria_100 = bool(total_esperado and logs_todos_sucesso and fbl3n_100 and captura_ok)
+    logs_todos_sucesso = bool(len(final_df)) and bool((final_df["Status"].astype(str).str.upper() == "SUCESSO").all())
+    docs_presentes = bool((final_df["Numero_Documento_SAP"].astype(str).str.strip() != "").all())
+    conferencia_100 = bool(not conferencia.empty and len(conferencia) == len(final_df) and (conferencia["Conferido"] == "SIM").all())
+    captura_ok = bool(print_files)
+    auditoria_documental_100 = bool(logs_todos_sucesso and docs_presentes and conferencia_100)
+    auditoria_100 = bool(auditoria_documental_100 and captura_ok and xlsm_mapa_ok)
+    if auditoria_documental_100 and not captura_ok:
+        st.warning("Log e FBL3N conferem 100%. Para concluir a trilha de evidências e liberar a atualização do XLSM, anexe a captura da tela FBL3N.")
+    elif not auditoria_documental_100:
+        st.warning("A auditoria documental ainda não atingiu 100%. O PDF/XLSX poderá ser emitido com o status real da conferência, mas o XLSM não será atualizado.")
 
-        status_auditoria = "100% CONFERIDA" if auditoria_100 else "PENDENTE — NÃO ATUALIZAR XLSM"
-        xlsx_bytes = gerar_excel_sin_fb75(final_df, hist_df)
-        xlsx_bytes = _enriquecer_excel_auditoria(
-            xlsx_bytes, user_now, data_execucao, conferencia, status_auditoria,
-            data_registro_portal=agora,
-            periodo_execucao=periodo_execucao,
+    detalhe, resumo = _montar_detalhamento_fechamento(final_df, esperados, conferencia)
+    if fbl3n_df is not None and not fbl3n_df.empty and col_doc and conferencia is not None:
+        docs_ok = {_normalizar_doc(r.get("Documento SAP (log)")) for _, r in conferencia.iterrows() if r.get("Conferido") == "SIM"}
+        fbl3n_relatorio = fbl3n_df[fbl3n_df[col_doc].apply(_normalizar_doc).isin(docs_ok)].copy() if docs_ok else fbl3n_df.iloc[0:0].copy()
+    else:
+        fbl3n_relatorio = fbl3n_df if fbl3n_df is not None else pd.DataFrame()
+
+    if fbl3n_df is not None and not fbl3n_df.empty and col_doc and col_conta and col_valor:
+        status_auditoria = "100% CONFERIDA" if auditoria_100 else ("100% DOCUMENTAL - EVIDÊNCIA VISUAL PENDENTE" if auditoria_documental_100 else "PENDENTE — NÃO ATUALIZAR XLSM")
+        xlsx_bytes = _gerar_excel_fechamento_fb75(
+            final_df, hist_df, fbl3n_relatorio, detalhe, resumo, conferencia,
+            user_now, data_execucao, status_auditoria, periodo_execucao,
         )
-        pdf_bytes = gerar_pdf_sin_fb75(final_df, usuario_portal=user_now, data_execucao=data_execucao)
+        pdf_bytes = _gerar_pdf_fechamento_fb75(
+            final_df, fbl3n_relatorio, resumo, user_now, data_execucao, periodo_execucao,
+            conferencia, col_doc, col_conta, col_valor,
+        )
         stamp = data_execucao.strftime("%Y%m%d_%H%M%S")
-        nome_xlsx = f"Auditoria_FB75_{usuario_nome}_{stamp}.xlsx"
-        nome_pdf = f"Auditoria_FB75_{usuario_nome}_{stamp}.pdf"
-        nome_txt = f"Log_FB75_{usuario_nome}_{stamp}.txt"
-        st.download_button("⬇️ Baixar auditoria Excel", data=xlsx_bytes, file_name=nome_xlsx,
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="fb75_auditoria_xlsx")
-        st.download_button("⬇️ Baixar auditoria PDF", data=pdf_bytes, file_name=nome_pdf,
-                           mime="application/pdf", key="fb75_auditoria_pdf")
+        nome_xlsx = f"Relatorio_FB75_FBL3N_{usuario_nome}_{stamp}.xlsx"
+        nome_pdf = f"Relatorio_FB75_FBL3N_{usuario_nome}_{stamp}.pdf"
+        st.markdown("### Relatório final dos lançamentos")
+        st.caption(f"Usuário do Portal: **{user_now}** • Execução: **{data_execucao:%d/%m/%Y %H:%M:%S}** • Documentos: **{len(final_df)}** • Linhas FBL3N: **{len(fbl3n_relatorio)}**.")
+        bpdf, bxlsx = st.columns(2)
+        with bpdf:
+            st.download_button("📄 Baixar relatório PDF — padrão S.I.N.", data=pdf_bytes, file_name=nome_pdf,
+                               mime="application/pdf", key=f"fb75_relatorio_pdf_{stamp}", use_container_width=True)
+        with bxlsx:
+            st.download_button("📊 Baixar relatório Excel (.xlsx)", data=xlsx_bytes, file_name=nome_xlsx,
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               key=f"fb75_relatorio_xlsx_{stamp}", use_container_width=True)
         try:
-            salvar_artefato("fb75", f"fb75_auditoria_xlsx_{stamp}", nome_xlsx, xlsx_bytes,
-                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            salvar_artefato("fb75", f"fb75_auditoria_pdf_{stamp}", nome_pdf, pdf_bytes, "application/pdf")
+            salvar_artefato("fb75", f"fb75_relatorio_pdf_{stamp}", nome_pdf, pdf_bytes, "application/pdf")
+            salvar_artefato("fb75", f"fb75_relatorio_xlsx_{stamp}", nome_xlsx, xlsx_bytes,
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         except Exception:
             pass
 
         if auditoria_100 and arquivo_xlsm_bytes:
-            try:
-                linhas_ok = [int(item["Linha_Excel"]) for item in expected_lancamentos]
-                xlsm_final, contagem_status = atualizar_status_xlsm_pos_fb75(arquivo_xlsm_bytes, linhas_ok)
-                nome_xlsm = f"Relatorio_Semanal_Consolidado_Pos_FB75_{usuario_nome}_{stamp}.xlsm"
+            st.success("✅ Auditoria pós-execução concluída: log, FBL3N e evidência visual disponíveis. O XLSM pode ser atualizado.")
+            assinatura_fechamento = hashlib.sha256(
+                arquivo_xlsm_bytes + b"\0" + b"".join(arq.getvalue() for arq in logs) + b"\0" + fbl3n_file.getvalue()
+            ).hexdigest()[:16]
+            if st.button("🔄 ATUALIZAR STATUS NO RELATÓRIO SEMANAL CONSOLIDADO", key=f"fb75_atualizar_status_{assinatura_fechamento}", type="primary", use_container_width=True):
+                try:
+                    linhas_confirmadas = [int(x["Linha_Excel"]) for x in esperados
+                                          if int(x.get("Linha_Excel", 0) or 0) > 0]
+                    xlsm_final, contagem_status = atualizar_status_xlsm_pos_fb75(arquivo_xlsm_bytes, linhas_confirmadas)
+                    if contagem_status.get("alteradas", 0) <= 0:
+                        st.session_state.pop("fb75_xlsm_atualizado_resultado", None)
+                        st.warning("Nenhuma linha com STATUS = Creditar foi atualizada. Confira se o XLSM carregado ainda é a versão anterior à baixa manual.")
+                    else:
+                        nome_xlsm = f"Relatorio_Semanal_Consolidado_FB75_{usuario_nome}_{stamp}.xlsm"
+                        st.session_state["fb75_xlsm_atualizado_resultado"] = {
+                            "assinatura": assinatura_fechamento,
+                            "nome": nome_xlsm,
+                            "bytes": xlsm_final,
+                            "contagem": contagem_status,
+                        }
+                        salvar_artefato("fb75", f"fb75_xlsm_pos_execucao_{stamp}", nome_xlsm, xlsm_final,
+                                        "application/vnd.ms-excel.sheet.macroEnabled.12")
+                except Exception as exc:
+                    st.error(f"Não foi possível atualizar o XLSM: {exc}")
+
+            resultado_xlsm = st.session_state.get("fb75_xlsm_atualizado_resultado", {}) or {}
+            if resultado_xlsm.get("assinatura") == assinatura_fechamento and resultado_xlsm.get("bytes"):
+                cont = resultado_xlsm.get("contagem", {})
                 st.success(
-                    f"Auditoria 100% concluída. XLSM atualizado: {contagem_status['credito_manual']} Crédito Manual e "
-                    f"{contagem_status['credito_internacional']} Crédito Internacional."
+                    f"STATUS atualizado: {cont.get('credito_manual', 0)} Crédito Manual e "
+                    f"{cont.get('credito_internacional', 0)} Crédito Internacional. "
+                    f"IDs SAP ausentes preservados: {cont.get('sem_id_sap', 0)}."
                 )
-                st.download_button("⬇️ Baixar Relatório Semanal Consolidado atualizado (.xlsm)",
-                                   data=xlsm_final, file_name=nome_xlsm,
-                                   mime="application/vnd.ms-excel.sheet.macroEnabled.12", key="fb75_xlsm_final_download")
-                salvar_artefato("fb75", f"fb75_xlsm_pos_execucao_{stamp}", nome_xlsm, xlsm_final,
-                               "application/vnd.ms-excel.sheet.macroEnabled.12")
-            except Exception as exc:
-                st.error(f"A auditoria foi conferida, mas não foi possível atualizar o XLSM: {exc}")
-        elif auditoria_100:
-            st.warning("A auditoria está 100%, mas o XLSM original não está disponível para atualizar STATUS nesta sessão.")
+                st.download_button("⬇️ BAIXAR RELATÓRIO SEMANAL CONSOLIDADO ATUALIZADO (.XLSM)",
+                                   data=resultado_xlsm["bytes"], file_name=resultado_xlsm["nome"],
+                                   mime="application/vnd.ms-excel.sheet.macroEnabled.12",
+                                   key=f"fb75_download_xlsm_atualizado_{assinatura_fechamento}",
+                                   use_container_width=True)
         else:
-            st.warning("A auditoria ainda não está 100%. O XLSM permanecerá intacto e os STATUS não serão alterados.")
+            st.warning("A atualização do XLSM está bloqueada até que todos os documentos tenham SUCESSO, correspondência exata na FBL3N e evidência visual anexada.")
 
         st.info(
-            "Os arquivos e imagens são guardados no repositório de recuperação do portal (Supabase, quando configurado). "
-            "O projeto possui o link para abrir a pasta de manuais no SharePoint, mas ainda não possui credenciais/API Microsoft Graph para gravar diretamente nessa pasta. "
-            "A cópia no SharePoint deverá ser feita após a integração autenticada ser configurada."
+            "PDF e Excel ficam disponíveis para download e são registrados no repositório de recuperação do portal (Supabase, quando configurado). "
+            "O link do SharePoint abre a pasta corporativa; o envio direto exige integração autenticada Microsoft Graph, ainda não configurada neste projeto."
         )
         from instrucoes_uso import SHAREPOINT_MANUAIS_EQUALS_URL
         st.link_button("📂 Abrir pasta de manuais/evidências no SharePoint", url=SHAREPOINT_MANUAIS_EQUALS_URL,
-                       help="Abra a pasta corporativa para armazenar a auditoria e o comprovante FBL3N.", use_container_width=True)
+                       help="Abra a pasta corporativa para armazenar os relatórios e as evidências FBL3N.", use_container_width=True)
     else:
-        st.info("Depois que o robô terminar, carregue o arquivo resultado_fb75_*.txt e a exportação FBL3N. Anexe também a captura da tela do SAP para fechar a trilha de auditoria.")
+        st.info("Para gerar os relatórios PDF/XLSX, disponibilize a exportação FBL3N e o mapeamento de documento, conta e valor.")
+
