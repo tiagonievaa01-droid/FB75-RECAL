@@ -1,0 +1,39 @@
+MONTAGEM RELATÓRIO SEMANAL — NOVOS RECURSOS
+
+1. ESTRUTURA DOS UPLOADS
+- Bases Fundamentais: Planilha de Relatório Semanal (.xlsm). O processamento usa a aba Dados_Adquirentes; as demais abas são mantidas no arquivo e ocultadas no XLSM final.
+- Adquirentes Principais: Stone (Report .xlsx), Pagar.me Filiais (.csv) e GetNet (CARTÕES .xlsx).
+- Relatórios de Apoio: ControlPay (Vendas Analítico .xlsx), PayGo (.csv), Pagar.me Matriz (.csv) e Base ID SAP (.xlsx ou .csv).
+- Os ícones "i" dos três grupos mostram a explicação ao passar o cursor.
+
+2. PERÍODO SEMANAL
+- O calendário permite selecionar qualquer data da semana que será montada.
+- A primeira semana do mês começa no dia 1 e termina no primeiro domingo.
+- As semanas seguintes seguem de segunda a domingo, limitadas ao último dia do mês.
+- Exemplo dezembro/2026: Semana 1 = 01 a 06; Semana 2 = 07 a 13; Semana 3 = 14 a 20; Semana 4 = 21 a 27; Semana 5 = 28 a 31.
+- O calendário sugere por padrão a última semana encerrada.
+- Somente as novas transações dentro do período selecionado entram na nova inclusão. Os registros que já estavam no XLSM são preservados.
+- Todas as novas linhas recebem STATUS = Creditar. Os demais status previamente existentes são preservados.
+
+3. HISTÓRICO PERMANENTE
+O histórico grava o XLSM no bucket privado do Supabase e os metadados na tabela de histórico. Para habilitar esse recurso, execute uma única vez:
+  supabase/historico_relatorio_semanal.sql
+no Supabase > SQL Editor.
+
+A conexão usa a URL do Supabase já configurada no servidor Streamlit e uma chave privada de servidor para o histórico. Se a chave `key` já existente no projeto for apenas pública/anon, adicione uma chave privada separada:
+  [supabase]
+  url = "https://...supabase.co"
+  key = "CHAVE_ATUAL_DO_APLICATIVO"
+  service_role_key = "CHAVE_PRIVADA_DO_SERVIDOR"
+
+Alternativamente, configure a variável de ambiente `SUPABASE_SERVICE_ROLE_KEY` no servidor. A chave privada deve permanecer somente no Streamlit Secrets/ambiente do servidor, nunca no GitHub ou no navegador.
+
+Ao clicar em "Baixar Relatório Semanal (.XLSM)", o aplicativo registra a versão aprovada no Supabase. O histórico pode ser consultado por Semana, Mês ou Ano pelo calendário da própria página, e permite baixar versões anteriores.
+
+Se o SQL ainda não tiver sido executado, o XLSM continuará disponível para download, mas o aplicativo avisará que o histórico persistente não foi salvo.
+
+4. PUBLICAÇÃO
+- Substitua o projeto pelos arquivos do ZIP preservando os arquivos de configuração e os secrets privados.
+- Inclua historico_relatorio_semanal.py na raiz do projeto.
+- Inclua supabase/historico_relatorio_semanal.sql na pasta supabase.
+- Faça deploy no Streamlit Cloud e valide uma montagem com os arquivos reais.

@@ -8,6 +8,7 @@ import hashlib
 import zipfile
 import unicodedata
 import datetime
+import html
 from decimal import Decimal, ROUND_HALF_UP
 import xml.etree.ElementTree as ET
 import pandas as pd
@@ -20,6 +21,10 @@ from tratamento_divergencias import (
 from fluxo_sequencial import (
     exigir_etapa, registrar_etapa, gerar_token_execucao, invalidar_fluxo_desde,
     titulo_menu_fluxo,
+)
+from historico_relatorio_semanal import (
+    hoje_sao_paulo, data_ultimo_domingo_concluido, periodo_semanal_mes,
+    renderizar_historico_relatorios, callback_registrar_historico_montagem,
 )
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
@@ -62,6 +67,16 @@ SIN_EXTRA_CSS = f"""
     margin: 4px 0 12px 0;
     line-height: 1.25;
 }}
+.sin-upload-heading {{ display: flex; align-items: center; gap: 8px; overflow: visible; }}
+.sin-info-wrap {{ display: inline-flex; position: relative; align-items: center; cursor: help; z-index: 30; }}
+.sin-info-dot {{ display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px;
+    border: 1px solid {SIN_COLORS["azul"]}; border-radius: 50%; color: {SIN_COLORS["azul"]};
+    font-size: 11px; font-weight: 800; line-height: 1; background: #fff; }}
+.sin-info-pop {{ display: none; position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+    width: 270px; max-width: 65vw; padding: 10px 12px; border: 1px solid #D8DDE5; border-radius: 9px;
+    background: #FFFFFF; color: #23272D; box-shadow: 0 8px 22px rgba(25, 45, 65, .18);
+    font-size: 12px; font-weight: 400; line-height: 1.4; white-space: normal; z-index: 99999; }}
+.sin-info-wrap:hover .sin-info-pop, .sin-info-wrap:focus-within .sin-info-pop {{ display: block; }}
 </style>
 """
 
@@ -669,15 +684,135 @@ def fast_read_excel_xml(
 def read_csv_smart(file_bytes: bytes) -> pd.DataFrame:
     for enc in ("utf-8-sig", "cp1252", "latin1"):
         try:
-            return pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python", encoding=enc)
+            df = pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python", encoding=enc)
+            df.columns = [safe_str(c).replace("\ufeff", "").strip() for c in df.columns]
+            return df
         except Exception:
             continue
     return pd.DataFrame()
 
 
+def read_sap_dataframe(sap_bytes: bytes) -> pd.DataFrame:
+    """Lê a Base ID SAP em XLSX ou CSV sem alterar as regras de indexação."""
+    try:
+        is_xlsx = zipfile.is_zipfile(io.BytesIO(sap_bytes))
+    except Exception:
+        is_xlsx = False
+    if is_xlsx:
+        df = fast_read_excel_xml(sap_bytes, sheet_idx=1, header_row=1)
+    else:
+        df = pd.DataFrame()
+        for enc in ("utf-8-sig", "cp1252", "latin1"):
+            try:
+                df = pd.read_csv(
+                    io.BytesIO(sap_bytes), sep=None, engine="python",
+                    encoding=enc, dtype=str, keep_default_na=False,
+                )
+                break
+            except Exception:
+                continue
+    if df is None:
+        return pd.DataFrame()
+    df.columns = [safe_str(c).replace("\ufeff", "").strip() for c in df.columns]
+    return df
+
+
+def renderizar_titulo_upload_com_info(titulo: str, explicacao: str) -> None:
+    titulo_html = html.escape(titulo)
+    explicacao_html = html.escape(explicacao)
+    st.markdown(
+        f'<div class="sin-col-heading sin-upload-heading">{titulo_html}'
+        f'<span class="sin-info-wrap" tabindex="0" aria-label="Informações">'
+        f'<span class="sin-info-dot">i</span>'
+        f'<span class="sin-info-pop">{explicacao_html}</span></span></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _data_em_intervalo(valor, inicio: datetime.date, fim: datetime.date) -> bool | None:
+    texto = format_date_br(valor, "")
+    if not texto:
+        return None
+    try:
+        data = datetime.datetime.strptime(texto, "%d/%m/%Y").date()
+        return inicio <= data <= fim
+    except Exception:
+        return None
+
+
+def filtrar_registros_periodo(df: pd.DataFrame, inicio: datetime.date, fim: datetime.date):
+    if df is None or df.empty:
+        return (df.copy() if df is not None else pd.DataFrame()), 0
+    coluna_data = next((c for c in df.columns if norm_text(c) in {"TRANSACAO", "DATA VENDA", "DATA DA VENDA"}), None)
+    if not coluna_data:
+        return df.copy(), 0
+    manter = []
+    fora = 0
+    for valor in df[coluna_data].tolist():
+        pertence = _data_em_intervalo(valor, inicio, fim)
+        if pertence is False:
+            manter.append(False)
+            fora += 1
+        else:
+            # Datas vazias/ininterpretáveis não são descartadas silenciosamente.
+            manter.append(True)
+    return df.loc[manter].copy(), fora
+
+
+def filtrar_divergencias_periodo(divergencias: list[dict], inicio: datetime.date, fim: datetime.date) -> list[dict]:
+    campos_data = ("Data_Venda", "Data_PayGo", "Data_Pagarme", "Data_Adquirente")
+    resultado = []
+    for item in divergencias or []:
+        datas = [_data_em_intervalo(item.get(c), inicio, fim) for c in campos_data if safe_str(item.get(c))]
+        validas = [v for v in datas if v is not None]
+        if not validas or any(validas):
+            resultado.append(item)
+    return resultado
+
+
+def resumir_status_relatorio_periodo(xlsm_bytes: bytes, inicio: datetime.date, fim: datetime.date) -> dict:
+    """Resume somente os registros do período semanal selecionado no XLSM exportado."""
+    status_labels = (
+        "Crédito Manual", "Baixa Automática", "Crédito Internacional",
+        "Estorno Parcial", "Estorno Total", "Creditar",
+    )
+    contagens = {label: 0 for label in status_labels}
+    qtd = 0
+    valor_total = 0.0
+    try:
+        df = fast_read_excel_xml(xlsm_bytes, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4)
+    except Exception:
+        df = pd.DataFrame()
+    if df is not None and not df.empty:
+        coluna_status = next((c for c in df.columns if norm_text(c) == "STATUS"), None)
+        coluna_data = next((c for c in df.columns if norm_text(c) in {"TRANSACAO", "DATA VENDA", "DATA DA VENDA"}), None)
+        coluna_valor = next((c for c in df.columns if norm_text(c) in {"VALOR", "VALOR BRUTO"}), None)
+        for _, row in df.iterrows():
+            if coluna_data:
+                pertence = _data_em_intervalo(row.get(coluna_data), inicio, fim)
+                if pertence is not True:
+                    continue
+            qtd += 1
+            if coluna_valor:
+                valor_total += abs(parse_brl_float(row.get(coluna_valor)))
+            status_norm = norm_text(row.get(coluna_status)) if coluna_status else ""
+            mapa = {
+                "CREDITO MANUAL": "Crédito Manual",
+                "BAIXA AUTOMATICA": "Baixa Automática",
+                "CREDITO INTERNACIONAL": "Crédito Internacional",
+                "ESTORNO PARCIAL": "Estorno Parcial",
+                "ESTORNO TOTAL": "Estorno Total",
+                "CREDITAR": "Creditar",
+            }
+            label = mapa.get(status_norm)
+            if label:
+                contagens[label] += 1
+    return {"quantidade_registros": qtd, "valor_total": round(valor_total, 2), "status": contagens}
+
+
 @st.cache_data(show_spinner=False)
 def build_sap_index(sap_bytes: bytes):
-    df_sap = fast_read_excel_xml(sap_bytes, sheet_idx=1, header_row=1)
+    df_sap = read_sap_dataframe(sap_bytes)
     s_doc, s_nom, s_n35, s_em = {}, {}, {}, {}
     for _, r in df_sap.iterrows():
         cli = r.get("Cliente")
@@ -711,7 +846,7 @@ def build_sap_index(sap_bytes: bytes):
 @st.cache_data(show_spinner=False)
 def build_sap_lookup_by_id(sap_bytes: bytes) -> dict:
     """Índice explícito Cliente SAP -> dados cadastrais para corrigir IDs 800921."""
-    df_sap = fast_read_excel_xml(sap_bytes, sheet_idx=1, header_row=1)
+    df_sap = read_sap_dataframe(sap_bytes)
     lookup = {}
     if df_sap is None or df_sap.empty:
         return lookup
@@ -1524,6 +1659,7 @@ def update_xlsm_dados_adquirentes(
     overwrite_status_map: dict = None,
     authorization_overrides: dict = None,
     status_match_keys=None,
+    ocultar_outras_abas: bool = False,
 ) -> bytes:
     ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     ET.register_namespace("", ns_main)
@@ -1534,12 +1670,30 @@ def update_xlsm_dados_adquirentes(
         rels_xml = ET.fromstring(zin.read("xl/_rels/workbook.xml.rels"))
         rid_map = {rel.attrib["Id"]: rel.attrib["Target"] for rel in rels_xml}
         target_sheet = None
-        for el in wb_xml.iter():
-            if el.tag.endswith("}sheet") and el.attrib.get("name") == "Dados_Adquirentes":
+        sheets = [el for el in wb_xml.iter() if el.tag.endswith("}sheet")]
+        target_index = None
+        for idx_sheet, el in enumerate(sheets):
+            if el.attrib.get("name") == "Dados_Adquirentes":
                 rid = el.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
                 t = rid_map[rid].lstrip("/")
                 target_sheet = t if t.startswith("xl/") else "xl/" + t
-                break
+                target_index = idx_sheet
+        if not target_sheet:
+            raise ValueError("A planilha base não contém a aba Dados_Adquirentes.")
+
+        updated_workbook_xml = None
+        if ocultar_outras_abas:
+            for idx_sheet, el in enumerate(sheets):
+                if el.attrib.get("name") == "Dados_Adquirentes":
+                    el.attrib.pop("state", None)
+                else:
+                    # Mantém abas, macros e conteúdos, ocultando somente a visualização.
+                    el.attrib["state"] = "hidden"
+            for view in wb_xml.iter():
+                if view.tag.endswith("}workbookView") and target_index is not None:
+                    view.attrib["activeTab"] = str(target_index)
+                    view.attrib["firstSheet"] = str(target_index)
+            updated_workbook_xml = ET.tostring(wb_xml, encoding="utf-8", xml_declaration=True)
 
         shared = []
         if "xl/sharedStrings.xml" in zin.namelist():
@@ -1691,6 +1845,8 @@ def update_xlsm_dados_adquirentes(
             for item in zin.infolist():
                 if item.filename == target_sheet:
                     zout.writestr(item, updated_sheet_xml)
+                elif item.filename == "xl/workbook.xml" and updated_workbook_xml is not None:
+                    zout.writestr(item, updated_workbook_xml)
                 else:
                     zout.writestr(item, zin.read(item.filename))
 
@@ -1817,29 +1973,90 @@ def build_registro(
 # ==============================================================================
 def pagina_montar_dados_adquirentes():
     render_sin_header(
-        titulo="Portal de Montagem Dados Adquirentes — XLSM",
-        subtitulo="Consolidação Multi-Base (Pagar.me, PayGo, Stone e GetNet) × Base ID SAP",
+        titulo="Montagem Relatório Semanal",
+        subtitulo="Consolidação das vendas das adquirentes e dos dados cadastrais dos clientes",
+    )
+    renderizar_resumo_operacional(
+        "O Relatório Semanal reúne, em um único XLSM, as vendas das adquirentes e os dados dos clientes. "
+        "Ele serve como base gerencial para as baixas e conciliações de vendas da semana selecionada."
     )
     renderizar_botao_instrucoes("montar_dados")
-    renderizar_resumo_operacional(
-        "Envie a planilha base e a Base ID SAP, acrescente os extratos disponíveis e clique em “Processar Bases”. "
-        "Depois confira os alertas e trate as divergências antes de baixar o XLSM consolidado."
+
+    data_ref_semana = st.date_input(
+        "Selecione uma data da semana que será montada",
+        value=data_ultimo_domingo_concluido(hoje_sao_paulo()),
+        format="DD/MM/YYYY",
+        key="montagem_relatorio_semana_data_ref",
+    )
+    periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref_semana)
+    st.caption(
+        f"Período selecionado: **Semana {semana_ref} — "
+        f"{periodo_inicio:%d/%m/%Y} a {periodo_fim:%d/%m/%Y}**. "
+        "As novas linhas deste período serão gravadas com STATUS = Creditar."
     )
 
     c1, c2, c3 = st.columns(3, gap="medium")
     with c1:
-        st.markdown('<div class="sin-col-heading">1. Bases Fundamentais</div>', unsafe_allow_html=True)
-        f_xlsm = st.file_uploader("Planilha Base (.xlsm)", type=["xlsm"])
-        f_sap = st.file_uploader("Base ID SAP (.xlsx)", type=["xlsx"])
+        renderizar_titulo_upload_com_info(
+            "1. Bases Fundamentais",
+            "Relatório gerencial que agrega as informações das adquirentes aos dados dos clientes para apoiar as baixas e a conciliação de vendas. No arquivo XLSM, a aba utilizada é Dados_Adquirentes; as demais abas serão mantidas, porém ocultas no arquivo final.",
+        )
+        f_xlsm = st.file_uploader(
+            "Planilha de Relatório Semanal (.xlsm)", type=["xlsm"],
+            key="montagem_upload_relatorio_semanal",
+        )
     with c2:
-        st.markdown('<div class="sin-col-heading">2. Adquirentes Principais</div>', unsafe_allow_html=True)
-        f_pagarme = st.file_uploader("Extratos Pagar.me (Matriz + Filiais .csv)", type=["csv"], accept_multiple_files=True)
-        f_paygo = st.file_uploader("Extrato PayGo (.csv)", type=["csv"])
+        renderizar_titulo_upload_com_info(
+            "2. Adquirentes Principais",
+            "Principais plataformas de dados das transações de cartões realizadas entre a S.I.N. e os clientes. Use os relatórios Stone, Pagar.me Filiais e GetNet.",
+        )
+        f_stone = st.file_uploader(
+            "Extrato Stone (Report .xlsx)", type=["xlsx"], key="montagem_upload_stone"
+        )
+        f_pagarme_filiais = st.file_uploader(
+            "Extratos Pagar.me Filiais (.csv)", type=["csv"], accept_multiple_files=True,
+            key="montagem_upload_pagarme_filiais",
+        )
+        f_getnet = st.file_uploader(
+            "Extrato GetNet (CARTÕES .xlsx)", type=["xlsx"], key="montagem_upload_getnet"
+        )
     with c3:
-        st.markdown('<div class="sin-col-heading">3. Demais Adquirentes & Apoio</div>', unsafe_allow_html=True)
-        f_stone = st.file_uploader("Extrato Stone (Report .xlsx)", type=["xlsx"])
-        f_getnet = st.file_uploader("Extrato GetNet (CARTÕES .xlsx)", type=["xlsx"])
-        f_cp = st.file_uploader("ControlPay (Vendas Analítico .xlsx)", type=["xlsx"])
+        renderizar_titulo_upload_com_info(
+            "3. Relatórios de Apoio",
+            "Arquivos complementares que enriquecem o histórico de vendas e ajudam a unificar as informações dos clientes e das adquirentes.",
+        )
+        f_cp = st.file_uploader(
+            "ControlPay (Vendas Analítico .xlsx)", type=["xlsx"], key="montagem_upload_controlpay"
+        )
+        f_paygo = st.file_uploader(
+            "Extrato PayGo (.csv)", type=["csv"], key="montagem_upload_paygo"
+        )
+        f_pagarme_matriz = st.file_uploader(
+            "Extratos Pagar.me Matriz (.csv)", type=["csv"], accept_multiple_files=True,
+            key="montagem_upload_pagarme_matriz",
+        )
+        f_sap = st.file_uploader(
+            "Base ID SAP (.xlsx ou .csv)", type=["xlsx", "csv"], key="montagem_upload_base_sap"
+        )
+
+    # A origem do upload distingue Matriz e Filiais sem depender do nome do arquivo.
+    f_pagarme = (
+        [(fp, "FILIAL") for fp in (f_pagarme_filiais or [])]
+        + [(fp, "MATRIZ") for fp in (f_pagarme_matriz or [])]
+    )
+    pagarme_token_inputs = [(tipo, fp.getvalue()) for fp, tipo in f_pagarme]
+
+    def token_entrada_montagem() -> str:
+        if not (f_xlsm and f_sap):
+            return ""
+        return gerar_token_execucao(
+            f_xlsm.getvalue(), f_sap.getvalue(), pagarme_token_inputs,
+            f_paygo.getvalue() if f_paygo else b"",
+            f_stone.getvalue() if f_stone else b"",
+            f_getnet.getvalue() if f_getnet else b"",
+            f_cp.getvalue() if f_cp else b"",
+            periodo_inicio.isoformat(), periodo_fim.isoformat(), semana_ref,
+        )
 
     # Mantém as bases principais em memória para que a correção dos IDs SAP
     # possa gerar novamente o XLSM sem exigir novo upload.
@@ -1852,12 +2069,12 @@ def pagina_montar_dados_adquirentes():
 
     if st.button("Processar Bases e Gerar .XLSM", type="primary") or consumir_reprocessamento("montar_dados"):
         if not (f_xlsm and f_sap):
-            st.error("Envie ao menos a planilha base .xlsm e a Base ID SAP (.xlsx).")
+            st.error("Envie a Planilha de Relatório Semanal (.xlsm) e a Base ID SAP (.xlsx ou .csv).")
         else:
             with st.spinner("Lendo bases, realizando batimentos por EC/adquirente e vinculando ID SAP..."):
                 sap_idx = build_sap_index(f_sap.getvalue())
                 cp_auth, cp_nsu, cp_entries = index_controlpay(f_cp.getvalue()) if f_cp else ({}, {}, [])
-                data_lanc = datetime.date.today().strftime("%d/%m/%Y")
+                data_lanc = hoje_sao_paulo().strftime("%d/%m/%Y")
 
                 df_st = (
                     fast_read_excel_xml(f_stone.getvalue(), sheet_name="Report", sheet_idx=1, header_row=1)
@@ -2014,9 +2231,9 @@ def pagina_montar_dados_adquirentes():
                         })
 
                 pagarme_matriz_rows = []
-                for fp in f_pagarme:
+                for fp, tipo_pagarme in f_pagarme:
                     df_p = read_csv_smart(fp.getvalue())
-                    fname_is_filial = "FILIAL" in norm_text(fp.name)
+                    fname_is_filial = (tipo_pagarme == "FILIAL") or (tipo_pagarme != "MATRIZ" and "FILIAL" in norm_text(fp.name))
 
                     for idx, r in df_p.iterrows():
                         st_class = classify_transaction_status(get_row_val(r, "Status"))
@@ -2059,7 +2276,11 @@ def pagina_montar_dados_adquirentes():
 
                         acq_raw = get_row_val(r, "Acquirer")
                         acq_norm_csv = norm_adquirente(acq_raw) if acq_raw else ("Pagarme" if fname_is_filial else "")
-                        is_pagarme_filiais = fname_is_filial or (norm_text(acq_norm_csv) == "PAGARME")
+                        # A origem definida no upload prevalece: Matriz e Filiais têm fluxos distintos.
+                        # Para compatibilidade, a inferência pelo nome/coluna só existe quando não há tipo informado.
+                        is_pagarme_filiais = (tipo_pagarme == "FILIAL") if tipo_pagarme in ("FILIAL", "MATRIZ") else (
+                            fname_is_filial or (norm_text(acq_norm_csv) == "PAGARME")
+                        )
 
                         cp_hit = None
                         for a_cand in auth_cands_pm:
@@ -2622,9 +2843,28 @@ def pagina_montar_dados_adquirentes():
                     })
 
                 df_novos = pd.DataFrame(registros)
+                # O relatório semanal acrescenta somente vendas da semana selecionada.
+                df_novos, qtd_fora_periodo = filtrar_registros_periodo(
+                    df_novos, periodo_inicio, periodo_fim
+                )
+                divergencias_batimento = filtrar_divergencias_periodo(
+                    divergencias_batimento, periodo_inicio, periodo_fim
+                )
+                if not df_novos.empty:
+                    # Toda transação da nova semana permanece em Creditar até a etapa de baixa/conciliação.
+                    df_novos["STATUS"] = "Creditar"
+                    df_novos["MÊS"] = MESES_PT.get(periodo_inicio.month, "")
+                    df_novos["SEMANAS"] = f"Semana {semana_ref}"
+                if qtd_fora_periodo:
+                    st.info(
+                        f"{qtd_fora_periodo} linha(s) fora do período semanal selecionado foram deixadas fora da nova inclusão. "
+                        "Os registros já existentes na planilha base foram preservados."
+                    )
                 # Inclui também os 800921 definidos por regras especiais (filiais/terminal de teste).
                 alertas_800921 = gerar_alertas_id_800921(df_novos)
-                xlsm_out = update_xlsm_dados_adquirentes(f_xlsm.getvalue(), df_novos=df_novos)
+                xlsm_out = update_xlsm_dados_adquirentes(
+                    f_xlsm.getvalue(), df_novos=df_novos, ocultar_outras_abas=True
+                )
 
                 qtd_conf = int((df_novos["STATUS TRANSACAO"] == "Confirmada").sum()) if not df_novos.empty else 0
                 qtd_canc = int((df_novos["STATUS TRANSACAO"] == "Cancelada").sum()) if not df_novos.empty else 0
@@ -2640,22 +2880,11 @@ def pagina_montar_dados_adquirentes():
                     "qtd_canc": qtd_canc,
                     "val_conf": val_conf,
                     "val_canc": val_canc,
-                    "input_token": gerar_token_execucao(
-                        f_xlsm.getvalue(), f_sap.getvalue(),
-                        [fp.getvalue() for fp in (f_pagarme or [])],
-                        f_paygo.getvalue() if f_paygo else b"",
-                        f_stone.getvalue() if f_stone else b"",
-                        f_getnet.getvalue() if f_getnet else b"",
-                        f_cp.getvalue() if f_cp else b"",
-                    ),
-                    "run_token": gerar_token_execucao(
-                        f_xlsm.getvalue(), f_sap.getvalue(),
-                        [fp.getvalue() for fp in (f_pagarme or [])],
-                        f_paygo.getvalue() if f_paygo else b"",
-                        f_stone.getvalue() if f_stone else b"",
-                        f_getnet.getvalue() if f_getnet else b"",
-                        f_cp.getvalue() if f_cp else b"",
-                    ),
+                    "input_token": token_entrada_montagem(),
+                    "run_token": token_entrada_montagem(),
+                    "periodo_inicio": periodo_inicio.isoformat(),
+                    "periodo_fim": periodo_fim.isoformat(),
+                    "semana_ref": int(semana_ref),
                 }
 
     # Resultado fica salvo na sessão para que decisões por linha permaneçam
@@ -2732,7 +2961,7 @@ def pagina_montar_dados_adquirentes():
                 column_config={
                     "ID SAP Correto": st.column_config.TextColumn(
                         "ID SAP Correto",
-                        help="Digite o código Cliente exatamente como consta na Base ID SAP (.xlsx).",
+                        help="Digite o código Cliente exatamente como consta na Base ID SAP (.xlsx ou .csv).",
                         max_chars=20,
                     )
                 },
@@ -2784,7 +3013,9 @@ def pagina_montar_dados_adquirentes():
                             ]
                             df_atualizado.at[idx_df, "DESCRIÇÃO"] = " — ".join(partes_descricao) if partes_descricao else "-"
 
-                        novo_xlsm = update_xlsm_dados_adquirentes(xlsm_base_bytes, df_novos=df_atualizado)
+                        novo_xlsm = update_xlsm_dados_adquirentes(
+                            xlsm_base_bytes, df_novos=df_atualizado, ocultar_outras_abas=True
+                        )
                         resultado_montagem["df_novos"] = df_atualizado
                         resultado_montagem["xlsm_out"] = novo_xlsm
                         resultado_montagem["alertas_800921"] = gerar_alertas_id_800921(df_atualizado)
@@ -2805,29 +3036,11 @@ def pagina_montar_dados_adquirentes():
         else:
             st.success("Todos os registros possuem ID SAP definido. Nenhuma linha permanece com 800921.")
 
-        token_entrada_atual = (
-            gerar_token_execucao(
-                f_xlsm.getvalue(), f_sap.getvalue(),
-                [fp.getvalue() for fp in (f_pagarme or [])],
-                f_paygo.getvalue() if f_paygo else b"",
-                f_stone.getvalue() if f_stone else b"",
-                f_getnet.getvalue() if f_getnet else b"",
-                f_cp.getvalue() if f_cp else b"",
-            ) if f_xlsm and f_sap else ""
-        )
+        token_entrada_atual = token_entrada_montagem()
         arquivos_atuais_processados = bool(
             token_entrada_atual
             and resultado_montagem.get("input_token")
             and token_entrada_atual == resultado_montagem.get("input_token")
-        )
-
-        st.download_button(
-            label="⬇️ Baixar .XLSM Consolidado (Etapa 1)",
-            data=resultado_montagem["xlsm_out"],
-            file_name="Indicadores_SAP_x_Adquirentes_Consolidado.xlsm",
-            mime="application/vnd.ms-excel.sheet.macroEnabled.12",
-            key="montagem_dados_download_xlsm",
-            disabled=not arquivos_atuais_processados,
         )
 
         df_novos_final = resultado_montagem.get("df_novos", pd.DataFrame())
@@ -2841,6 +3054,41 @@ def pagina_montar_dados_adquirentes():
             and not df_novos_final.empty
             and qtd_ids_800921_final == 0
             and qtd_divergencias_abertas == 0
+        )
+        resultado_montagem["montagem_100"] = bool(montagem_100)
+        periodo_inicio_hist = datetime.date.fromisoformat(resultado_montagem.get("periodo_inicio", periodo_inicio.isoformat()))
+        periodo_fim_hist = datetime.date.fromisoformat(resultado_montagem.get("periodo_fim", periodo_fim.isoformat()))
+        semana_hist = int(resultado_montagem.get("semana_ref", semana_ref))
+        resumo_hist = resumir_status_relatorio_periodo(
+            resultado_montagem["xlsm_out"], periodo_inicio_hist, periodo_fim_hist
+        )
+        resultado_montagem["resumo_historico"] = resumo_hist
+        token_status_historico = st.session_state.get("montagem_historico_ultimo_status", {})
+        if token_status_historico.get("run_token") == resultado_montagem.get("run_token"):
+            if token_status_historico.get("ok"):
+                st.success(token_status_historico.get("mensagem", "Relatório registrado no histórico."))
+            elif token_status_historico.get("mensagem"):
+                st.warning("O XLSM pode ser baixado, mas não foi registrado no histórico: " + token_status_historico["mensagem"])
+
+        nome_relatorio_semana = (
+            f"Relatorio_Semanal_{periodo_inicio_hist.year}_{periodo_inicio_hist.month:02d}_"
+            f"Semana_{semana_hist}_{periodo_inicio_hist:%d-%m}_a_{periodo_fim_hist:%d-%m}.xlsm"
+        )
+        st.download_button(
+            label="⬇️ Baixar Relatório Semanal (.XLSM)",
+            data=resultado_montagem["xlsm_out"],
+            file_name=nome_relatorio_semana,
+            mime="application/vnd.ms-excel.sheet.macroEnabled.12",
+            key="montagem_dados_download_xlsm",
+            disabled=not arquivos_atuais_processados,
+            on_click=callback_registrar_historico_montagem,
+            args=(
+                resultado_montagem.get("run_token", ""),
+                periodo_inicio_hist.isoformat(),
+                periodo_fim_hist.isoformat(),
+                semana_hist,
+                resumo_hist,
+            ),
         )
         if not arquivos_atuais_processados:
             st.warning("Os arquivos carregados foram alterados ou ainda não foram processados nesta execução. Clique em ‘Processar Bases e Gerar .XLSM’ novamente para validar os arquivos atuais.")
@@ -2859,7 +3107,8 @@ def pagina_montar_dados_adquirentes():
         else:
             st.warning("🔒 A próxima página permanece bloqueada até zerar todos os IDs 800921 e reprocessar com zero divergências.")
 
-    renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Montagem de Dados Adquirentes")
+    renderizar_historico_relatorios()
+    renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Montagem Relatório Semanal")
 
 
 def pagina_validacao_baixa_automatica():
