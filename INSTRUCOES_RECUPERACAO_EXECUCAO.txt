@@ -1,0 +1,51 @@
+S.I.N. PORTAL CAR — CONTINUIDADE OPERACIONAL E RECUPERAÇÃO
+
+OBJETIVO
+Permitir que o operador retorne ao portal após queda de energia, fechamento do navegador ou reinício do servidor e continue a execução sem reenviar os arquivos já confirmados no backup.
+
+O QUE É SALVO
+- Arquivos de entrada enviados em cada página do fluxo sequencial, inclusive arquivos enviados em lote.
+- Resultados intermediários importantes, como o XLSM montado, o XLSM após a validação da FBL5N e o CSV Equals compilado.
+- Etapa atual, etapas concluídas e estado geral do fluxo sequencial.
+- Período semanal selecionado e intervalo de datas utilizado na validação da FBL5N.
+- Justificativas, correções e IDs SAP corrigidos depois que o operador confirma/salva a ação.
+
+CONFIGURAÇÃO ÚNICA OBRIGATÓRIA
+1. Abra o projeto Supabase da S.I.N.
+2. Entre em SQL Editor.
+3. Execute o arquivo supabase/recuperacao_execucoes.sql. Ele cria a tabela portal_car_execucoes e o bucket privado portal-car-recuperacao.
+4. No Streamlit Cloud, abra Settings > Secrets.
+5. Mantenha as configurações de autenticação e Supabase já existentes e acrescente service_role_key na seção [supabase]. Exemplo:
+
+   [supabase]
+   url = "https://SEU-PROJETO.supabase.co"
+   key = "CHAVE_JA_UTILIZADA_PELO_PORTAL"
+   service_role_key = "CHAVE_PRIVADA_DE_SERVIDOR"
+
+   Alternativamente, configure SUPABASE_SERVICE_ROLE_KEY como variável privada do servidor.
+6. Salve os Secrets e reinicie/republique o aplicativo.
+
+SEGURANÇA
+- Nunca coloque service_role_key em código, GitHub, arquivo HTML, navegador ou repositório.
+- Não compartilhe a chave por e-mail ou chat.
+- O bucket portal-car-recuperacao é privado.
+- O acesso aos arquivos e checkpoints é feito pelo backend do Streamlit usando a chave privada do servidor.
+- A recuperação é vinculada ao mesmo usuário autenticado.
+
+COMO RETOMAR
+1. Entre novamente no portal com o mesmo e-mail corporativo.
+2. O portal localiza a última execução incompleta daquele usuário.
+3. Os arquivos guardados reaparecem como arquivos recuperados e são entregues à lógica da página sem exigir novo upload.
+4. Acesse a etapa indicada e clique no botão de processamento ou em Retomar processamento.
+5. O portal reaplica as justificativas/correções confirmadas e utiliza os períodos de datas previamente salvos.
+6. As etapas concluídas continuam registradas; uma alteração em uma etapa anterior invalida as etapas posteriores, exigindo nova validação para manter a integridade do fluxo.
+
+LIMITES IMPORTANTES
+- O portal não executa processamento em background enquanto o computador ou servidor está desligado.
+- Se a interrupção ocorrer no meio do cálculo de uma etapa, ao retornar a etapa atual será executada novamente desde o início, usando os mesmos arquivos e parâmetros salvos. O portal não tenta continuar em uma instrução Python ou linha parcial, evitando resultados incompletos ou duplicados.
+- O backup do arquivo só é garantido depois que o upload ao Supabase Storage é confirmado. Se a energia cair antes dessa confirmação, o arquivo específico pode precisar ser enviado novamente.
+- Justificativas e correções são persistidas depois que o operador clica em salvar/confirmar; o que estiver apenas digitado em um formulário não enviado ainda não é um registro confirmado.
+- A etapa Recalendarização roda em HTML/JavaScript dentro de um iframe. O portal registra a etapa e a confirmação explícita do operador, mas não consegue armazenar ou comprovar integralmente todo o estado interno desse HTML. Antes de confirmar a retomada, confira o resultado dentro do próprio módulo.
+- Ações executadas diretamente no SAP GUI, fora do Streamlit, não podem ser desfeitas nem verificadas automaticamente pelo portal. Confira o SAP antes de repetir uma ação após uma interrupção.
+- Se o Supabase estiver indisponível ou a chave privada não estiver configurada, o portal continua funcionando normalmente, mas sem recuperação entre sessões; será apresentado um aviso.
+- A execução incompleta mais recente é retomada. Execuções concluídas/abandonadas permanecem no banco e não são apagadas pelo botão de nova execução.

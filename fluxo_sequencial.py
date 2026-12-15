@@ -79,6 +79,12 @@ def _invalidar_etapas_posteriores(etapa: str) -> None:
         for chave_resultado in _RESULTADOS_POR_ETAPA.get(nome, []):
             st.session_state.pop(chave_resultado, None)
     st.session_state[_CHAVE_ESTADO] = estado
+    try:
+        from recuperacao_execucao import salvar_fluxo_persistente
+        salvar_fluxo_persistente(estado, etapa_atual=etapa)
+    except Exception:
+        # A indisponibilidade do backup não deve interromper o fluxo operacional.
+        pass
 
 
 def invalidar_fluxo_desde(etapa: str) -> None:
@@ -93,6 +99,11 @@ def invalidar_fluxo_desde(etapa: str) -> None:
         for chave_resultado in _RESULTADOS_POR_ETAPA.get(nome, []):
             st.session_state.pop(chave_resultado, None)
     st.session_state[_CHAVE_ESTADO] = estado
+    try:
+        from recuperacao_execucao import salvar_fluxo_persistente
+        salvar_fluxo_persistente(estado, etapa_atual=etapa)
+    except Exception:
+        pass
 
 
 def registrar_etapa(etapa: str, concluida: bool, detalhe: str = "", token: str | None = None) -> None:
@@ -122,6 +133,13 @@ def registrar_etapa(etapa: str, concluida: bool, detalhe: str = "", token: str |
     )
     estado[etapa] = novo_registro
     st.session_state[_CHAVE_ESTADO] = estado
+    if houve_alteracao:
+        try:
+            from recuperacao_execucao import salvar_fluxo_persistente
+            salvar_fluxo_persistente(estado, etapa_atual=etapa)
+        except Exception:
+            # O backup é best-effort; nunca bloqueia uma conciliação já funcional.
+            pass
 
     # Recria o menu na mesma interação para atualizar os cadeados imediatamente.
     # Na execução seguinte o estado já estará igual, portanto não entra em loop.
