@@ -1,0 +1,37 @@
+VALIDAÇÃO REAL — PAGAR.ME MATRIZ × STONE / GETNET
+Projeto: S.I.N. Portal CAR
+Arquivos analisados:
+- CSV Pagar.me Matriz: 5b3dcf29-1935-437b-a66e-5ccc9f19d8d1.csv
+- XLSX Stone: vendas_2026-12-07_2026-12-10_01a2744e-c049-718d-8272-42feb9cb88a6.xlsx
+- XLSX GetNet: Vendas_Detalhado_1426773_20261207_20261210_5096f693a3244456a5dfe7c9dda80b46.xlsx
+
+RESULTADO DAS TRANSAÇÕES PAGAR.ME ELEGÍVEIS
+- Total de linhas no CSV: 375
+- Status paid com retorno aprovado/sucesso: 324
+- Rota Stone: 310 de 310 correspondências únicas
+- Rota GetNet: 14 de 14 correspondências únicas
+- Total cruzado: 324 de 324
+- Não localizadas entre as linhas Pagar.me paid: 0
+- Linhas failed ignoradas: 51
+- Cancelamentos no arquivo Pagar.me: 0
+
+CRITÉRIOS CONFERIDOS EM TODAS AS 324 CORRESPONDÊNCIAS
+1. Código de autorização
+2. Data da venda
+3. Valor bruto — igualdade em centavos
+4. Quantidade de parcelas
+5. Bandeira
+O número do cartão da Pagar.me Matriz não foi comparado; o arquivo consolidado usa o cartão da adquirente correspondente.
+
+STATUS DAS FONTES
+- Stone: {'Aprovada': 344}
+- GetNet: {'Aprovada': 83, 'Negada': 58}
+- Pagar.me: {'paid': 324, 'failed': 51}
+
+OBSERVAÇÕES
+- A coluna Acquirer da Pagar.me direciona Stone para Stone e GetNet para GetNet.
+- As 14 vendas Pagar.me com Acquirer=GetNet foram encontradas no extrato GetNet EC 1426773.
+- O EC 1426773 só é permitido para a Pagar.me quando a linha do CSV declara explicitamente Acquirer=GetNet; a regra de PayGo permanece separada.
+- A captura não contém cancelamentos; o código inclui aviso quando um cancelamento aparecer.
+- O relatório Stone possui 344 registros Aprovada, dos quais 310 têm contrapartida Pagar.me neste CSV. Os 34 restantes não aparecem no CSV Pagar.me fornecido e não foram classificados como falha de correspondência Pagar.me.
+- O relatório GetNet possui 83 Aprovada, das quais 14 aparecem neste CSV Pagar.me. As demais podem pertencer a outras rotas/fontes e não são contadas como divergência de linhas Pagar.me.

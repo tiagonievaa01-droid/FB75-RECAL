@@ -166,6 +166,55 @@ def classify_transaction_status(raw_status) -> str:
     return ""
 
 
+def classify_pagarme_matriz_status(row):
+    """Classifica o status do CSV Pagar.me usando também o retorno da adquirente.
+
+    No relatório Pagar.me, Status='paid' é o estado da plataforma, enquanto
+    Acquirer_Message contém o retorno efetivo (Aprovado / Transação executada
+    com sucesso). Status failed/pendente/negado nunca entra no cruzamento.
+    Cancelamentos são elegíveis para identificação, mas geram aviso operacional.
+    """
+    status_raw = norm_text(get_row_val(row, "Status")).strip(" .;:-")
+    mensagem = norm_text(
+        get_row_val(
+            row,
+            "Acquirer_Message",
+            "Mensagem da Adquirente",
+            "Mensagem Adquirente",
+            contains_keywords=["ACQUIRER", "MESSAGE"],
+        )
+    ).strip(" .;:-")
+    data_cancelamento = safe_str(get_row_val(row, "Canceled_Date", "Data de Cancelamento"))
+
+    if status_raw in {"CANCELED", "CANCELLED", "CANCELADA", "CANCELADO"} or data_cancelamento:
+        return (
+            "Cancelada",
+            "A Pagar.me informa cancelamento. A venda será identificada pelos campos obrigatórios e exibida com aviso de cancelamento.",
+        )
+
+    if status_raw in {"PAID", "PAGO", "PAGA"}:
+        mensagens_aprovadas = {
+            "APROVADO",
+            "APROVADA",
+            "CONFIRMADO",
+            "CONFIRMADA",
+            "TRANSACAO EXECUTADA COM SUCESSO",
+        }
+        if mensagem in mensagens_aprovadas:
+            return "Confirmada", ""
+        return "", ""
+
+    status_classificado = classify_transaction_status(status_raw)
+    if status_classificado == "Cancelada":
+        return (
+            "Cancelada",
+            "A Pagar.me informa cancelamento. A venda será identificada pelos campos obrigatórios e exibida com aviso de cancelamento.",
+        )
+    if status_classificado == "Confirmada":
+        return "Confirmada", ""
+    return "", ""
+
+
 def paygo_status_exato(raw_status) -> str:
     """PayGo: mesma lista estrita de status autorizados, sem aceitar estados intermediários."""
     return classify_transaction_status(raw_status)
@@ -713,10 +762,20 @@ def fast_read_excel_xml(
     return pd.DataFrame(records, columns=cols)
 
 
-def read_csv_smart(file_bytes: bytes) -> pd.DataFrame:
+def read_csv_smart(file_bytes: bytes, preserve_identifiers: bool = False) -> pd.DataFrame:
+    """Lê CSV com detecção de separador/encoding.
+
+    preserve_identifiers=True mantém códigos, NSUs e autorizações como texto para
+    impedir perda de precisão por conversão automática do Pandas para float/notação
+    científica. O padrão antigo permanece para todos os demais módulos.
+    """
     for enc in ("utf-8-sig", "cp1252", "latin1"):
         try:
-            df = pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python", encoding=enc)
+            read_kwargs = {"dtype": str, "keep_default_na": False} if preserve_identifiers else {}
+            df = pd.read_csv(
+                io.BytesIO(file_bytes), sep=None, engine="python", encoding=enc,
+                **read_kwargs,
+            )
             df.columns = [safe_str(c).replace("\ufeff", "").strip() for c in df.columns]
             return df
         except Exception:
@@ -1752,7 +1811,12 @@ class AcquirerReconciler:
         ):
             return None
 
-        # EC 9529899 é o identificador da rota Pagar.me via GetNet.
+        # A coluna Acquirer do CSV Pagar.me determina a adquirente que processou
+        # aquela venda. Quando preenchida, não se deve procurar primeiro na fonte
+        # errada nem trocar Stone por GetNet (ou vice-versa).
+        # EC 9529899 continua identificando a rota Pagar.me/GetNet quando o CSV
+        # não informa a adquirente. O EC 1426773 também pode ser usado pela Matriz
+        # quando o próprio CSV declara Acquirer=GetNet.
         tem_marcador_getnet_pagarme = any(
             it.get("acq") == "GetNet"
             and it.get("ec") == EC_GETNET_GATEWAY_9529899
@@ -1760,10 +1824,14 @@ class AcquirerReconciler:
             and any(clean_auth(it.get("auth", "")).lstrip("0") == a.lstrip("0") for a in auths)
             for it in self.items
         )
-        priorizar_getnet = hint == "GetNet" or tem_marcador_getnet_pagarme
-        # Rota GetNet explícita/EC 899: validar exclusivamente na GetNet. Sem rota
-        # identificada, Stone é a fonte padrão e GetNet EC 899 é fallback permitido.
-        ordem_fontes = ("GetNet",) if priorizar_getnet else ("Stone", "GetNet")
+        if hint in ("Stone", "GetNet"):
+            ordem_fontes = (hint,)
+        elif tem_marcador_getnet_pagarme:
+            ordem_fontes = ("GetNet",)
+        else:
+            # Compatibilidade para CSVs legados sem a coluna Acquirer:
+            # procurar Stone primeiro e GetNet apenas como rota alternativa.
+            ordem_fontes = ("Stone", "GetNet")
 
         def candidatos_da_fonte(fonte):
             candidatos = []
@@ -1776,19 +1844,29 @@ class AcquirerReconciler:
                 ):
                     continue
                 if fonte == "GetNet":
-                    # Nunca absorver EC 773 (PayGo) nem ECs de filiais.
-                    if it.get("ec") == EC_GETNET_PAYGO:
+                    ec_candidato = safe_str(it.get("ec"))
+                    # ECs de Bauru/Belo Horizonte e terminal de teste seguem suas
+                    # rotas exclusivas e nunca são absorvidos pela Pagar.me Matriz.
+                    if ec_candidato in (EC_GETNET_BAURU_FILIAIS, EC_GETNET_BELO_HORIZONTE_FILIAIS):
                         continue
-                    if it.get("ec") in (EC_GETNET_BAURU_FILIAIS, EC_GETNET_BELO_HORIZONTE_FILIAIS):
+                    if it.get("is_terminal_teste_16292261"):
                         continue
-                    if it.get("ec") != EC_GETNET_GATEWAY_9529899 and hint != "GetNet":
+                    # EC 1426773 normalmente atende a rota PayGo, mas, quando o
+                    # CSV da Pagar.me identifica explicitamente Acquirer=GetNet,
+                    # a própria adquirente confirma que a venda pertence a essa
+                    # rota. Nesse caso, validar os cinco campos e permitir o match.
+                    if ec_candidato == EC_GETNET_PAYGO and hint != "GetNet":
+                        continue
+                    if ec_candidato not in (EC_GETNET_GATEWAY_9529899, EC_GETNET_PAYGO) and hint != "GetNet":
                         continue
                 if not clean_auth(it.get("auth", "")) or not clean_digits(it.get("card", "")):
                     continue
                 if format_date_br(it.get("dt_br"), "") != data_ref:
                     continue
-                diferenca_valor = abs(float(it.get("val", 0) or 0) - valor_ref)
-                if diferenca_valor > 0.05:
+                valor_adquirente = round(abs(float(it.get("val", 0) or 0)), 2)
+                diferenca_valor = abs(valor_adquirente - valor_ref)
+                # Pagar.me Matriz x Stone/GetNet exige igualdade centavo a centavo.
+                if round(valor_adquirente, 2) != round(valor_ref, 2):
                     continue
                 parcelas_cand = parse_installment_count(it.get("parcelas"), default=0)
                 if parcelas_cand <= 0 or parcelas_cand != parcelas_ref:
@@ -1796,7 +1874,10 @@ class AcquirerReconciler:
                 bandeira_cand = norm_brand(it.get("bandeira", ""))
                 if not is_supported_brand(bandeira_cand) or bandeira_cand != bandeira_ref:
                     continue
-                if st_class and it.get("status") != st_class:
+                # Confirmadas/Aprovadas e Canceladas são estados elegíveis para
+                # identificação. Se uma das fontes indicar cancelamento, o vínculo
+                # será feito pelos campos da venda e o resultado receberá aviso.
+                if it.get("status") not in ("Confirmada", "Cancelada"):
                     continue
                 it["_match_val_diff"] = diferenca_valor
                 candidatos.append(it)
@@ -2603,6 +2684,7 @@ def pagina_montar_dados_adquirentes():
                 registros = []
                 alertas_800921 = []
                 divergencias_batimento = []
+                avisos_status_pagarme = []
                 chaves_vistas = set()
 
                 def add_if_unique(reg, alerta, unique_token=""):
@@ -2747,12 +2829,16 @@ def pagina_montar_dados_adquirentes():
 
                 pagarme_matriz_rows = []
                 for fp, tipo_pagarme in f_pagarme:
-                    df_p = read_csv_smart(fp.getvalue())
+                    # Pagar.me pode trazer NSU/autorização como identificadores longos.
+                    # Ler como texto evita arredondamento silencioso no CSV.
+                    df_p = read_csv_smart(fp.getvalue(), preserve_identifiers=True)
                     fname_is_filial = (tipo_pagarme == "FILIAL") or (tipo_pagarme != "MATRIZ" and "FILIAL" in norm_text(fp.name))
 
                     for idx, r in df_p.iterrows():
-                        st_class = classify_transaction_status(get_row_val(r, "Status"))
+                        st_class, status_aviso = classify_pagarme_matriz_status(r)
                         if not st_class:
+                            # Ex.: Status=failed / Acquirer_Message=NAO AUTORIZADA.
+                            # Esses registros não são vendas aprovadas e não entram no cruzamento.
                             continue
 
                         # Linhas sem Amex, Elo, Master ou Visa não entram no batimento.
@@ -2841,6 +2927,9 @@ def pagina_montar_dados_adquirentes():
                                 "linha_origem": idx + 2,
                                 "arquivo_origem": fp.name,
                                 "st_class": st_class,
+                                "status_aviso": status_aviso,
+                                "status_original": safe_str(get_row_val(r, "Status")),
+                                "mensagem_adquirente": safe_str(get_row_val(r, "Acquirer_Message")),
                                 "acq_req": acq_norm_csv,
                                 "auth_cands": auth_cands_pm,
                                 "auth_code": auth_code,
@@ -2924,32 +3013,25 @@ def pagina_montar_dados_adquirentes():
                         st_class=item_pg["st_class"],
                         strict_only=True,
                     )
+                # PASS 1A (Pagar.me Matriz): usar o matcher específico, sem passar antes
+                # pelo matcher genérico. O genérico podia consumir uma linha Stone/GetNet
+                # por autorização + data + valor, sem exigir parcelas e bandeira, e ainda
+                # priorizava GetNet genericamente. O matcher específico valida:
+                # autorização + data + valor + parcelas + bandeira + status;
+                # ignora o cartão mascarado da Matriz; NSU10 é apenas desempate/fallback.
+                # Stone é a rota padrão. GetNet somente quando houver indicação explícita
+                # ou EC 9529899, mantendo a regra especial já existente.
                 for item_pm in pagarme_matriz_rows:
-                    item_pm["hit"] = reconciler.match(
-                        acq_required=item_pm["acq_req"],
-                        source_platform="Pagar.Me",
-                        auth_candidates=item_pm["auth_cands"],
-                        nsu_candidates=[item_pm["nsu_val"]],
-                        dt_br=item_pm["dt_venda_br"],
-                        val=item_pm["valor"],
-                        st_class=item_pm["st_class"],
-                        strict_only=True,
+                    item_pm["hit"] = reconciler.match_pagarme_matriz_by_authorization(
+                        auth_candidates=item_pm.get("auth_cands", []),
+                        dt_br=item_pm.get("dt_venda_br", ""),
+                        val=item_pm.get("valor", 0),
+                        parcelas=item_pm.get("parcelas_csv", 0),
+                        brand=item_pm.get("brand_csv", ""),
+                        st_class=item_pm.get("st_class", ""),
+                        nsu_candidate=item_pm.get("nsu_val", ""),
+                        acquirer_hint=item_pm.get("acq_req", ""),
                     )
-
-                # PASS 2A (Prioridade Código de Autorização Pagar.Me Matriz -> GetNet/Stone,
-                # inclusive venda de R$ 1,00 na GetNet mesmo com NSU diferente)
-                for item_pm in pagarme_matriz_rows:
-                    if item_pm["hit"] is None:
-                        item_pm["hit"] = reconciler.match(
-                            acq_required=item_pm["acq_req"],
-                            source_platform="Pagar.Me",
-                            auth_candidates=item_pm["auth_cands"],
-                            nsu_candidates=[item_pm["nsu_val"]],
-                            dt_br=item_pm["dt_venda_br"],
-                            val=item_pm["valor"],
-                            st_class=item_pm["st_class"],
-                            auth_only_mode=True,
-                        )
 
                 # PASS 2B (Fallback Auth/NSU isolado para PayGo)
                 for item_pg in paygo_rows:
@@ -3116,10 +3198,13 @@ def pagina_montar_dados_adquirentes():
 
                 # ==========================================================
                 # ETAPA C: CONSOLIDAÇÃO PAGAR.ME MATRIZ (PLATAFORMA = 'Pagar.Me')
-                # - Stone é a única fonte de adquirente; autorização + data + valor + parcelas + bandeira são primários;
-                #   NSU10 só é usado como último desempate/fallback composto.
-                # - Cartão gravado no XLSM é sempre o da Stone; ID do cliente vem da Base ID SAP.
-                # - Terminal GetNet 16292261 -> considerar como cliente 800921.
+                # - A coluna Acquirer do CSV direciona cada venda para Stone ou GetNet.
+                # - Exige autorização + data + valor exato em centavos + parcelas + bandeira.
+                # - Cartão mascarado da Matriz não participa do batimento; o XLSM recebe
+                #   o cartão da adquirente encontrada (Stone ou GetNet).
+                # - NSU10 é somente último desempate/fallback, nunca aprovação isolada.
+                # - Cancelamentos são identificados e exibidos em aviso operacional.
+                # - ID do cliente vem diretamente da Base ID SAP.
                 # ==========================================================
                 for item_pm in pagarme_matriz_rows:
                     r = item_pm["raw"]
@@ -3158,6 +3243,25 @@ def pagina_montar_dados_adquirentes():
                         if (item_pm["st_class"] == "Cancelada" or acq_hit["status"] == "Cancelada")
                         else "Confirmada"
                     )
+                    if st_final == "Cancelada":
+                        if item_pm["st_class"] == "Cancelada" and acq_hit["status"] == "Cancelada":
+                            motivo_cancelamento = "Pagar.me e adquirente informam cancelamento."
+                        elif item_pm["st_class"] == "Cancelada":
+                            motivo_cancelamento = "Pagar.me informa cancelamento, mas a adquirente informa aprovação/confirmação. Revisar."
+                        else:
+                            motivo_cancelamento = "A adquirente informa cancelamento, mas a Pagar.me informa pagamento/aprovação. Revisar."
+                        avisos_status_pagarme.append({
+                            "Origem": "Pagar.me Matriz",
+                            "Adquirente": acq_final,
+                            "Código de Autorização": auth_final,
+                            "Data da Venda": acq_hit["dt_br"] or item_pm["dt_venda_br"],
+                            "Valor": round(float(item_pm["valor"]), 2),
+                            "Parcelas": item_pm.get("parcelas_csv", ""),
+                            "Bandeira": item_pm.get("brand_csv", ""),
+                            "Status Pagar.me": item_pm["st_class"],
+                            "Status Adquirente": acq_hit.get("status", ""),
+                            "Aviso": motivo_cancelamento,
+                        })
 
                     is_teste_term = bool(acq_hit.get("is_terminal_teste_16292261"))
                     reg, alerta = build_registro(
@@ -3359,6 +3463,7 @@ def pagina_montar_dados_adquirentes():
                     "df_novos": df_novos.copy(),
                     "alertas_800921": list(alertas_800921),
                     "divergencias_batimento": list(divergencias_batimento),
+                    "avisos_status_pagarme": list(avisos_status_pagarme),
                     "qtd_conf": qtd_conf,
                     "qtd_canc": qtd_canc,
                     "val_conf": val_conf,
@@ -3384,6 +3489,18 @@ def pagina_montar_dados_adquirentes():
         m2.metric("Canceladas (Estornos)", f"{resultado_montagem['qtd_canc']}", delta=f"R$ {resultado_montagem['val_canc']:,.2f}" if resultado_montagem['qtd_canc'] else None, delta_color="off")
         m3.metric("Valor Bruto (Aprovadas)", f"R$ {resultado_montagem['val_conf']:,.2f}")
         m4.metric("Alertas ID 800921", f"{len(resultado_montagem['alertas_800921'])}")
+
+        avisos_cancelamento = resultado_montagem.get("avisos_status_pagarme", [])
+        if avisos_cancelamento:
+            st.warning(
+                f"⚠️ {len(avisos_cancelamento)} transação(ões) da Pagar.me foram identificadas com status Cancelada. "
+                "Elas foram vinculadas pelos dados da venda, mas precisam de conferência antes da baixa."
+            )
+            st.dataframe(
+                pd.DataFrame(avisos_cancelamento),
+                use_container_width=True,
+                hide_index=True,
+            )
 
         df_div_montagem = pd.DataFrame(resultado_montagem["divergencias_batimento"])
         if not df_div_montagem.empty:
