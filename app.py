@@ -2209,6 +2209,7 @@ def update_xlsm_dados_adquirentes(
     overwrite_status_map: dict = None,
     authorization_overrides: dict = None,
     status_match_keys=None,
+    status_match_rows=None,
     ocultar_outras_abas: bool = False,
 ) -> bytes:
     ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -2291,7 +2292,7 @@ def update_xlsm_dados_adquirentes(
                 return v_el.text or ""
             return ""
 
-        if overwrite_status_map is not None or status_match_keys is not None:
+        if overwrite_status_map is not None or status_match_keys is not None or status_match_rows is not None:
             for row_el in list(sheet_data):
                 r_num = parse_int_safe(row_el.attrib.get("r"), 0)
                 if r_num <= 4:
@@ -2337,9 +2338,21 @@ def update_xlsm_dados_adquirentes(
                     pedido_val = safe_str(auth_corrigida)
 
                 auth_key = clean_auth(pedido_val)
+                if status_match_rows is not None:
+                    # Modo preferencial: grava Baixa Automática apenas na linha Excel
+                    # que efetivamente consumiu um grupo FBL5N único e integralmente conciliado.
+                    if norm_text(status_atual_val) != "CREDITAR" or r_num not in status_match_rows or not auth_key:
+                        continue
+                    new_c = make_inline_cell(f"O{r_num}", "Baixa Automática")
+                    if status_cell is not None:
+                        if status_cell.attrib.get("s"):
+                            new_c.attrib["s"] = status_cell.attrib["s"]
+                        row_el.remove(status_cell)
+                    row_el.append(new_c)
+                    continue
+
                 if status_match_keys is not None:
-                    # Novo modo: altera exclusivamente linhas que já estejam como CREDITAR
-                    # e cuja autorização + data + valor total + quantidade de parcelas coincidam.
+                    # Compatibilidade com execuções antigas que usam chave composta.
                     if norm_text(status_atual_val) != "CREDITAR" or not auth_key:
                         continue
                     chave_exata = _chave_status_baixa_automatica(
@@ -3968,35 +3981,213 @@ def pagina_montar_dados_adquirentes():
 def pagina_validacao_baixa_automatica():
     exigir_etapa("validacao_baixa_automatica")
     render_sin_header(
-        titulo="Validação de Baixa Automática",
-        subtitulo="Conferência das autorizações do XLSM com as partidas do SAP FBL5N",
+        titulo="Validação de Baixa Automática (FBL5N)",
+        subtitulo="Conferência das vendas do Relatório Semanal com as baixas efetivadas no SAP pela rotina ZFI_CONCILIADORA_V2.",
     )
     renderizar_aviso_recuperacao()
-    renderizar_botao_instrucoes("validacao_baixa_automatica")
+
     renderizar_resumo_operacional(
-        "Carregue o XLSM e a FBL5N, informe o período e clique em validar. Confira os registros encontrados e as divergências; ao baixar, somente linhas Creditar com autorização, data, valor e parcelas compatíveis mudarão para Baixa Automática."
+        "O Relatório Semanal Consolidado é recuperado automaticamente da Montagem e corresponde ao mesmo XLSM utilizado como base na Validação Equals. Carregue a exportação SAP FBL5N do mesmo período. A baixa só é confirmada quando autorização, data, bandeira, quantidade de parcelas e soma total da venda coincidem exatamente. Não existe tolerância: qualquer diferença, inclusive R$ 0,01, mantém a venda fora da Baixa Automática. Vendas sem baixa no SAP permanecem como Creditar para a etapa FB75."
     )
 
-    c_e1, c_e2 = st.columns(2)
-    with c_e1:
-        st.markdown('<div class="sin-col-heading">1. Arquivo Consolidado (XLSM)</div>', unsafe_allow_html=True)
-        f_xlsm_etapa1 = registrar_upload("validacao_baixa_automatica", "xlsm_e2", st.file_uploader("Arquivo .XLSM gerado na Etapa 1", type=["xlsm"], key="xlsm_e2"))
-    with c_e2:
-        st.markdown('<div class="sin-col-heading">2. Relatório SAP FBL5N</div>', unsafe_allow_html=True)
-        f_fbl5n = registrar_upload("validacao_baixa_automatica", "fbl5n_e2", st.file_uploader("Exportação SAP FBL5N (contas das bandeiras)", type=["xlsx", "xls", "csv"], key="fbl5n_e2"))
+    url_sharepoint_instrucoes = (
+        "https://sinimplante.sharepoint.com/:f:/s/Financeiro/"
+        "IgBRH_bG5HNCTpDOqP-8ArPcAVexpJa-UjxOi9iDqtm9jWA?e=8mWby2"
+    )
+    instrucoes_fbl5n = """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
+PÁGINA: VALIDAÇÃO DE BAIXA AUTOMÁTICA (FBL5N)
 
-    if not f_xlsm_etapa1:
-        try:
-            f_xlsm_etapa1 = recuperar_upload_artefato("montagem_relatorio_xlsm")
-        except Exception:
-            f_xlsm_etapa1 = None
-    if not (f_xlsm_etapa1 and f_fbl5n):
-        st.info("Carregue os dois arquivos para visualizar o período de validação e iniciar o cruzamento.")
-        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+OBJETIVO
+Conferir as baixas alocadas no SAP pela rotina interna ZFI_CONCILIADORA_V2 contra o Relatório Semanal Consolidado gerado na página Montar Dados Adquirentes.
+
+MODO AUTOMÁTICO — PADRÃO
+1. Conclua a página Montar Dados Adquirentes e a etapa Validação Equals.
+2. O Relatório Semanal Consolidado utilizado nesta página é recuperado automaticamente da Montagem. Não é necessário carregá-lo novamente.
+3. Carregue apenas a exportação SAP FBL5N do mesmo período, contemplando as contas/bandeiras 123321 (Master), 123324 (Visa), 123326 (Elo) e 123323 (Amex), quando aplicáveis.
+4. Confira o período da validação e clique em “Validar FBL5N e Atualizar .XLSM”.
+5. Analise os indicadores e a tabela interativa, que permite filtrar por adquirente, bandeira e parcelas e comparar os valores do XLSM e da FBL5N.
+6. Havendo divergências, corrija a informação na origem e use “Reprocessar validação com os mesmos arquivos”. Se o arquivo FBL5N tiver sido atualizado, use “Limpar tudo desta página” para carregá-lo novamente.
+7. Baixe o XLSM atualizado após a validação.
+
+MODO MANUAL — LIMPAR TUDO
+1. Clique em “Limpar tudo desta página” para limpar somente os arquivos, filtros, resultados e decisões desta página e habilitar o upload manual do Relatório Semanal Consolidado e da FBL5N.
+2. O XLSM manual deve ser exatamente o arquivo aprovado na página Montar Dados Adquirentes.
+3. Para voltar ao fluxo automático, clique em “Reutilizar XLSM da Montagem”.
+
+REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
+• Somente linhas com STATUS = Creditar são elegíveis para receber Baixa Automática.
+• Os demais STATUS são preservados, sem alteração.
+• Autorização, data, bandeira, quantidade de parcelas e soma total da venda devem corresponder.
+• O total da venda deve ser idêntico até o centavo. Não existe tolerância: uma diferença de R$ 0,01 reprova a correspondência.
+• Cada grupo FBL5N só pode ser utilizado uma vez. Todos os grupos FBL5N precisam ter correspondência completa e não pode haver divergências para liberar a etapa FB75.
+• Vendas sem baixa localizada na FBL5N permanecem como Creditar para o lançamento manual na FB75.
+"""
+    col_instrucao, col_sharepoint = st.columns(2, gap="small")
+    with col_instrucao:
+        st.download_button(
+            "📘 Baixar instruções",
+            data=instrucoes_fbl5n.encode("utf-8-sig"),
+            file_name="Instrucoes_Validacao_Baixa_Automatica_FBL5N.txt",
+            mime="text/plain; charset=utf-8",
+            help="Baixe o passo a passo atualizado da Validação de Baixa Automática (FBL5N).",
+            use_container_width=True,
+            key="download_instrucoes_validacao_baixa_fbl5n",
+        )
+    with col_sharepoint:
+        st.link_button(
+            "📂 Abrir pasta de instruções no SharePoint",
+            url=url_sharepoint_instrucoes,
+            use_container_width=True,
+        )
+
+    # Limpeza isolada desta página. O relatório da Montagem e o resultado da Equals
+    # não são apagados; a limpeza apenas muda para o modo de upload manual nesta etapa.
+    contexto_modo_baixa = contexto_execucao()
+    if "validacao_baixa_auto_manual_mode" not in st.session_state:
+        st.session_state["validacao_baixa_auto_manual_mode"] = bool(
+            contexto_modo_baixa.get("validacao_baixa_auto_manual_mode", False)
+        )
+    if "validacao_baixa_auto_upload_generation" not in st.session_state:
+        st.session_state["validacao_baixa_auto_upload_generation"] = int(
+            contexto_modo_baixa.get("validacao_baixa_auto_upload_generation", 0) or 0
+        )
+    manual_mode = bool(st.session_state.get("validacao_baixa_auto_manual_mode", False))
+    upload_generation = int(st.session_state.get("validacao_baixa_auto_upload_generation", 0) or 0)
+    id_execucao_upload = safe_str(st.session_state.get("sin_recuperacao_execucao_id", "")) or "local"
+    namespace_upload = hashlib.sha256(id_execucao_upload.encode("utf-8")).hexdigest()[:10]
+    chave_upload_atual = f"{namespace_upload}_{upload_generation}"
+    acao_col, _ = st.columns([1.5, 4.5])
+    with acao_col:
+        if not manual_mode:
+            if st.button("🧹 Limpar tudo desta página", key="validacao_baixa_auto_limpar_tudo", use_container_width=True):
+                st.session_state["validacao_baixa_auto_manual_mode"] = True
+                st.session_state["validacao_baixa_auto_upload_generation"] = upload_generation + 1
+                for chave in (
+                    "validacao_baixa_auto_ultimo_resultado",
+                    "validacao_baixa_auto_upload_signature",
+                    "validacao_baixa_auto_period_signature",
+                    "validacao_baixa_automatica_overrides",
+                    "validacao_baixa_automatica_decisoes",
+                    "validacao_baixa_automatica_force_reprocess",
+                    "validacao_baixa_auto_reprocess_liberar",
+                ):
+                    st.session_state.pop(chave, None)
+                for chave in list(st.session_state.keys()):
+                    if str(chave).startswith((
+                        "baixa_auto_data_ini_",
+                        "baixa_auto_data_fim_",
+                        "baixa_auto_filtro_adq_",
+                        "baixa_auto_filtro_band_",
+                        "baixa_auto_filtro_parc_",
+                    )):
+                        st.session_state.pop(chave, None)
+                try:
+                    salvar_contexto_execucao({
+                        "periodos_validacao_baixa": {},
+                        "validacao_baixa_auto_manual_mode": True,
+                        "validacao_baixa_auto_upload_generation": upload_generation + 1,
+                        "validacao_baixa_auto_upload_signature": "",
+                    })
+                except Exception:
+                    pass
+                invalidar_fluxo_desde("validacao_baixa_automatica")
+                st.rerun()
+        else:
+            if st.button("↩ Reutilizar XLSM da Montagem", key="validacao_baixa_auto_reutilizar_montagem", use_container_width=True):
+                st.session_state["validacao_baixa_auto_manual_mode"] = False
+                # Mantém a geração atual para preservar o FBL5N selecionado ao voltar
+                # ao carregamento automático do XLSM da Montagem.
+                salvar_contexto_execucao({
+                    "validacao_baixa_auto_manual_mode": False,
+                    "validacao_baixa_auto_upload_generation": upload_generation,
+                    "validacao_baixa_auto_upload_signature": "",
+                })
+                for chave in (
+                    "validacao_baixa_auto_ultimo_resultado",
+                    "validacao_baixa_auto_upload_signature",
+                    "validacao_baixa_auto_period_signature",
+                    "validacao_baixa_automatica_overrides",
+                    "validacao_baixa_automatica_decisoes",
+                    "validacao_baixa_automatica_force_reprocess",
+                    "validacao_baixa_auto_reprocess_liberar",
+                ):
+                    st.session_state.pop(chave, None)
+                invalidar_fluxo_desde("validacao_baixa_automatica")
+                st.rerun()
+
+    manual_mode = bool(st.session_state.get("validacao_baixa_auto_manual_mode", False))
+    upload_generation = int(st.session_state.get("validacao_baixa_auto_upload_generation", 0) or 0)
+
+    # Arquivo de origem da etapa 1: primeiro tenta a sessão atual, depois o artefato
+    # persistido em Supabase. No modo normal, não exige novo upload do XLSM.
+    f_xlsm_etapa1 = None
+    xlsm_original = None
+    nome_xlsm = "Relatorio_Semanal_Consolidado.xlsm"
+    if not manual_mode:
+        montagem_atual = st.session_state.get("montagem_dados_ultimo_resultado", {})
+        bytes_montagem = montagem_atual.get("xlsm_out") if isinstance(montagem_atual, dict) else None
+        if bytes_montagem:
+            xlsm_original = bytes(bytes_montagem)
+            nome_xlsm = "Relatorio_Semanal_Consolidado.xlsm"
+        else:
+            try:
+                f_xlsm_etapa1 = recuperar_upload_artefato("montagem_relatorio_xlsm")
+            except Exception:
+                f_xlsm_etapa1 = None
+            if f_xlsm_etapa1:
+                xlsm_original = f_xlsm_etapa1.getvalue()
+                nome_xlsm = getattr(f_xlsm_etapa1, "name", nome_xlsm)
+
+    c_e1, c_e2 = st.columns(2, gap="large")
+    with c_e1:
+        renderizar_titulo_upload_com_info(
+            "1. Relatório Semanal Consolidado",
+            "Arquivo XLSM aprovado na página Montar Dados Adquirentes e utilizado como base oficial na Validação Equals. A aba Dados_Adquirentes contém as vendas, autorizações, datas, bandeiras, parcelas e STATUS. Nesta etapa somente as linhas com STATUS = Creditar são elegíveis para receber Baixa Automática. No modo padrão, o mesmo XLSM da etapa anterior é carregado automaticamente.",
+        )
+        if manual_mode:
+            f_xlsm_etapa1 = registrar_upload(
+                "validacao_baixa_automatica",
+                f"baixa_auto_xlsm_{chave_upload_atual}",
+                st.file_uploader(
+                    "Carregar Relatório Semanal Consolidado (.xlsm)",
+                    type=["xlsm"],
+                    key=f"baixa_auto_xlsm_{chave_upload_atual}",
+                    help="Use o mesmo XLSM consolidado aprovado na Montagem Relatório Semanal.",
+                ),
+            )
+            if f_xlsm_etapa1:
+                xlsm_original = f_xlsm_etapa1.getvalue()
+                nome_xlsm = getattr(f_xlsm_etapa1, "name", nome_xlsm)
+        elif xlsm_original:
+            st.success("Relatório Semanal Consolidado carregado automaticamente da etapa Montar Dados Adquirentes.")
+            st.caption(f"Arquivo utilizado: **{nome_xlsm}**")
+        else:
+            st.warning("Não foi possível recuperar o XLSM da etapa anterior. Clique em “Limpar tudo desta página” para selecionar o arquivo manualmente.")
+
+    with c_e2:
+        renderizar_titulo_upload_com_info(
+            "2. Relatório SAP FBL5N",
+            "Exportação extraída da transação SAP FBL5N, que apresenta as partidas em que as baixas das vendas foram alocadas pela rotina interna ZFI_CONCILIADORA_V2. O sistema agrupa as linhas pela autorização, data do documento e conta/bandeira, soma os montantes e compara a quantidade de linhas com as parcelas do XLSM. Utilize a extração do mesmo período do Relatório Semanal.",
+        )
+        f_fbl5n = registrar_upload(
+            "validacao_baixa_automatica",
+            f"baixa_auto_fbl5n_{chave_upload_atual}",
+            st.file_uploader(
+                "Exportação SAP FBL5N (XLSX, XLS ou CSV)",
+                type=["xlsx", "xls", "csv"],
+                key=f"baixa_auto_fbl5n_{chave_upload_atual}",
+                help="Relatório de baixas no SAP: autorização, data do documento, montante e conta/bandeira.",
+            ),
+        )
+
+    if not xlsm_original or not f_fbl5n:
+        st.info("O XLSM é recuperado automaticamente da etapa anterior. Para iniciar a conferência, carregue o relatório SAP FBL5N do mesmo período.")
+        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática (FBL5N)")
         return
 
-    xlsm_original = f_xlsm_etapa1.getvalue()
     fbl5n_bytes = f_fbl5n.getvalue()
+
+    # Mesmo no modo manual, o XLSM precisa ser o arquivo liberado pela Montagem.
     xlsm_montagem_liberado = st.session_state.get("montagem_dados_ultimo_resultado", {}).get("xlsm_out")
     if not xlsm_montagem_liberado:
         try:
@@ -4004,15 +4195,16 @@ def pagina_validacao_baixa_automatica():
             xlsm_montagem_liberado = artefato_montagem.getvalue() if artefato_montagem else None
         except Exception:
             xlsm_montagem_liberado = None
-    if xlsm_montagem_liberado and xlsm_original != xlsm_montagem_liberado:
+    if manual_mode and xlsm_montagem_liberado and xlsm_original != xlsm_montagem_liberado:
         registrar_etapa(
             "validacao_baixa_automatica", False,
             "O XLSM enviado não corresponde ao arquivo aprovado na Montagem de Dados.",
             gerar_token_execucao(xlsm_original, fbl5n_bytes),
         )
-        st.error("Use o XLSM baixado da página Montar Dados Adquirentes. O arquivo enviado não é o mesmo que passou pela etapa anterior.")
-        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+        st.error("O XLSM carregado não corresponde ao relatório aprovado na página Montar Dados Adquirentes. Utilize o arquivo consolidado original da semana.")
+        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática (FBL5N)")
         return
+
     try:
         df_xlsm_base = fast_read_excel_xml(
             xlsm_original, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
@@ -4021,10 +4213,9 @@ def pagina_validacao_baixa_automatica():
             raise ValueError("A aba Dados_Adquirentes está vazia ou não foi localizada no XLSM.")
     except Exception as exc:
         st.error(f"Não foi possível ler a aba Dados_Adquirentes do XLSM: {exc}")
-        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática (FBL5N)")
         return
 
-    # Sugere o intervalo existente no XLSM; o usuário pode ampliar/reduzir o período.
     datas_xlsm = []
     for _, linha in df_xlsm_base.iterrows():
         data_txt = format_date_br(get_row_val(linha, "TRANSACAO", "DATA VENDA", "DATA DA VENDA"), "")
@@ -4033,27 +4224,43 @@ def pagina_validacao_baixa_automatica():
                 datas_xlsm.append(datetime.datetime.strptime(data_txt, "%d/%m/%Y").date())
             except Exception:
                 continue
-
     if datas_xlsm:
         data_min_sugerida = min(datas_xlsm)
         data_max_sugerida = max(datas_xlsm)
     else:
         st.error("Não foram identificadas datas válidas na coluna TRANSACAO do XLSM. Confira a planilha antes de continuar.")
-        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+        renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática (FBL5N)")
         return
 
     assinatura_upload = hashlib.sha256(xlsm_original + b"\0" + fbl5n_bytes).hexdigest()
+    contexto_assinatura_baixa = contexto_execucao()
+    if "validacao_baixa_auto_upload_signature" not in st.session_state:
+        st.session_state["validacao_baixa_auto_upload_signature"] = contexto_assinatura_baixa.get(
+            "validacao_baixa_auto_upload_signature", ""
+        )
     if st.session_state.get("validacao_baixa_auto_upload_signature") != assinatura_upload:
+        assinatura_anterior = st.session_state.get("validacao_baixa_auto_upload_signature")
         st.session_state["validacao_baixa_auto_upload_signature"] = assinatura_upload
+        salvar_contexto_execucao({"validacao_baixa_auto_upload_signature": assinatura_upload})
         st.session_state.pop("validacao_baixa_auto_ultimo_resultado", None)
         st.session_state["validacao_baixa_automatica_overrides"] = {}
         st.session_state["validacao_baixa_automatica_decisoes"] = {}
+        # Qualquer conjunto novo de arquivos exige uma nova validação; isso também
+        # força revalidação após a instalação desta versão com valor exato em centavos.
+        invalidar_fluxo_desde("validacao_baixa_automatica")
+        st.rerun()
 
     chave_periodo = assinatura_upload[:16]
-    st.caption(f"Arquivos carregados: **{f_xlsm_etapa1.name}** e **{f_fbl5n.name}**")
+    st.caption(f"Arquivos em uso: **{nome_xlsm}** e **{getattr(f_fbl5n, 'name', 'Relatório FBL5N')}**")
     contexto_baixa = contexto_execucao()
     periodos_baixa_salvos = contexto_baixa.get("periodos_validacao_baixa", {})
     periodo_baixa_salvo = periodos_baixa_salvos.get(assinatura_upload, {}) if isinstance(periodos_baixa_salvos, dict) else {}
+    if "validacao_baixa_auto_period_signature" not in st.session_state:
+        data_ini_prev = safe_str(periodo_baixa_salvo.get("data_inicial", ""))
+        data_fim_prev = safe_str(periodo_baixa_salvo.get("data_final", ""))
+        st.session_state["validacao_baixa_auto_period_signature"] = (
+            (data_ini_prev, data_fim_prev) if data_ini_prev and data_fim_prev else None
+        )
     try:
         data_ini_recuperada = datetime.date.fromisoformat(periodo_baixa_salvo.get("data_inicial", ""))
         if not (data_min_sugerida <= data_ini_recuperada <= data_max_sugerida):
@@ -4066,6 +4273,7 @@ def pagina_validacao_baixa_automatica():
             data_fim_recuperada = data_max_sugerida
     except Exception:
         data_fim_recuperada = data_max_sugerida
+
     cp1, cp2 = st.columns(2)
     with cp1:
         data_inicial = st.date_input(
@@ -4085,11 +4293,20 @@ def pagina_validacao_baixa_automatica():
         "data_final": data_final.isoformat(),
     }
     salvar_contexto_execucao({"periodos_validacao_baixa": periodos_baixa_salvos})
-    st.caption("O período sugerido considera as datas existentes no XLSM. Ajuste o intervalo para limitar o cruzamento.")
+    assinatura_periodo_atual = (data_inicial.isoformat(), data_final.isoformat())
+    assinatura_periodo_anterior = st.session_state.get("validacao_baixa_auto_period_signature")
+    st.session_state["validacao_baixa_auto_period_signature"] = assinatura_periodo_atual
+    if assinatura_periodo_anterior and assinatura_periodo_anterior != assinatura_periodo_atual:
+        st.session_state.pop("validacao_baixa_auto_ultimo_resultado", None)
+        invalidar_fluxo_desde("validacao_baixa_automatica")
+        st.rerun()
+    st.caption("O período sugerido considera as datas existentes no XLSM. Ajuste-o para o mesmo intervalo da extração FBL5N.")
 
-    executar = st.button(
-        "Validar FBL5N e Atualizar .XLSM", type="primary", key="validacao_baixa_auto_executar"
-    ) or botao_retomar_etapa("validacao_baixa_automatica") or consumir_reprocessamento("validacao_baixa_automatica")
+    executar = (
+        st.button("Validar FBL5N e Atualizar .XLSM", type="primary", key="validacao_baixa_auto_executar")
+        or botao_retomar_etapa("validacao_baixa_automatica")
+        or consumir_reprocessamento("validacao_baixa_automatica")
+    )
 
     if executar:
         iniciar_etapa("validacao_baixa_automatica", "Cruzamento do XLSM com o SAP FBL5N iniciado.")
@@ -4098,7 +4315,7 @@ def pagina_validacao_baixa_automatica():
             st.error("A data inicial não pode ser posterior à data final.")
         else:
             try:
-                if f_fbl5n.name.lower().endswith(".csv"):
+                if getattr(f_fbl5n, "name", "").lower().endswith(".csv"):
                     df_fbl5n = read_csv_smart(fbl5n_bytes)
                 else:
                     try:
@@ -4154,7 +4371,17 @@ def pagina_validacao_baixa_automatica():
                     except Exception:
                         return 0.0
 
-                # Reaplica correções de autorização feitas no painel da própria página.
+                def _valor_em_centavos(valor):
+                    """Converte o montante para centavos inteiros, sem tolerância financeira."""
+                    try:
+                        decimal_valor = Decimal(str(abs(parse_brl_float(valor)))).quantize(
+                            Decimal("0.01"), rounding=ROUND_HALF_UP
+                        )
+                        return int(decimal_valor * 100)
+                    except Exception:
+                        return 0
+
+                # Reaplica correções de autorização feitas no painel desta página.
                 correcoes = obter_correcoes("validacao_baixa_automatica")
                 auth_overrides = {}
                 for row_id in correcoes:
@@ -4163,17 +4390,19 @@ def pagina_validacao_baixa_automatica():
                         if valor_auth:
                             auth_overrides[str(row_id).split("|", 1)[1]] = valor_auth
 
-                # Monta as linhas elegíveis do XLSM. Somente STATUS = Creditar participa do processo.
+                # Somente STATUS = Creditar participa. Os demais STATUS permanecem intactos.
                 linhas_xlsm = []
                 xlsm_sem_data = []
                 for idx, linha in df_xlsm_base.iterrows():
-                    status_atual = norm_text(get_row_val(linha, "STATUS"))
-                    if status_atual != "CREDITAR":
+                    if norm_text(get_row_val(linha, "STATUS")) != "CREDITAR":
                         continue
                     linha_excel = idx + 5
                     auth_original = get_row_val(linha, "PEDIDOS", "PEDIDO")
                     auth = auth_overrides.get(str(linha_excel), auth_original)
                     data_venda = format_date_br(get_row_val(linha, "TRANSACAO", "DATA VENDA", "DATA DA VENDA"), "")
+                    valor_xlsm = round(abs(parse_brl_float(get_row_val(linha, "VALOR", "VALOR BRUTO"))), 2)
+                    parcelas_xlsm = max(1, parse_int_safe(get_row_val(linha, "PARCELAS", "N PARCELAS"), default=1))
+                    bandeira_xlsm = get_row_val(linha, "BANDEIRA", "PRODUTO")
                     if not data_venda:
                         xlsm_sem_data.append({
                             "__id": f"XLSM|{linha_excel}",
@@ -4181,9 +4410,9 @@ def pagina_validacao_baixa_automatica():
                             "Autorização": safe_str(auth),
                             "Data XLSM": "Não informada",
                             "Adquirente": get_row_val(linha, "ADQUIRENTE"),
-                            "Valor XLSM": round(abs(parse_brl_float(get_row_val(linha, "VALOR", "VALOR BRUTO"))), 2),
-                            "Parcelas XLSM": max(1, parse_int_safe(get_row_val(linha, "PARCELAS", "N PARCELAS"), default=1)),
-                            "Bandeira": get_row_val(linha, "BANDEIRA", "PRODUTO"),
+                            "Valor XLSM": valor_xlsm,
+                            "Parcelas XLSM": parcelas_xlsm,
+                            "Bandeira": bandeira_xlsm,
                             "Status": "Creditar",
                             "Motivo": "Data de venda ausente ou inválida no XLSM; não foi possível confirmar o período.",
                         })
@@ -4197,18 +4426,15 @@ def pagina_validacao_baixa_automatica():
                             "Autorização": safe_str(auth),
                             "Data XLSM": data_venda,
                             "Adquirente": get_row_val(linha, "ADQUIRENTE"),
-                            "Valor XLSM": round(abs(parse_brl_float(get_row_val(linha, "VALOR", "VALOR BRUTO"))), 2),
-                            "Parcelas XLSM": max(1, parse_int_safe(get_row_val(linha, "PARCELAS", "N PARCELAS"), default=1)),
-                            "Bandeira": get_row_val(linha, "BANDEIRA", "PRODUTO"),
+                            "Valor XLSM": valor_xlsm,
+                            "Parcelas XLSM": parcelas_xlsm,
+                            "Bandeira": bandeira_xlsm,
                             "Status": "Creditar",
                             "Motivo": "Data de venda inválida no XLSM; não foi possível confirmar o período.",
                         })
                         continue
                     if data_obj < data_inicial or data_obj > data_final:
                         continue
-                    valor_xlsm = round(abs(parse_brl_float(get_row_val(linha, "VALOR", "VALOR BRUTO"))), 2)
-                    parcelas_xlsm = max(1, parse_int_safe(get_row_val(linha, "PARCELAS", "N PARCELAS"), default=1))
-                    bandeira_xlsm = get_row_val(linha, "BANDEIRA", "PRODUTO")
                     linhas_xlsm.append({
                         "__id": f"XLSM|{linha_excel}",
                         "linha_excel": linha_excel,
@@ -4249,30 +4475,56 @@ def pagina_validacao_baixa_automatica():
                 for idx, linha in df_fbl5n.iterrows():
                     auth = clean_auth(linha.get(col_auth, ""))
                     data_fbl = format_date_br(linha.get(col_data, ""), "")
+                    conta = clean_digits(linha.get(col_conta, "")) if col_conta else ""
+                    if col_conta and conta and conta not in CONTAS_BANDEIRAS_FBL5N:
+                        continue
                     if not auth or not data_fbl:
+                        data_sem_chave_obj = None
                         if data_fbl:
                             try:
-                                data_sem_auth_obj = datetime.datetime.strptime(data_fbl, "%d/%m/%Y").date()
+                                data_sem_chave_obj = datetime.datetime.strptime(data_fbl, "%d/%m/%Y").date()
                             except Exception:
-                                data_sem_auth_obj = None
-                            if data_sem_auth_obj and data_inicial <= data_sem_auth_obj <= data_final:
-                                linhas_fbl_sem_chave.append({
-                                    "Linha SAP": idx + 2,
-                                    "Autorização": safe_str(linha.get(col_auth, "")),
-                                    "Data FBL5N": data_fbl,
-                                    "Motivo": "Linha FBL5N sem código de autorização; não pode ser conciliada automaticamente.",
-                                })
+                                data_sem_chave_obj = None
+                        if data_sem_chave_obj and not (data_inicial <= data_sem_chave_obj <= data_final):
+                            continue
+                        conta_sem_chave = conta
+                        valor_sem_chave = round(abs(_parse_valor_sap(linha.get(col_valor, ""))), 2)
+                        # Linhas de totalização/rodapé sem conta, autorização e data não são lançamentos.
+                        # Qualquer linha SAP com autorização, data ou conta de bandeira e valor positivo
+                        # precisa ter chave válida; caso contrário, bloqueia a aprovação silenciosamente.
+                        eh_linha_operacional = bool(auth or data_fbl or conta_sem_chave in CONTAS_BANDEIRAS_FBL5N)
+                        if eh_linha_operacional and valor_sem_chave > 0:
+                            linhas_fbl_sem_chave.append({
+                                "__id": criar_id_divergencia("FBL5N", idx + 2, data_fbl, safe_str(linha.get(col_auth, ""))),
+                                "Linha SAP": idx + 2,
+                                "Autorização": safe_str(linha.get(col_auth, "")),
+                                "Data FBL5N": data_fbl or "Não informada",
+                                "Bandeira": "Não identificada",
+                                "Valor FBL5N": valor_sem_chave,
+                                "Linhas FBL5N": 1,
+                                "Motivo": "Linha FBL5N sem código de autorização ou data válida; não pode ser conciliada automaticamente.",
+                            })
                         continue
                     try:
                         data_obj = datetime.datetime.strptime(data_fbl, "%d/%m/%Y").date()
                     except Exception:
+                        valor_sem_data = round(abs(_parse_valor_sap(linha.get(col_valor, ""))), 2)
+                        conta_sem_data = conta
+                        if (auth or conta_sem_data in CONTAS_BANDEIRAS_FBL5N) and valor_sem_data > 0:
+                            linhas_fbl_sem_chave.append({
+                                "__id": criar_id_divergencia("FBL5N", idx + 2, data_fbl, auth),
+                                "Linha SAP": idx + 2,
+                                "Autorização": auth,
+                                "Data FBL5N": data_fbl,
+                                "Bandeira": mapa_bandeira_conta.get(conta_sem_data, "Não identificada"),
+                                "Valor FBL5N": valor_sem_data,
+                                "Linhas FBL5N": 1,
+                                "Motivo": "Data do documento inválida na FBL5N; a linha não pode ser conciliada automaticamente.",
+                            })
                         continue
                     if data_obj < data_inicial or data_obj > data_final:
                         continue
 
-                    conta = clean_digits(linha.get(col_conta, "")) if col_conta else ""
-                    if col_conta and conta and conta not in CONTAS_BANDEIRAS_FBL5N:
-                        continue
                     bandeira = mapa_bandeira_conta.get(conta, "")
                     valor_item = round(abs(_parse_valor_sap(linha.get(col_valor, ""))), 2)
                     if valor_item <= 0:
@@ -4283,11 +4535,15 @@ def pagina_validacao_baixa_automatica():
                         "auth": auth,
                         "data": data_fbl,
                         "bandeira": bandeira,
+                        # O total é acumulado em centavos inteiros para impedir
+                        # qualquer tolerância ou erro de ponto flutuante na soma.
+                        "valor_centavos": 0,
                         "valor": 0.0,
                         "parcelas": 0,
                         "linhas_sap": [],
                     })
-                    grupo["valor"] = round(grupo["valor"] + valor_item, 2)
+                    grupo["valor_centavos"] += _valor_em_centavos(valor_item)
+                    grupo["valor"] = grupo["valor_centavos"] / 100.0
                     grupo["parcelas"] += 1
                     grupo["linhas_sap"].append(idx + 2)
 
@@ -4296,11 +4552,26 @@ def pagina_validacao_baixa_automatica():
                     grupos_por_auth.setdefault(chave_base[0], []).append((chave_base, grupo))
 
                 encontrados = []
+                nao_encontrados = []
                 divergencias = list(xlsm_sem_data)
+                detalhes_resultado = []
                 chaves_fbl_utilizadas = set()
-                status_match_keys = set()
+                chaves_fbl_em_divergencia = set()
+                status_match_rows = set()
 
                 for linha_x in linhas_xlsm:
+                    detalhe = {
+                        "Linha Excel": linha_x["linha_excel"],
+                        "Adquirente": linha_x["adquirente"],
+                        "Bandeira": linha_x["bandeira"] or "Não informada",
+                        "Data": linha_x["data"],
+                        "Parcelas": linha_x["parcelas"],
+                        "Valor XLSM": linha_x["valor"],
+                        "Valor FBL5N": None,
+                        "Diferença": None,
+                        "Situação": "Creditar",
+                        "Motivo": "Não localizada na FBL5N; permanece como Creditar para a etapa FB75.",
+                    }
                     auth_n = _auth_norm_baixa(linha_x["auth"])
                     grupos_auth = grupos_por_auth.get(auth_n, []) if auth_n else []
                     candidatos_data = [(k, g) for k, g in grupos_auth if g["data"] == linha_x["data"]]
@@ -4308,26 +4579,28 @@ def pagina_validacao_baixa_automatica():
                         (k, g) for k, g in candidatos_data
                         if not linha_x["bandeira"] or not g["bandeira"] or norm_brand(g["bandeira"]) == linha_x["bandeira"]
                     ]
+                    # REGRA DE VALOR: comparação exata em centavos. R$ 0,01 de diferença reprova.
                     candidatos_valor = [
                         (k, g) for k, g in candidatos_bandeira
-                        if abs(round(g["valor"], 2) - linha_x["valor"]) <= 0.05
+                        if int(g.get("valor_centavos", _valor_em_centavos(g["valor"])))
+                        == _valor_em_centavos(linha_x["valor"])
                     ]
                     candidatos_ok = [
                         (k, g) for k, g in candidatos_valor
                         if int(g["parcelas"]) == int(linha_x["parcelas"])
                     ]
-                    candidatos_ok = [(k, g) for k, g in candidatos_ok if k not in chaves_fbl_utilizadas]
+                    candidatos_disponiveis = [(k, g) for k, g in candidatos_ok if k not in chaves_fbl_utilizadas]
 
-                    if len(candidatos_ok) == 1:
-                        chave_fbl, grupo = candidatos_ok[0]
+                    if len(candidatos_disponiveis) == 1:
+                        chave_fbl, grupo = candidatos_disponiveis[0]
                         chaves_fbl_utilizadas.add(chave_fbl)
-                        chave_status = _chave_status_baixa_automatica(
-                            linha_x["auth"], linha_x["data"], linha_x["valor"], linha_x["parcelas"], linha_x["bandeira"]
-                        )
-                        # Quando a FBL5N não traz Conta/Cliente, a chave fica sem bandeira.
-                        if not grupo["bandeira"]:
-                            chave_status = chave_status[:4] + ("",)
-                        status_match_keys.add(chave_status)
+                        status_match_rows.add(int(linha_x["linha_excel"]))
+                        detalhe.update({
+                            "Valor FBL5N": round(grupo["valor"], 2),
+                            "Diferença": 0.00,
+                            "Situação": "Baixa Automática",
+                            "Motivo": "Correspondência exata: autorização, data, bandeira, valor total e parcelas.",
+                        })
                         encontrados.append({
                             "Linha XLSM": linha_x["linha_excel"],
                             "Autorização": linha_x["auth"],
@@ -4335,32 +4608,78 @@ def pagina_validacao_baixa_automatica():
                             "Bandeira": linha_x["bandeira"] or grupo["bandeira"] or "Não informada",
                             "Adquirente": linha_x["adquirente"],
                             "Valor XLSM": linha_x["valor"],
-                            "Valor FBL5N": grupo["valor"],
+                            "Valor FBL5N": round(grupo["valor"], 2),
                             "Parcelas XLSM": linha_x["parcelas"],
                             "Linhas FBL5N": grupo["parcelas"],
                             "Linhas SAP": ", ".join(map(str, grupo["linhas_sap"])),
                             "Resultado": "Encontrado — Baixa Automática",
                         })
+                        detalhes_resultado.append(detalhe)
                         continue
 
-                    if not auth_n:
-                        motivo = "Código de autorização vazio no XLSM."
-                    elif not grupos_auth:
-                        motivo = "Autorização não localizada na FBL5N dentro do período informado."
-                    elif not candidatos_data:
-                        datas_disponiveis = sorted({g["data"] for _, g in grupos_auth})
-                        motivo = "Autorização localizada, mas com data diferente. Datas FBL5N: " + ", ".join(datas_disponiveis[:5])
+                    # Ausência de autorização/grupo na FBL5N é uma situação operacional esperada:
+                    # a venda não recebeu baixa automática e permanece Creditar para a FB75.
+                    if not auth_n or not grupos_auth:
+                        nao_encontrados.append({
+                            "Linha Excel": linha_x["linha_excel"],
+                            "Autorização": linha_x["auth"],
+                            "Data": linha_x["data"],
+                            "Adquirente": linha_x["adquirente"],
+                            "Bandeira": linha_x["bandeira"],
+                            "Valor XLSM": linha_x["valor"],
+                            "Parcelas XLSM": linha_x["parcelas"],
+                            "Status": "Creditar",
+                            "Motivo": "Não localizada na FBL5N; permanece como Creditar para a etapa FB75.",
+                        })
+                        detalhes_resultado.append(detalhe)
+                        continue
+
+                    # A autorização existe no FBL5N, mas algum critério obrigatório diverge.
+                    # Liga um único grupo à divergência quando possível para não duplicar o alerta.
+                    grupo_referencia = None
+                    if not candidatos_data:
+                        motivo = "Autorização localizada, mas com data diferente."
+                        if len(grupos_auth) == 1:
+                            grupo_referencia = grupos_auth[0]
                     elif not candidatos_bandeira:
                         motivo = "Autorização e data localizadas, mas a bandeira/conta SAP diverge."
+                        if len(candidatos_data) == 1:
+                            grupo_referencia = candidatos_data[0]
                     elif not candidatos_valor:
                         valores = sorted({round(g["valor"], 2) for _, g in candidatos_bandeira})
-                        motivo = "Autorização e data localizadas, mas o valor total diverge. Valores FBL5N: " + ", ".join(f"R$ {v:,.2f}" for v in valores[:5])
+                        motivo = "Autorização, data e bandeira localizadas, mas o valor total diverge. Valores FBL5N: " + ", ".join(f"R$ {v:,.2f}" for v in valores[:5])
+                        if len(candidatos_bandeira) == 1:
+                            grupo_referencia = candidatos_bandeira[0]
                     elif not candidatos_ok:
                         parcelas_fbl = sorted({int(g["parcelas"]) for _, g in candidatos_valor})
-                        motivo = "Autorização, data e valor localizados, mas a quantidade de parcelas/linhas diverge. Linhas FBL5N: " + ", ".join(map(str, parcelas_fbl))
+                        motivo = "Autorização, data, bandeira e valor exato localizados, mas a quantidade de parcelas/linhas diverge. Linhas FBL5N: " + ", ".join(map(str, parcelas_fbl))
+                        if len(candidatos_valor) == 1:
+                            grupo_referencia = candidatos_valor[0]
                     else:
                         motivo = "Mais de uma correspondência possível ou grupo FBL5N já utilizado por outra linha XLSM. Revisar duplicidade."
+                        refs = candidatos_ok or candidatos_disponiveis
+                        if refs:
+                            for chave_ref, _ in refs:
+                                chaves_fbl_em_divergencia.add(chave_ref)
 
+                    valor_ref = None
+                    parcelas_ref = None
+                    bandeira_ref = linha_x["bandeira"]
+                    linhas_sap_ref = ""
+                    if grupo_referencia:
+                        chave_ref, grupo_ref = grupo_referencia
+                        chaves_fbl_em_divergencia.add(chave_ref)
+                        valor_ref = round(grupo_ref["valor"], 2)
+                        parcelas_ref = grupo_ref["parcelas"]
+                        bandeira_ref = grupo_ref["bandeira"] or bandeira_ref
+                        linhas_sap_ref = ", ".join(map(str, grupo_ref["linhas_sap"]))
+                    detalhe.update({
+                        "Bandeira FBL5N": bandeira_ref or "Não identificada",
+                        "Valor FBL5N": valor_ref,
+                        "Diferença": round(linha_x["valor"] - valor_ref, 2) if valor_ref is not None else None,
+                        "Situação": "Divergência",
+                        "Motivo": motivo,
+                    })
                     divergencias.append({
                         "__id": linha_x["__id"],
                         "Linha Excel": linha_x["linha_excel"],
@@ -4368,54 +4687,116 @@ def pagina_validacao_baixa_automatica():
                         "Data XLSM": linha_x["data"],
                         "Adquirente": linha_x["adquirente"],
                         "Valor XLSM": linha_x["valor"],
+                        "Valor FBL5N": valor_ref,
                         "Parcelas XLSM": linha_x["parcelas"],
-                        "Bandeira": linha_x["bandeira"],
+                        "Linhas FBL5N": parcelas_ref,
+                        "Linhas SAP": linhas_sap_ref,
+                        "Bandeira XLSM": linha_x["bandeira"],
+                        "Bandeira FBL5N": bandeira_ref,
                         "Status": "Creditar",
                         "Motivo": motivo,
+                    })
+                    detalhes_resultado.append(detalhe)
+
+                # Erros de data no XLSM permanecem como divergência e não são alterados.
+                for item_sem_data in xlsm_sem_data:
+                    detalhes_resultado.append({
+                        "Linha Excel": item_sem_data.get("Linha Excel"),
+                        "Adquirente": item_sem_data.get("Adquirente", ""),
+                        "Bandeira": item_sem_data.get("Bandeira", "Não informada"),
+                        "Data": item_sem_data.get("Data XLSM", ""),
+                        "Parcelas": item_sem_data.get("Parcelas XLSM", 0),
+                        "Valor XLSM": item_sem_data.get("Valor XLSM", 0),
+                        "Valor FBL5N": None,
+                        "Diferença": None,
+                        "Situação": "Divergência",
+                        "Motivo": item_sem_data.get("Motivo", "Data inválida no XLSM."),
                     })
 
                 fbl5n_sem_xlsm = []
                 for chave_base, grupo in grupos_fbl.items():
-                    if chave_base in chaves_fbl_utilizadas:
+                    if chave_base in chaves_fbl_utilizadas or chave_base in chaves_fbl_em_divergencia:
                         continue
-                    fbl5n_sem_xlsm.append({
+                    identificador = criar_id_divergencia(
+                        "FBL5N", chave_base[0], chave_base[1], chave_base[2], grupo["valor"], grupo["parcelas"]
+                    )
+                    item_sem_xlsm = {
+                        "__id": identificador,
                         "Autorização": grupo["auth"],
                         "Data FBL5N": grupo["data"],
                         "Bandeira": grupo["bandeira"] or "Não identificada",
-                        "Valor FBL5N": grupo["valor"],
+                        "Valor FBL5N": round(grupo["valor"], 2),
                         "Linhas FBL5N": grupo["parcelas"],
                         "Linhas SAP": ", ".join(map(str, grupo["linhas_sap"])),
                         "Motivo": "Grupo encontrado na FBL5N sem correspondência completa no XLSM dentro do período.",
+                    }
+                    fbl5n_sem_xlsm.append(item_sem_xlsm)
+                    detalhes_resultado.append({
+                        "Linha Excel": "—",
+                        "Adquirente": "Não identificada no FBL5N",
+                        "Bandeira": item_sem_xlsm["Bandeira"],
+                        "Data": item_sem_xlsm["Data FBL5N"],
+                        "Parcelas": item_sem_xlsm["Linhas FBL5N"],
+                        "Valor XLSM": None,
+                        "Valor FBL5N": item_sem_xlsm["Valor FBL5N"],
+                        "Diferença": None,
+                        "Situação": "Divergência",
+                        "Motivo": item_sem_xlsm["Motivo"],
                     })
+
                 fbl5n_sem_xlsm.extend(linhas_fbl_sem_chave)
+                for item_sem_chave in linhas_fbl_sem_chave:
+                    detalhes_resultado.append({
+                        "Linha Excel": "—",
+                        "Adquirente": "Não identificada no FBL5N",
+                        "Bandeira": item_sem_chave.get("Bandeira", "Não identificada"),
+                        "Data": item_sem_chave.get("Data FBL5N", ""),
+                        "Parcelas": item_sem_chave.get("Linhas FBL5N", 1),
+                        "Valor XLSM": None,
+                        "Valor FBL5N": item_sem_chave.get("Valor FBL5N"),
+                        "Diferença": None,
+                        "Situação": "Divergência",
+                        "Motivo": item_sem_chave.get("Motivo", "Linha FBL5N sem chave."),
+                    })
 
                 xlsm_final = update_xlsm_dados_adquirentes(
                     xlsm_original,
                     df_novos=None,
                     authorization_overrides=auth_overrides,
-                    status_match_keys=status_match_keys,
+                    status_match_rows=status_match_rows,
                 )
 
-                # Releitura do arquivo final comprova que somente linhas elegíveis tiveram o STATUS alterado.
+                # Releitura do arquivo final comprova que somente as linhas encontradas
+                # e que já estavam como Creditar receberam Baixa Automática.
                 df_xlsm_final = fast_read_excel_xml(
                     xlsm_final, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
                 )
-                qtd_baixa_auto = int((df_xlsm_final.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "BAIXA AUTOMATICA").sum()) if not df_xlsm_final.empty else 0
-                qtd_creditar = int((df_xlsm_final.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "CREDITAR").sum()) if not df_xlsm_final.empty else 0
+                qtd_baixa_auto_total = int((df_xlsm_final.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "BAIXA AUTOMATICA").sum()) if not df_xlsm_final.empty else 0
+                qtd_creditar_total = int((df_xlsm_final.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "CREDITAR").sum()) if not df_xlsm_final.empty else 0
+                qtd_linhas_fbl_total = sum(int(g["parcelas"]) for g in grupos_fbl.values())
+                qtd_linhas_fbl_conciliadas = sum(int(grupos_fbl[k]["parcelas"]) for k in chaves_fbl_utilizadas)
+                cobertura_fbl = (100.0 * len(chaves_fbl_utilizadas) / len(grupos_fbl)) if grupos_fbl else 0.0
 
                 st.session_state["validacao_baixa_auto_ultimo_resultado"] = {
                     "xlsm_final": xlsm_final,
                     "encontrados": encontrados,
+                    "nao_encontrados": nao_encontrados,
                     "divergencias": divergencias,
                     "fbl5n_sem_xlsm": fbl5n_sem_xlsm,
+                    "detalhes": detalhes_resultado,
                     "qtd_chaves": len(grupos_fbl),
-                    "qtd_baixa_auto": qtd_baixa_auto,
-                    "qtd_creditar": qtd_creditar,
+                    "qtd_chaves_conciliadas": len(chaves_fbl_utilizadas),
+                    "qtd_linhas_fbl_total": qtd_linhas_fbl_total,
+                    "qtd_linhas_fbl_conciliadas": qtd_linhas_fbl_conciliadas,
+                    "cobertura_fbl": round(cobertura_fbl, 2),
+                    "qtd_baixa_auto": len(encontrados),
+                    "qtd_baixa_auto_total": qtd_baixa_auto_total,
+                    "qtd_creditar_total": qtd_creditar_total,
                     "data_ini": data_ini_txt,
                     "data_fim": data_fim_txt,
                     "run_token": gerar_token_execucao(
                         xlsm_original, fbl5n_bytes, data_ini_txt, data_fim_txt,
-                        sorted(auth_overrides.items()),
+                        sorted(auth_overrides.items()), sorted(status_match_rows),
                     ),
                 }
                 salvar_artefato(
@@ -4429,76 +4810,177 @@ def pagina_validacao_baixa_automatica():
     resultado_e2 = st.session_state.get("validacao_baixa_auto_ultimo_resultado")
     if resultado_e2:
         st.caption(f"Última validação: {resultado_e2.get('data_ini', '')} a {resultado_e2.get('data_fim', '')}")
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Encontrados", len(resultado_e2.get("encontrados", [])))
-        m2.metric("Divergências XLSM", len(resultado_e2.get("divergencias", [])))
-        m3.metric("Linhas atualizadas para Baixa Automática", len(resultado_e2.get("encontrados", [])))
+        encontrados = resultado_e2.get("encontrados", [])
+        nao_encontrados = resultado_e2.get("nao_encontrados", [])
+        divergencias_originais = resultado_e2.get("divergencias", [])
+        fbl5n_sem_xlsm_originais = resultado_e2.get("fbl5n_sem_xlsm", [])
+        total_fbl = int(resultado_e2.get("qtd_chaves", 0) or 0)
+        conciliados_fbl = int(resultado_e2.get("qtd_chaves_conciliadas", 0) or 0)
+        cobertura_fbl = float(resultado_e2.get("cobertura_fbl", 0.0) or 0.0)
 
-        df_encontrados = pd.DataFrame(resultado_e2.get("encontrados", []))
-        if not df_encontrados.empty:
-            st.markdown("#### Registros encontrados — serão atualizados para Baixa Automática")
-            st.dataframe(df_encontrados, use_container_width=True, hide_index=True)
-        else:
-            st.info("Nenhum registro passou por todos os critérios de autorização, data, valor e parcelas.")
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Baixas automáticas identificadas", len(encontrados))
+        m2.metric("Vendas que permanecem Creditar", len(nao_encontrados))
+        m3.metric("Divergências identificadas", len(divergencias_originais) + len(fbl5n_sem_xlsm_originais))
+        m4.metric("Cobertura dos grupos FBL5N", f"{cobertura_fbl:.2f}%")
 
-        df_div_e2 = pd.DataFrame(resultado_e2.get("divergencias", []))
-        if not df_div_e2.empty:
-            st.warning(f"{len(df_div_e2)} registro(s) do XLSM não encontraram correspondência completa e permanecerão como Creditar.")
-            df_div_e2_pendentes = renderizar_painel_tratamento(
-                df_div_e2,
-                chave_pagina="validacao_baixa_automatica",
-                campos_corrigiveis=["Autorização XLSM"],
-                colunas_resumo=["Linha Excel", "Autorização", "Data XLSM", "Motivo"],
-            )
-            if df_div_e2_pendentes.empty:
-                st.success("Todas as divergências desta execução foram justificadas e retiradas das pendências da sessão. O STATUS continua Creditar até uma conciliação válida.")
-            else:
+        st.info(
+            f"O XLSM final contém {resultado_e2.get('qtd_baixa_auto_total', 0)} registros com STATUS = Baixa Automática "
+            f"e {resultado_e2.get('qtd_creditar_total', 0)} registros que permanecem como Creditar. "
+            "Todos os demais STATUS foram preservados."
+        )
+        st.caption(
+            "Regra financeira: o valor total da venda no XLSM precisa ser idêntico ao total agrupado na FBL5N, "
+            "sem tolerância de centavos. A quantidade de linhas FBL5N também deve ser igual ao número de parcelas."
+        )
+
+        # Tabela dinâmica interativa por adquirente, bandeira e parcelas.
+        df_detalhes = pd.DataFrame(resultado_e2.get("detalhes", []))
+        if not df_detalhes.empty:
+            st.markdown("#### Resumo dinâmico por adquirente, bandeira e parcelas")
+            opcoes_adq = ["Todas"] + sorted([str(v) for v in df_detalhes["Adquirente"].dropna().unique() if str(v).strip()])
+            opcoes_band = ["Todas"] + sorted([str(v) for v in df_detalhes["Bandeira"].dropna().unique() if str(v).strip()])
+            opcoes_parc = ["Todas"] + sorted([str(v) for v in df_detalhes["Parcelas"].dropna().unique() if str(v).strip()], key=lambda v: (not v.isdigit(), int(v) if v.isdigit() else v))
+            f1, f2, f3 = st.columns(3)
+            with f1:
+                filtro_adq = st.selectbox("Adquirente", opcoes_adq, key=f"baixa_auto_filtro_adq_{chave_periodo}")
+            with f2:
+                filtro_band = st.selectbox("Bandeira", opcoes_band, key=f"baixa_auto_filtro_band_{chave_periodo}")
+            with f3:
+                filtro_parc = st.selectbox("Parcelas", opcoes_parc, key=f"baixa_auto_filtro_parc_{chave_periodo}")
+
+            df_filtrado = df_detalhes.copy()
+            if filtro_adq != "Todas":
+                df_filtrado = df_filtrado[df_filtrado["Adquirente"].astype(str) == filtro_adq]
+            if filtro_band != "Todas":
+                df_filtrado = df_filtrado[df_filtrado["Bandeira"].astype(str) == filtro_band]
+            if filtro_parc != "Todas":
+                df_filtrado = df_filtrado[df_filtrado["Parcelas"].astype(str) == filtro_parc]
+
+            if not df_filtrado.empty:
+                resumo_dinamico = (
+                    df_filtrado.groupby(["Adquirente", "Bandeira", "Parcelas"], dropna=False)
+                    .agg(
+                        Vendas=("Situação", "size"),
+                        Baixas_Automáticas=("Situação", lambda serie: int((serie == "Baixa Automática").sum())),
+                        Creditar=("Situação", lambda serie: int((serie == "Creditar").sum())),
+                        Divergências=("Situação", lambda serie: int((serie == "Divergência").sum())),
+                        Valor_XLSM=("Valor XLSM", "sum"),
+                        Valor_FBL5N=("Valor FBL5N", "sum"),
+                    )
+                    .reset_index()
+                    .sort_values(["Adquirente", "Bandeira", "Parcelas"], kind="stable")
+                )
+                resumo_dinamico = resumo_dinamico.rename(columns={
+                    "Baixas_Automáticas": "Baixas Automáticas",
+                    "Valor_XLSM": "Valor XLSM",
+                    "Valor_FBL5N": "Valor FBL5N",
+                })
+                def _formatar_moeda_ptbr(valor):
+                    if pd.isna(valor):
+                        return "—"
+                    return "R$ " + f"{float(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
                 st.dataframe(
-                    df_div_e2_pendentes.drop(columns=[c for c in df_div_e2_pendentes.columns if c.startswith("__")], errors="ignore"),
+                    resumo_dinamico.style.format({
+                        "Valor XLSM": _formatar_moeda_ptbr,
+                        "Valor FBL5N": _formatar_moeda_ptbr,
+                    }),
                     use_container_width=True,
                     hide_index=True,
                 )
-        else:
-            st.success("Todas as linhas Creditar elegíveis do XLSM encontraram correspondência completa na FBL5N.")
+                with st.expander("Ver detalhamento das transações", expanded=False):
+                    colunas_detalhe = [
+                        "Linha Excel", "Adquirente", "Bandeira", "Bandeira FBL5N", "Data", "Parcelas",
+                        "Valor XLSM", "Valor FBL5N", "Diferença", "Situação", "Motivo",
+                    ]
+                    exibir = [c for c in colunas_detalhe if c in df_filtrado.columns]
+                    st.dataframe(df_filtrado[exibir], use_container_width=True, hide_index=True)
+            else:
+                st.info("Nenhum registro corresponde aos filtros selecionados.")
 
-        df_fbl_sem = pd.DataFrame(resultado_e2.get("fbl5n_sem_xlsm", []))
+        # Painéis de divergência. Justificar registra a decisão, mas não transforma
+        # uma diferença em conciliação nem substitui o batimento financeiro de 100%.
+        df_div_e2 = pd.DataFrame(divergencias_originais)
+        df_div_pendentes = pd.DataFrame()
+        if not df_div_e2.empty:
+            st.warning(f"{len(df_div_e2)} divergência(s) no XLSM exigem correção e nova validação.")
+            df_div_pendentes = renderizar_painel_tratamento(
+                df_div_e2,
+                chave_pagina="validacao_baixa_automatica",
+                campos_corrigiveis=["Autorização XLSM"],
+                colunas_resumo=["Linha Excel", "Autorização", "Adquirente", "Motivo"],
+            )
+            if not df_div_pendentes.empty:
+                st.dataframe(
+                    df_div_pendentes.drop(columns=[c for c in df_div_pendentes.columns if c.startswith("__")], errors="ignore"),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.success("As divergências do XLSM foram justificadas nesta sessão. A justificativa não altera o STATUS nem conta como baixa automática.")
+
+        df_fbl_sem = pd.DataFrame(fbl5n_sem_xlsm_originais)
+        df_fbl_pendentes = pd.DataFrame()
         if not df_fbl_sem.empty:
-            with st.expander(f"Registros da FBL5N sem correspondência no XLSM ({len(df_fbl_sem)})", expanded=False):
-                st.dataframe(df_fbl_sem, use_container_width=True, hide_index=True)
+            st.warning(f"{len(df_fbl_sem)} grupo(s)/linha(s) da FBL5N não encontraram correspondência completa no XLSM.")
+            df_fbl_pendentes = renderizar_painel_tratamento(
+                df_fbl_sem,
+                chave_pagina="validacao_baixa_automatica",
+                campos_corrigiveis=[],
+                colunas_resumo=["Autorização", "Data FBL5N", "Bandeira", "Motivo"],
+            )
+            if not df_fbl_pendentes.empty:
+                st.dataframe(
+                    df_fbl_pendentes.drop(columns=[c for c in df_fbl_pendentes.columns if c.startswith("__")], errors="ignore"),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.info("Os itens FBL5N sem correspondência foram justificados, mas continuam sem representar um batimento automático.")
 
         st.download_button(
-            label="⬇️ Baixar .XLSM atualizado (somente Creditar encontrados)",
+            label="⬇️ Baixar .XLSM atualizado (Baixa Automática / Creditar preservados)",
             data=resultado_e2["xlsm_final"],
-            file_name="Indicadores_SAP_x_Adquirentes_FINAL_FBL5N.xlsm",
+            file_name="Relatorio_Semanal_Baixa_Automatica_FBL5N.xlsm",
             mime="application/vnd.ms-excel.sheet.macroEnabled.12",
             key="validacao_baixa_auto_download",
         )
 
-        qtd_pendencias_baixa = (
-            len(resultado_e2.get("divergencias", [])) + len(resultado_e2.get("fbl5n_sem_xlsm", []))
-        )
+        qtd_divergencias_abertas = len(df_div_pendentes) + len(df_fbl_pendentes)
+        cobertura_100 = total_fbl > 0 and conciliados_fbl == total_fbl and cobertura_fbl == 100.0
         baixa_100 = (
             bool(resultado_e2.get("run_token"))
-            and qtd_pendencias_baixa == 0
-            and len(resultado_e2.get("encontrados", [])) > 0
+            and len(encontrados) > 0
+            and len(divergencias_originais) == 0
+            and len(fbl5n_sem_xlsm_originais) == 0
+            and qtd_divergencias_abertas == 0
+            and cobertura_100
         )
         registrar_etapa(
             "validacao_baixa_automatica",
             baixa_100,
-            detalhe=("FBL5N e XLSM conciliados sem divergências." if baixa_100 else f"{qtd_pendencias_baixa} divergência(s)/registro(s) sem vínculo."),
+            detalhe=(
+                "FBL5N conciliado em 100%, com autorização, data, bandeira, valor exato e parcelas; registros sem baixa permanecem Creditar."
+                if baixa_100 else
+                f"Validação pendente: {qtd_divergencias_abertas} divergência(s) em aberto; cobertura FBL5N {cobertura_fbl:.2f}%."
+            ),
             token=resultado_e2.get("run_token"),
         )
         if baixa_100:
-            st.success("✅ Validação de Baixa Automática concluída em 100%. Lançamento FB75 está liberado.")
+            st.success("✅ Validação de Baixa Automática concluída com 100% de correspondência FBL5N. Lançamento FB75 está liberado.")
         else:
-            st.warning("🔒 A próxima página permanece bloqueada até todos os registros do período serem conciliados, sem divergências.")
+            st.warning(
+                "🔒 Lançamento FB75 permanece bloqueado até que todos os grupos da FBL5N tenham correspondência exata "
+                "(ou sejam corrigidos na origem) e não existam divergências. Vendas sem baixa localizada permanecem Creditar; "
+                "justificativas não substituem o batimento exato."
+            )
+            if st.button("🔄 Reprocessar validação com os mesmos arquivos", key="validacao_baixa_auto_reprocessar", use_container_width=True):
+                st.session_state["validacao_baixa_automatica_force_reprocess"] = True
+                st.rerun()
 
-    renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática")
+    renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática (FBL5N)")
 
-
-# ==============================================================================
-# 1) BARREIRA DE AUTENTICAÇÃO SEPARADA (EXIBE APENAS O LOGIN ANTES DO ACESSO)
-# ==============================================================================
 def _esta_autenticado() -> bool:
     auth_ret = verificar_autenticacao()
     if auth_ret is True:
@@ -4550,7 +5032,7 @@ pag_validacao_equals = st.Page(
 )
 pag_validacao_baixa = st.Page(
     pagina_validacao_baixa_automatica,
-    title=titulo_menu_fluxo("validacao_baixa_automatica", "Validação de Baixa Automática"),
+    title=titulo_menu_fluxo("validacao_baixa_automatica", "Validação de Baixa Automática (FBL5N)"),
 )
 pag_fb75 = st.Page(
     "fb75_page.py",
