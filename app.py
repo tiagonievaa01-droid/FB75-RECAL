@@ -158,7 +158,10 @@ def norm_text(s) -> str:
 def classify_transaction_status(raw_status) -> str:
     """Aceita exclusivamente os quatro estados operacionais autorizados pela regra CAR."""
     st_norm = norm_text(raw_status).strip(" .;:-")
-    if st_norm in {"CONFIRMADA", "CONFIRMADO", "APROVADA", "APROVADO", "TRANSACAO EXECUTADA COM SUCESSO"}:
+    if st_norm in {
+        "CONFIRMADA", "CONFIRMADO", "APROVADA", "APROVADO",
+        "TRANSACAO APROVADA COM SUCESSO", "TRANSACAO EXECUTADA COM SUCESSO",
+    }:
         return "Confirmada"
     if st_norm in {"CANCELADA", "CANCELADO"}:
         return "Cancelada"
@@ -198,6 +201,7 @@ def classify_pagarme_matriz_status(row):
             "APROVADA",
             "CONFIRMADO",
             "CONFIRMADA",
+            "TRANSACAO APROVADA COM SUCESSO",
             "TRANSACAO EXECUTADA COM SUCESSO",
         }
         if mensagem in mensagens_aprovadas:
@@ -2681,6 +2685,58 @@ def pagina_montar_dados_adquirentes():
                     default_date=data_lanc,
                 )
 
+                # Controle de completude: os relatórios das adquirentes são a fonte oficial
+                # do universo de vendas. PayGo, ControlPay, Pagar.me Matriz e Base SAP
+                # apenas complementam/identificam essas vendas; não podem reduzir o total.
+                def _data_dentro_semana_ou_invalida(valor_data):
+                    data_br = format_date_br(valor_data, "")
+                    if not data_br:
+                        # Data ausente/ilegível não pode fazer uma venda aprovada desaparecer
+                        # silenciosamente: permanece no esperado e causará bloqueio de completude.
+                        return True
+                    try:
+                        data_obj = datetime.datetime.strptime(data_br, "%d/%m/%Y").date()
+                    except Exception:
+                        return True
+                    return periodo_inicio <= data_obj <= periodo_fim
+
+                def _contar_status_oficial(df_origem, status_cols, data_cols, excluir_ec_gateway=False):
+                    total = 0
+                    if df_origem is None or df_origem.empty:
+                        return total
+                    for _, linha in df_origem.iterrows():
+                        status_linha = classify_transaction_status(get_row_val(linha, *status_cols))
+                        if not status_linha:
+                            continue
+                        if not _data_dentro_semana_ou_invalida(get_row_val(linha, *data_cols)):
+                            continue
+                        if excluir_ec_gateway:
+                            ec_raw = get_row_val(
+                                linha,
+                                "ESTABELECIMENTO COMERCIAL", "ESTABELECIMENTO",
+                                "CÓDIGO DO ESTABELECIMENTO", "CODIGO DO ESTABELECIMENTO",
+                                "EC", contains_keywords=["ESTABELECIMENTO"],
+                            )
+                            ec_section = safe_str(linha.get("__SECTION_EC__")) if "__SECTION_EC__" in linha.index else ""
+                            contexto = " ".join(safe_str(linha.get(c)) for c in linha.index if c != "__SECTION_EC__")
+                            ec_linha = extract_known_ec(ec_raw) or extract_known_ec(ec_section) or extract_known_ec(contexto)
+                            # EC 9529899 é rota cuja fonte oficial é Stone; não contar GetNet duas vezes.
+                            if ec_linha == EC_GETNET_GATEWAY_9529899:
+                                continue
+                        total += 1
+                    return total
+
+                qtd_stone_oficial = _contar_status_oficial(
+                    df_st, ("ULTIMO STATUS", "STATUS"), ("DATA DA VENDA", "DATA VENDA", "DATA")
+                )
+                qtd_getnet_oficial = _contar_status_oficial(
+                    df_get,
+                    ("STATUS DA TRANSAÇÃO", "STATUS DA TRANSACAO", "STATUS"),
+                    ("DATA/HORA DA VENDA", "DATA DA VENDA", "DATA"),
+                    excluir_ec_gateway=True,
+                )
+                qtd_pagarme_filiais_oficial = 0
+
                 registros = []
                 alertas_800921 = []
                 divergencias_batimento = []
@@ -2836,6 +2892,12 @@ def pagina_montar_dados_adquirentes():
 
                     for idx, r in df_p.iterrows():
                         st_class, status_aviso = classify_pagarme_matriz_status(r)
+                        if fname_is_filial and st_class and _data_dentro_semana_ou_invalida(
+                            get_row_val(r, "Created_Date", "Paid_Date", "Data da Venda")
+                        ):
+                            # Conta a venda elegível no relatório oficial de Filiais antes
+                            # das validações de campos, para detectar qualquer linha omitida.
+                            qtd_pagarme_filiais_oficial += 1
                         if not st_class:
                             # Ex.: Status=failed / Acquirer_Message=NAO AUTORIZADA.
                             # Esses registros não são vendas aprovadas e não entram no cruzamento.
@@ -2891,6 +2953,11 @@ def pagina_montar_dados_adquirentes():
                         parcelas_pm = parse_installment_count(
                             get_row_val(r, "Installments", "Parcelas", "Quantidade de Parcelas"), default=0
                         )
+                        metodo_pgto_pm = get_row_val(r, "Payment_Method", "Forma de Pagamento", "Método de Pagamento")
+                        metodo_pgto_pm_norm = norm_text(metodo_pgto_pm).replace("_", " ")
+                        # Regra já documentada: Pagar.me Débito sem installments (vazio/0) = 1 parcela.
+                        if parcelas_pm <= 0 and ("DEBIT" in metodo_pgto_pm_norm or "DEBITO" in metodo_pgto_pm_norm):
+                            parcelas_pm = 1
                         brand_pm = get_row_val(r, "Card_Brand", "Bandeira", "Produto")
                         # Status, autorização, data, valor, parcelas e bandeira são obrigatórios.
                         # O cartão da Matriz não é obrigatório nem comparado por causa da máscara.
@@ -2911,7 +2978,7 @@ def pagina_montar_dados_adquirentes():
                                 bandeira=get_row_val(r, "Card_Brand"),
                                 cartao=card_csv,
                                 parcelas=parcelas_pm,
-                                metodo_pgto=get_row_val(r, "Payment_Method"),
+                                metodo_pgto=metodo_pgto_pm,
                                 sap_idx=sap_idx,
                                 doc_val=doc_val,
                                 nom_val=nom_val,
@@ -3401,6 +3468,20 @@ def pagina_montar_dados_adquirentes():
                 df_novos, qtd_fora_periodo = filtrar_registros_periodo(
                     df_novos, periodo_inicio, periodo_fim
                 )
+                qtd_pagarme_filiais_geradas = 0
+                if not df_novos.empty and {"PLATAFORMA", "ADQUIRENTE"}.issubset(df_novos.columns):
+                    qtd_pagarme_filiais_geradas = int((
+                        df_novos["PLATAFORMA"].map(norm_text).eq("FILIAIS")
+                        & df_novos["ADQUIRENTE"].map(norm_text).eq("PAGARME")
+                    ).sum())
+                qtd_fonte_oficial = int(qtd_stone_oficial + qtd_getnet_oficial + qtd_pagarme_filiais_oficial)
+                qtd_xlsm_geradas = int(len(df_novos))
+                fontes_oficiais_enviadas = bool(f_stone and f_getnet and f_pagarme_filiais)
+                completude_100 = bool(
+                    fontes_oficiais_enviadas
+                    and qtd_fonte_oficial == qtd_xlsm_geradas
+                    and qtd_pagarme_filiais_oficial == qtd_pagarme_filiais_geradas
+                )
                 divergencias_batimento = filtrar_divergencias_periodo(
                     divergencias_batimento, periodo_inicio, periodo_fim
                 )
@@ -3468,6 +3549,14 @@ def pagina_montar_dados_adquirentes():
                     "qtd_canc": qtd_canc,
                     "val_conf": val_conf,
                     "val_canc": val_canc,
+                    "qtd_stone_oficial": int(qtd_stone_oficial),
+                    "qtd_getnet_oficial": int(qtd_getnet_oficial),
+                    "qtd_pagarme_filiais_oficial": int(qtd_pagarme_filiais_oficial),
+                    "qtd_pagarme_filiais_geradas": int(qtd_pagarme_filiais_geradas),
+                    "qtd_fonte_oficial": int(qtd_fonte_oficial),
+                    "qtd_xlsm_geradas": int(qtd_xlsm_geradas),
+                    "fontes_oficiais_enviadas": bool(fontes_oficiais_enviadas),
+                    "completude_100": bool(completude_100),
                     "input_token": token_entrada_montagem(),
                     "run_token": token_entrada_montagem(),
                     "periodo_inicio": periodo_inicio.isoformat(),
@@ -3489,6 +3578,27 @@ def pagina_montar_dados_adquirentes():
         m2.metric("Canceladas (Estornos)", f"{resultado_montagem['qtd_canc']}", delta=f"R$ {resultado_montagem['val_canc']:,.2f}" if resultado_montagem['qtd_canc'] else None, delta_color="off")
         m3.metric("Valor Bruto (Aprovadas)", f"R$ {resultado_montagem['val_conf']:,.2f}")
         m4.metric("Alertas ID 800921", f"{len(resultado_montagem['alertas_800921'])}")
+
+        st.markdown("#### Conferência de completude dos relatórios oficiais")
+        df_completude = pd.DataFrame([
+            {"Relatório oficial": "Stone", "Vendas elegíveis": resultado_montagem.get("qtd_stone_oficial", 0)},
+            {"Relatório oficial": "GetNet", "Vendas elegíveis": resultado_montagem.get("qtd_getnet_oficial", 0)},
+            {"Relatório oficial": "Pagar.me Filiais", "Vendas elegíveis": resultado_montagem.get("qtd_pagarme_filiais_oficial", 0),
+             "Incluídas no XLSM": resultado_montagem.get("qtd_pagarme_filiais_geradas", 0)},
+        ])
+        st.dataframe(df_completude, use_container_width=True, hide_index=True)
+        qtd_fonte_oficial_ui = int(resultado_montagem.get("qtd_fonte_oficial", 0))
+        qtd_xlsm_geradas_ui = int(resultado_montagem.get("qtd_xlsm_geradas", 0))
+        if not resultado_montagem.get("fontes_oficiais_enviadas", False):
+            st.error("Para fechar o Relatório Semanal, envie os três relatórios oficiais: Stone, GetNet e Pagar.me Filiais. Os arquivos de apoio não substituem essas fontes.")
+        elif not resultado_montagem.get("completude_100", False):
+            st.error(
+                f"Fechamento não aprovado: os relatórios oficiais indicam {qtd_fonte_oficial_ui} venda(s), "
+                f"mas o XLSM contém {qtd_xlsm_geradas_ui}. Diferença: {qtd_fonte_oficial_ui - qtd_xlsm_geradas_ui}. "
+                "Revise os registros omitidos; zero divergências de cruzamento não comprova completude."
+            )
+        else:
+            st.success(f"Fechamento 100%: {qtd_xlsm_geradas_ui} venda(s) oficial(is) incluída(s) no XLSM, conforme Stone + GetNet + Pagar.me Filiais.")
 
         avisos_cancelamento = resultado_montagem.get("avisos_status_pagarme", [])
         if avisos_cancelamento:
@@ -3673,6 +3783,7 @@ def pagina_montar_dados_adquirentes():
             and not df_novos_final.empty
             and qtd_ids_800921_final == 0
             and qtd_divergencias_abertas == 0
+            and bool(resultado_montagem.get("completude_100", False))
         )
         resultado_montagem["montagem_100"] = bool(montagem_100)
         periodo_inicio_hist = datetime.date.fromisoformat(resultado_montagem.get("periodo_inicio", periodo_inicio.isoformat()))

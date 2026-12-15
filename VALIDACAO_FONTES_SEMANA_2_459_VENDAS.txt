@@ -1,0 +1,64 @@
+S.I.N. PORTAL CAR — AUDITORIA DE COMPLETUDE DAS FONTES OFICIAIS
+Período dos relatórios: 07/12/2026 a 10/12/2026 (dentro da Semana 2: 07/12/2026 a 13/12/2026)
+
+1. UNIVERSO OFICIAL DE VENDAS
+Fonte: Stone — vendas_2026-12-07_2026-12-10_01a2744e-c049-718d-8272-42feb9cb88a6(1).xlsx
+- 344 linhas de venda.
+- 344 com ULTIMO STATUS = Aprovada.
+- Todos os 344 registros têm autorização, data, valor bruto, parcelas, bandeira e cartão preenchidos.
+
+Fonte: GetNet — Vendas_Detalhado_1426773_20261207_20261210_5096f693a3244456a5dfe7c9dda80b46(1).xlsx, aba CARTÕES
+- 141 linhas no extrato.
+- 83 com STATUS DA TRANSAÇÃO = Aprovada.
+- 58 Negada, excluídas.
+- Todas as 83 aprovadas têm autorização, data/hora, valor bruto, parcelas, bandeira e cartão preenchidos.
+- O EC 1426773 é a rota GetNet considerada como fonte oficial.
+
+Fonte: Pagar.me Filiais — b5524878-6338-40f2-9835-e1ce13970438.csv
+- 34 linhas.
+- 32 com Status = paid e Acquirer_Message = Transação aprovada com sucesso.
+- 2 failed, excluídas.
+- As 32 aprovadas têm código de autorização, data, valor, bandeira, cliente e e-mail.
+- Duas transações são debit_card com Installments vazio; a regra documentada Pagar.me Débito define 1 parcela quando vazio/0.
+- Base ID SAP: os 32 clientes são identificáveis (27 por nome exato, 4 pelo nome SAP de até 35 caracteres e 1 por e-mail).
+- Nenhuma das 32 vendas coincide com Stone/GetNet nos critérios autorização + data + valor + parcelas + bandeira; são vendas adicionais próprias de Filiais.
+
+TOTAL OFICIAL: 344 + 83 + 32 = 459 vendas.
+
+2. ARQUIVOS DE APOIO — NÃO SOMAR COMO VENDAS ADICIONAIS
+Pagar.me Matriz — 5b3dcf29-1935-437b-a66e-5ccc9f19d8d1(1).csv
+- 375 linhas: 324 paid aprovadas (310 Acquirer=stone; 14 Acquirer=getnet) e 51 failed.
+- As 324 pagas foram confrontadas por código de autorização, data, valor, parcelas e bandeira.
+- Resultado: 310/310 correspondem à Stone e 14/14 correspondem à GetNet; 324/324 correspondências únicas.
+- O cartão mascarado da Matriz não é comparado. O XLSM usa o cartão da adquirente correspondente.
+- Essas 324 são referências de apoio para vendas já presentes nos relatórios Stone/GetNet; não são somadas novamente.
+
+PayGo — export-vendas (1).csv
+- 133 linhas; 84 CONFIRMADA e os demais estados (expirada, negada, aguardando confirmação, transação iniciada, intenção cancelada) não entram como vendas aprovadas.
+- É fonte de apoio para localização/complemento; não aumenta o universo oficial.
+
+ControlPay — ControlPAY - Vendas Analítico 14122026.xlsx
+- Fonte auxiliar para identificação e enriquecimento dos dados do cliente/venda; não aumenta o universo oficial.
+
+Base ID SAP — Base ID SAP.XLSX
+- Base cadastral de referência para atribuição de cliente e ID SAP; não aumenta o universo oficial.
+
+3. CAUSA DA DIFERENÇA 427 x 459
+O total anterior de 427 coincide exatamente com Stone (344) + GetNet (83). As 32 vendas de Pagar.me Filiais foram descartadas antes da inclusão porque o classificador para Status=paid não reconhecia a mensagem exata “Transação aprovada com sucesso”. Além disso, 2 das 32 vendas de débito têm Installments vazio e seriam descartadas pelo filtro de parcelas sem a regra de débito = 1 parcela.
+
+4. CORREÇÕES APLICADAS EM app.py
+- Reconhecer “Transação aprovada com sucesso” como estado Confirmada, inclusive quando Status da plataforma Pagar.me = paid.
+- Aplicar a regra documentada: Payment_Method debit_card + Installments vazio/0 = 1 parcela.
+- Incluir conferência de completude dos relatórios oficiais Stone + GetNet + Pagar.me Filiais.
+- Exibir o total elegível por fonte e o total incluído no XLSM.
+- Impedir a liberação da próxima etapa quando as três fontes oficiais não forem carregadas ou quando o número oficial de vendas não fechar com o XLSM, mesmo que o painel de divergências esteja vazio.
+- Excluir EC 9529899 do total GetNet independente, pois é rota cuja fonte oficial é Stone, evitando contagem duplicada.
+
+5. RESULTADO ESPERADO PARA ESTES ARQUIVOS
+Stone: 344
+GetNet: 83
+Pagar.me Filiais: 32
+Total esperado no Relatório Semanal: 459
+Pagar.me Matriz, PayGo, ControlPay e Base ID SAP permanecem como fontes de apoio.
+
+Observação de validação: os arquivos reais foram inspecionados e os critérios de status, campos, correspondências de Pagar.me Matriz e identificação dos clientes de Filiais foram testados em separado. A execução completa no Streamlit/Supabase ainda deve ser realizada após a publicação do app.py corrigido para confirmar a geração física do XLSM com 459 linhas de venda.
