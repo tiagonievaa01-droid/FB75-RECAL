@@ -281,6 +281,13 @@ def _registrar_upload_impl(etapa: str, chave: str, arquivo: Any, aceitar_multipl
         if mudou:
             _salvar_metadados_arquivo("arquivos", chave, registros)
             _patch_execucao(etapa_atual=etapa, status="em_andamento")
+            confirmados = st.session_state.setdefault("sin_recuperacao_uploads_confirmados", set())
+            resumo_confirmacao = tuple((r.get("sha256"), r.get("nome")) for r in registros)
+            marcador = (chave, resumo_confirmacao)
+            if marcador not in confirmados:
+                nomes = ", ".join(r.get("nome", "arquivo") for r in registros)
+                st.caption(f"☁️ Backup confirmado no Supabase: {nomes}")
+                confirmados.add(marcador)
         return arquivo
 
     metadados = st.session_state.get(CHAVE_META, {}).get("arquivos", {}) or {}
@@ -325,6 +332,11 @@ def registrar_upload(etapa: str, chave: str, arquivo: Any, aceitar_multiplos: bo
         st.session_state["sin_recuperacao_erro"] = str(exc)
         st.session_state["sin_recuperacao_aviso_exibido"] = False
         if arquivo is not None and (not isinstance(arquivo, list) or arquivo):
+            st.warning(
+                "O arquivo foi recebido nesta sessão, mas o backup permanente não foi confirmado. "
+                "Para mantê-lo após sair do portal, execute `supabase/recuperacao_execucoes.sql` no Supabase "
+                "e confira a chave privada nos Secrets."
+            )
             return arquivo
         return [] if aceitar_multiplos else None
 
@@ -539,6 +551,35 @@ def recuperar_upload_artefato(chave: str):
     return ArquivoRecuperado(nome, conteudo, mimetypes.guess_type(nome)[0] or "application/octet-stream")
 
 
+def limpar_upload_persistido(chave: str) -> None:
+    """Remove a referência do upload da execução atual (os objetos antigos não são apagados automaticamente)."""
+    if not st.session_state.get("sin_recuperacao_disponivel"):
+        return
+    try:
+        meta = st.session_state.get(CHAVE_META, {})
+        arquivos = dict(meta.get("arquivos", {}) or {})
+        arquivos.pop(chave, None)
+        _patch_execucao(arquivos=arquivos)
+        st.session_state.setdefault("sin_recuperacao_legendas_exibidas", set()).discard(chave)
+    except Exception as exc:
+        st.session_state["sin_recuperacao_erro"] = str(exc)
+        st.session_state["sin_recuperacao_aviso_exibido"] = False
+
+
+def limpar_artefato_persistido(chave: str) -> None:
+    """Remove a referência de um artefato da execução atual."""
+    if not st.session_state.get("sin_recuperacao_disponivel"):
+        return
+    try:
+        meta = st.session_state.get(CHAVE_META, {})
+        artefatos = dict(meta.get("artefatos", {}) or {})
+        artefatos.pop(chave, None)
+        _patch_execucao(artefatos=artefatos)
+    except Exception as exc:
+        st.session_state["sin_recuperacao_erro"] = str(exc)
+        st.session_state["sin_recuperacao_aviso_exibido"] = False
+
+
 def etapa_esta_em_andamento(etapa: str) -> bool:
     meta = st.session_state.get(CHAVE_META, {})
     estado = meta.get("estado", {}) if isinstance(meta, dict) else {}
@@ -587,19 +628,41 @@ def renderizar_controle_nova_execucao(widget_keys: tuple[str, ...] = ()) -> None
 
 
 def renderizar_aviso_recuperacao() -> None:
+    """Exibe o ponto de retomada e deixa explícito quando o backup não está habilitado."""
     if st.session_state.get("sin_recuperacao_foi_retomada"):
         meta = estado_recuperacao()
         etapa = meta.get("etapa_atual", "")
-        st.info(
-            f"🔄 Execução anterior recuperada. Última etapa registrada: **{etapa or 'não identificada'}**. "
-            "Os arquivos salvos serão disponibilizados automaticamente nesta página; retome o processamento a partir do último ponto confirmado."
+        arquivos = meta.get("arquivos", {}) if isinstance(meta.get("arquivos"), dict) else {}
+        qtd_arquivos = sum(
+            len(v) if isinstance(v, list) else (1 if v else 0)
+            for v in arquivos.values()
         )
+        st.success(
+            f"Execução anterior recuperada. Última etapa registrada: **{etapa or 'não identificada'}**. "
+            f"{qtd_arquivos} arquivo(s) estão protegidos no backup e serão disponibilizados automaticamente nas páginas correspondentes."
+        )
+        st.caption("Os arquivos recuperados são entregues ao processamento mesmo que o seletor de upload apareça visualmente vazio — limitação do componente file_uploader do Streamlit.")
         st.session_state["sin_recuperacao_foi_retomada"] = False
+    elif st.session_state.get("sin_recuperacao_disponivel"):
+        meta = estado_recuperacao()
+        etapa = meta.get("etapa_atual", "montar_dados")
+        arquivos = meta.get("arquivos", {}) if isinstance(meta.get("arquivos"), dict) else {}
+        qtd_arquivos = sum(
+            len(v) if isinstance(v, list) else (1 if v else 0)
+            for v in arquivos.values()
+        )
+        st.caption(
+            f"☁️ Recuperação automática ativa • Etapa registrada: {etapa} • "
+            f"{qtd_arquivos} arquivo(s) salvos. Os uploads confirmados permanecem disponíveis ao retornar ao portal."
+        )
+
     erro = st.session_state.get("sin_recuperacao_erro")
     if erro and not st.session_state.get("sin_recuperacao_aviso_exibido"):
         st.warning(
-            "A recuperação entre sessões ainda não está disponível. O portal continuará funcionando normalmente, "
-            "mas os arquivos e checkpoints não serão recuperados após uma interrupção. "
+            "⚠️ O backup de continuidade ainda não foi confirmado. Enquanto isso não for corrigido, "
+            "os arquivos podem desaparecer ao sair do portal. Execute uma única vez o arquivo "
+            "**supabase/recuperacao_execucoes.sql** no SQL Editor do Supabase e confirme a chave privada "
+            "`[supabase].service_role_key` nos Secrets do Streamlit. "
             f"Detalhe técnico: {erro}"
         )
         st.session_state["sin_recuperacao_aviso_exibido"] = True

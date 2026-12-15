@@ -366,11 +366,16 @@ def renderizar_central_relatorios_fb75():
     st.subheader("Relatórios Consolidados Padrão S.I.N. (.xlsx e .pdf)")
     st.caption("Carregue um ou mais logs gerados pelo robô (`resultado_fb75_*.txt`) para consolidar automaticamente sem duplicidades.")
 
-    arquivos = st.file_uploader(
+    from recuperacao_execucao import registrar_upload
+    arquivos_widget = st.file_uploader(
         "Selecione os relatórios de execução do robô (.txt)",
         type=["txt"],
         accept_multiple_files=True,
         key="uploader_logs_fb75_sin",
+    )
+    arquivos = registrar_upload(
+        "fb75", "uploader_logs_fb75_sin", arquivos_widget,
+        aceitar_multiplos=True,
     )
 
     if arquivos:

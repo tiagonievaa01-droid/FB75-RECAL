@@ -11,6 +11,11 @@ from openpyxl.utils import get_column_letter
 import pandas as pd
 import streamlit as st
 from instrucoes_uso import renderizar_botao_instrucoes
+from recuperacao_execucao import (
+    registrar_upload, salvar_artefato, recuperar_artefato,
+    contexto_execucao, salvar_contexto_execucao,
+    limpar_upload_persistido, limpar_artefato_persistido,
+)
 
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 from tema_sin import (
@@ -1223,6 +1228,13 @@ if "ec_resultado" not in st.session_state:
 if "ec_last_sig" not in st.session_state:
     st.session_state["ec_last_sig"] = None
 
+# Recupera mês/ano escolhidos anteriormente mesmo após uma nova sessão do navegador.
+_contexto_ec = contexto_execucao()
+if "ec_ref_ano" not in st.session_state and _contexto_ec.get("extratos_cartoes_ano"):
+    st.session_state["ec_ref_ano"] = int(_contexto_ec["extratos_cartoes_ano"])
+if "ec_ref_mes_idx" not in st.session_state and _contexto_ec.get("extratos_cartoes_mes_idx") is not None:
+    st.session_state["ec_ref_mes_idx"] = int(_contexto_ec["extratos_cartoes_mes_idx"])
+
 # Bandeja de Upload
 st.markdown(
     """
@@ -1238,15 +1250,26 @@ st.markdown(
 
 col_up, col_clr = st.columns([5, 1], gap="medium")
 with col_up:
-    uploaded_files = st.file_uploader(
+    uploaded_files_widget = st.file_uploader(
         "Selecione ou arraste os arquivos de vendas e recebíveis do mês (CSV, XLSX ou XLS, em qualquer ordem)",
         type=["csv", "xlsx", "xls"],
         accept_multiple_files=True,
         key=f"ec_multi_upload_{st.session_state['ec_uploader_key']}",
     )
+    uploaded_files = registrar_upload(
+        "extratos_cartoes", "ec_multi_upload", uploaded_files_widget,
+        aceitar_multiplos=True,
+    )
 with col_clr:
     st.markdown("<div style='height: 1.95rem;'></div>", unsafe_allow_html=True)
     if st.button("Limpar", use_container_width=True, key="ec_btn_clear"):
+        limpar_upload_persistido("ec_multi_upload")
+        limpar_artefato_persistido("extratos_cartoes_planilha")
+        salvar_contexto_execucao({
+            "extratos_cartoes_resultado_sig": "",
+            "extratos_cartoes_ano": int(st.session_state.get("ec_ref_ano", date.today().year)),
+            "extratos_cartoes_mes_idx": int(st.session_state.get("ec_ref_mes_idx", date.today().month - 1)),
+        })
         st.session_state["ec_uploader_key"] += 1
         st.session_state["ec_resultado"] = None
         st.session_state["ec_last_sig"] = None
@@ -1363,6 +1386,10 @@ with c_ano:
         key="ec_inp_ano",
     )
     st.session_state["ec_ref_ano"] = int(ano_selecionado)
+salvar_contexto_execucao({
+    "extratos_cartoes_ano": int(ano_selecionado),
+    "extratos_cartoes_mes_idx": int(MESES.index(mes_selecionado)),
+})
 with c_btn:
     st.markdown("<div style='height: 1.72rem;'></div>", unsafe_allow_html=True)
     gerar_clicado = st.button(
@@ -1378,6 +1405,16 @@ if gerar_clicado and ready_to_generate:
         mes_num = MESES.index(mes_selecionado) + 1
         res = gerar_planilha_adquirentes(detected_files, int(ano_selecionado), mes_num)
         st.session_state["ec_resultado"] = res
+        salvar_artefato(
+            "extratos_cartoes", "extratos_cartoes_planilha", res["out_name"],
+            res["xlsx_bytes"],
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        salvar_contexto_execucao({
+            "extratos_cartoes_resultado_sig": repr(sig_atual),
+            "extratos_cartoes_ano": int(ano_selecionado),
+            "extratos_cartoes_mes_idx": int(mes_num - 1),
+        })
         st.rerun()
     except Exception as exc:
         st.error(f"Erro ao processar: {exc}. Confira se são os extratos certos.")
@@ -1386,6 +1423,20 @@ if gerar_clicado and ready_to_generate:
 # RESULTADOS: RESUMO POR ABA, CONFERÊNCIAS E DOWNLOAD DO EXCEL
 # ==============================================================================
 resultado = st.session_state.get("ec_resultado")
+if resultado is None:
+    contexto_resultado_ec = contexto_execucao()
+    artefato_ec = recuperar_artefato("extratos_cartoes_planilha")
+    if artefato_ec and contexto_resultado_ec.get("extratos_cartoes_resultado_sig") == repr(sig_atual):
+        nome_ec, bytes_ec = artefato_ec
+        st.info("A planilha gerada anteriormente foi recuperada do backup. Os arquivos de origem também permanecem disponíveis para reprocessamento.")
+        st.download_button(
+            "Baixar planilha recuperada",
+            data=bytes_ec,
+            file_name=nome_ec,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key="ec_btn_download_recuperado",
+        )
 if resultado:
     st.markdown("---")
     st.subheader("Resumo por aba")

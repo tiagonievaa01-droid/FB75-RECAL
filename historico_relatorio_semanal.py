@@ -160,10 +160,10 @@ def persistir_relatorio_semanal(
     base_url, key = _config_supabase()
     token_historico = hashlib.sha256(run_token.encode("utf-8") + xlsm_bytes).hexdigest()
     ano, mes = data_inicio.year, data_inicio.month
-    arquivo_nome = (
-        f"Relatorio_Semanal_{ano}_{mes:02d}_Semana_{semana_ref}_"
-        f"{data_inicio:%d-%m}_{data_fim:%d-%m}.xlsm"
-    )
+    arquivo_nome = nome_arquivo_relatorio_historico({
+        "ano_ref": ano, "mes_ref": mes, "semana_ref": semana_ref,
+        "data_inicio": data_inicio.isoformat(),
+    })
     storage_path = f"{ano}/{mes:02d}/semana-{semana_ref:02d}/{token_historico}.xlsm"
 
     headers_storage = _supabase_headers(key)
@@ -300,6 +300,24 @@ def _formatar_moeda(valor: Any) -> str:
     except Exception:
         numero = 0.0
     return (f"R$ {numero:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+
+
+def nome_arquivo_relatorio_historico(registro: dict[str, Any]) -> str:
+    """Nome padronizado pedido para baixar o XLSM selecionado no histórico."""
+    try:
+        ano = int(registro.get("ano_ref") or str(registro.get("data_inicio", ""))[:4])
+    except Exception:
+        ano = 0
+    try:
+        mes = int(registro.get("mes_ref") or str(registro.get("data_inicio", ""))[5:7])
+    except Exception:
+        mes = 0
+    try:
+        semana = int(registro.get("semana_ref") or 0)
+    except Exception:
+        semana = 0
+    mes_nome = MESES_PT.get(mes, "MES").upper()
+    return f"RELATORIO SEMANAL DE VENDAS_SEMANA {semana}_{mes_nome}_{ano}.xlsm"
 
 
 def _status_registro(item: dict[str, Any]) -> dict[str, int]:
@@ -788,7 +806,7 @@ def renderizar_historico_relatorios() -> None:
             format_func=lambda i: (
                 f"Semana {registros_seletor[i].get('semana_ref')} • "
                 f"{_formatar_data_hora(registros_seletor[i].get('gerado_em'))} • "
-                f"{registros_seletor[i].get('arquivo_nome', 'Relatório')}"
+                f"{nome_arquivo_relatorio_historico(registros_seletor[i])}"
             ),
             key="montagem_historico_versao_selecionada",
         )
@@ -815,7 +833,7 @@ def renderizar_historico_relatorios() -> None:
                 st.download_button(
                     "Baixar versão selecionada (.XLSM)",
                     data=arquivo,
-                    file_name=registro.get("arquivo_nome") or "Relatorio_Semanal.xlsm",
+                    file_name=nome_arquivo_relatorio_historico(registro),
                     mime=MIME_XLSM,
                     key=f"historico_semana_download_{registro.get('id', escolhido)}",
                     use_container_width=True,
