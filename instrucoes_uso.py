@@ -53,27 +53,69 @@ Utilize o XLSM produzido na Etapa 1 e uma extração FBL5N referente ao mesmo pe
     },
     "validacao_equals": {
         "nome": "02_Validacao_Equals",
-        "titulo": "Validação Equals",
-        "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
-PÁGINA: VALIDAÇÃO EQUALS
+        "titulo": "Validação dos Arquivos Equals",
+        "texto": """S.I.N. PORTAL CAR — MANUAL DE INSTRUÇÕES
+PÁGINA: VALIDAÇÃO DOS ARQUIVOS EQUALS
 
 OBJETIVO
-Confrontar os arquivos CSV da Equals com a planilha consolidada e, quando fornecidos, com os extratos das adquirentes. A página também compila os CSVs Equals.
+Validar os arquivos diários da Equals da semana contra o XLSM consolidado e as fontes oficiais GetNet, Stone e Pagar.me Filiais que foram utilizadas na página Montar Dados Adquirentes. Após a validação, reunir os CSVs diários em um único arquivo, preservando a estrutura original para utilização no SAP.
 
-COMO UTILIZAR
-1. Em “Extratos Equals”, carregue um ou mais arquivos CSV da Equals.
-2. Em “Planilha Consolidada”, carregue o XLSM/XLSX gerado no fluxo de Montar Dados, quando disponível.
-3. Carregue os arquivos de apoio disponíveis: GetNet (CARTÕES .xlsx), Pagar.me Filiais (um ou mais CSVs) e Stone (Report .xlsx).
-4. Clique em “Validar Bases e Compilar CSV Equals”. É obrigatório informar ao menos um CSV Equals e pelo menos uma fonte de comparação (XLSM e/ou extratos de adquirentes).
-5. Confira os indicadores e a aba “Transações Validadas”.
-6. Acesse “Divergências” para analisar registros sem correspondência ou com diferenças.
-7. Baixe o “Arquivo Equals Consolidado (.csv)” e, quando houver divergências, o “Relatório de Divergências (.xlsx)”.
+MODO AUTOMÁTICO — PADRÃO
+1. Primeiro, conclua a página Montar Dados Adquirentes para a semana desejada.
+2. A página Validação Equals recupera automaticamente o XLSM final gerado e os mesmos arquivos oficiais GetNet, Stone e Pagar.me Filiais utilizados na Montagem.
+3. Confira os nomes exibidos nos grupos “Relatório Semanal Consolidado” e “Adquirentes Principais”.
+4. Neste modo, não é necessário carregar novamente esses arquivos. Carregue somente os CSVs diários da Equals da semana.
 
-REGRAS IMPORTANTES
-Quando o XLSM for utilizado, a página considera exclusivamente os registros cuja coluna “Status” seja “Creditar”; os demais status são ignorados. A divergência no número do cartão pode ser tolerada quando autorização, NSU e os demais critérios aplicáveis estiverem corretos. A exibição prioriza o número do cartão informado pela adquirente.
+1. ARQUIVOS EQUALS DA SEMANA (.CSV)
+   a. Clique em “Acessar orientação da pasta de rede”.
+   b. Se estiver em Home Office, conecte-se primeiro à VPN corporativa da S.I.N.
+   c. Abra o Explorador de Arquivos (Win + E) e acesse:
+      Z:\\Relatorios_SAP\\Conciliadora\\Venda
+   d. Selecione todos os arquivos CSV correspondentes aos dias da semana.
+   e. Confira a regra D+1: o arquivo deve utilizar no nome a data do dia seguinte ao movimento.
+   f. Após confirmar a orientação de VPN/rede, carregue os CSVs no primeiro grupo. É possível selecionar vários arquivos.
+
+MODO MANUAL — LIMPAR TUDO
+1. Clique em “Limpar tudo” quando precisar selecionar manualmente o XLSM e os relatórios das adquirentes.
+2. O botão limpa os arquivos selecionados, o resultado anterior e as correções/justificativas desta página, e libera os campos para novo envio: CSVs Equals, XLSM, GetNet, Stone e Pagar.me Filiais.
+3. Selecione o mesmo XLSM aprovado na página Montar Dados Adquirentes e os relatórios oficiais correspondentes ao mesmo período.
+4. O botão não apaga os arquivos originais da página Montar Dados Adquirentes nem altera a execução já concluída nessa página.
+5. Para voltar ao reaproveitamento automático, clique em “Reutilizar arquivos da Montagem”. A seleção da Validação Equals será limpa para que os CSVs Equals sejam carregados novamente.
+
+PORTAIS OFICIAIS PARA ENVIO MANUAL
+- GetNet: https://minhaconta.getnet.com.br/login — relatório CARTÕES (.xlsx).
+- Stone: https://conta.stone.com.br/login — relatório Report (.xlsx).
+- Pagar.me: https://id.pagar.me/signin — todos os CSVs das filiais do período.
+
+2. EXECUTAR A VALIDAÇÃO
+   a. Confira se os CSVs Equals e as bases de comparação estão disponíveis.
+   b. Clique em “Validar Bases e Compilar CSV Equals”.
+   c. A validação confere as transações Equals com o XLSM e com as adquirentes; o XLSM carregado manualmente deve ser o mesmo arquivo aprovado na Montagem.
+   d. Confira os indicadores, o percentual de conciliação e as quantidades apresentadas.
+
+3. TRATAR DIVERGÊNCIAS
+   a. Abra a seção de divergências e leia o motivo apresentado em cada registro.
+   b. Quando a informação correta for conhecida, selecione “Corrigir”, informe o valor correto e reprocesse.
+   c. Quando a divergência não exigir alteração, selecione “Justificar” e registre o motivo.
+   d. Para motivos repetidos, utilize a seleção em lote e aplique a mesma justificativa aos registros selecionados.
+   e. Justificativas não transformam divergências em conciliações aprovadas. A etapa só é concluída quando os critérios de validação forem atendidos e não houver pendências que impeçam a liberação.
+
+4. EXPORTAR O RESULTADO
+   a. Após a validação, confira a aba “Transações Validadas” e o relatório de divergências, quando houver.
+   b. Baixe “Arquivo Equals Consolidado (.csv)”.
+   c. O arquivo reúne todos os dias enviados em um único CSV e mantém a estrutura original das colunas para utilização no SAP.
+   d. Só avance para a próxima etapa quando a página indicar conclusão e liberação do fluxo.
+
+RECUPERAÇÃO DOS ARQUIVOS
+Os uploads são registrados pelo mecanismo de recuperação do portal. Se a sessão for interrompida, entre novamente com o mesmo usuário e confira o aviso de recuperação. Os arquivos só poderão ser restaurados se o backup tiver sido confirmado no Supabase antes da interrupção.
 
 ATENÇÃO
-Carregue arquivos do mesmo período e confira os motivos apresentados antes de prosseguir. A ausência de uma fonte opcional não significa que aquele atributo foi validado por essa fonte.
+- Utilize arquivos do mesmo período em todos os grupos.
+- No modo automático, confirme que as bases exibidas pertencem à mesma semana dos CSVs Equals.
+- Em Home Office, conecte a VPN antes de acessar a pasta de rede.
+- Respeite a regra D+1 na seleção dos CSVs Equals.
+- Não altere manualmente a estrutura ou a ordem das colunas dos arquivos Equals.
+- Revise todas as divergências antes de exportar e avançar no fluxo.
 """,
     },
     "fb75": {
@@ -267,7 +309,7 @@ O CSV é o arquivo destinado à carga no SAP e já contém a Atribuição como t
 
 
 def renderizar_botao_instrucoes(chave_pagina: str) -> None:
-    """Exibe o download do manual logo abaixo do cabeçalho da página atual."""
+    """Adiciona o download do guia da página atual à barra lateral."""
     dados = _INSTRUCOES.get(chave_pagina)
     if not dados:
         return
@@ -278,6 +320,6 @@ def renderizar_botao_instrucoes(chave_pagina: str) -> None:
         file_name=f"Instrucoes_{dados['nome']}.txt",
         mime="text/plain; charset=utf-8",
         help=f"Baixe as instruções de uso da página: {dados['titulo']}.",
-        use_container_width=False,
+        use_container_width=True,
         key=f"download_instrucoes_{chave_pagina}",
     )

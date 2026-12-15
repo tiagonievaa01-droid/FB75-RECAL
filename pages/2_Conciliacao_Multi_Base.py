@@ -3,6 +3,7 @@ import io
 import re
 import math
 import inspect
+import hashlib
 import zipfile
 import unicodedata
 import datetime
@@ -17,7 +18,7 @@ from tratamento_divergencias import renderizar_resumo_operacional, renderizar_pa
 from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
 from recuperacao_execucao import (
     registrar_upload, iniciar_etapa, salvar_artefato, renderizar_aviso_recuperacao,
-    recuperar_upload_artefato, botao_retomar_etapa,
+    recuperar_upload_artefato, botao_retomar_etapa, contexto_execucao,
 )
 
 try:
@@ -1095,6 +1096,67 @@ def _dialogo_acesso_pasta_equals():
 
 
 # ============================================================================
+# CONTROLES DE ARQUIVOS DA VALIDAÇÃO EQUALS
+# ============================================================================
+def _limpar_selecao_validacao_equals() -> None:
+    """Limpa somente a seleção da página Equals; mantém intactas as fontes da Montagem."""
+    st.session_state["mb_usa_bases_montagem"] = False
+    st.session_state["mb_upload_generation"] = int(st.session_state.get("mb_upload_generation", 0)) + 1
+    chaves_upload = (
+        "mb_equals_files", "mb_xlsm_file", "mb_getnet_file", "mb_stone_file", "mb_pagarme_files",
+    )
+    for chave in chaves_upload:
+        st.session_state.pop(chave, None)
+    st.session_state.pop("mb_ultimo_resultado", None)
+    st.session_state.pop("mb_equals_csv_compilado", None)
+    # As decisões/correções são específicas dos arquivos da semana anterior.
+    for chave in list(st.session_state.keys()):
+        if chave.startswith("validacao_equals_"):
+            st.session_state.pop(chave, None)
+
+
+def _reutilizar_bases_montagem_equals() -> None:
+    """Volta às bases oficiais da Montagem e inicia uma seleção Equals limpa."""
+    st.session_state["mb_usa_bases_montagem"] = True
+    st.session_state["mb_upload_generation"] = int(st.session_state.get("mb_upload_generation", 0)) + 1
+    for chave in ("mb_equals_files", "mb_xlsm_file", "mb_getnet_file", "mb_stone_file", "mb_pagarme_files"):
+        st.session_state.pop(chave, None)
+    st.session_state.pop("mb_ultimo_resultado", None)
+    for chave in list(st.session_state.keys()):
+        if chave.startswith("validacao_equals_"):
+            st.session_state.pop(chave, None)
+
+
+def _recuperar_arquivo_da_montagem(chave: str, aceitar_multiplos: bool = False):
+    """Recupera um upload oficial da etapa Montagem pela persistência ou sessão atual."""
+    arquivo = None
+    try:
+        arquivo = registrar_upload(
+            "montar_dados", chave, None, aceitar_multiplos=aceitar_multiplos
+        )
+    except Exception:
+        arquivo = None
+    if not arquivo:
+        arquivo = st.session_state.get(chave)
+    if aceitar_multiplos:
+        if not arquivo:
+            return []
+        return arquivo if isinstance(arquivo, (list, tuple)) else [arquivo]
+    return arquivo
+
+
+def _resumo_arquivo_equals(rotulo: str, arquivos) -> bool:
+    """Exibe o nome dos arquivos reaproveitados e informa se a fonte está disponível."""
+    lista = arquivos if isinstance(arquivos, (list, tuple)) else ([arquivos] if arquivos else [])
+    if not lista:
+        st.warning(f"{rotulo}: não localizado na Montagem Relatório Semanal.")
+        return False
+    nomes = ", ".join(str(getattr(item, "name", "arquivo carregado")) for item in lista)
+    st.success(f"{rotulo}: {nomes}")
+    return True
+
+
+# ============================================================================
 # RENDERIZAÇÃO DA PÁGINA — VALIDAÇÃO DOS ARQUIVOS EQUALS
 # ============================================================================
 def render_pagina_conciliacao_multibase():
@@ -1108,14 +1170,15 @@ def render_pagina_conciliacao_multibase():
             "a estrutura original para utilização no SAP."
         ),
     )
-    renderizar_botao_instrucoes("validacao_equals")
     renderizar_aviso_recuperacao()
     renderizar_resumo_operacional(
-        "1. Carregue todos os CSVs Equals da semana. 2. Carregue o XLSM do Relatório "
-        "Semanal Consolidado gerado na montagem. 3. Carregue os relatórios oficiais "
-        "GetNet, Stone e Pagar.me Filiais do mesmo período. Clique em validar, confira "
-        "o fechamento e trate as divergências antes de exportar o CSV único."
+        "Os arquivos XLSM, GetNet, Stone e Pagar.me Filiais são reaproveitados automaticamente "
+        "da página Montar Dados Adquirentes. Carregue somente os CSVs diários da Equals da semana; "
+        "use Limpar tudo apenas quando precisar selecionar manualmente as bases de comparação."
     )
+    # Manual posicionado no conteúdo principal, logo abaixo do título e do resumo,
+    # conforme o padrão visual da página Montar Dados Adquirentes.
+    renderizar_botao_instrucoes("validacao_equals")
     st.info(
         "Critério de conclusão: as transações Equals devem ser conferidas com o XLSM "
         "e com as adquirentes correspondentes. A compilação reúne todos os dias enviados "
@@ -1123,9 +1186,89 @@ def render_pagina_conciliacao_multibase():
         "A etapa só será liberada quando a validação atingir 100% e não houver divergências pendentes."
     )
 
+    # Identifica a execução/semana da Montagem para não recuperar CSV Equals de outra semana.
+    dados_montagem = st.session_state.get("montagem_dados_ultimo_resultado", {}) or {}
+    contexto_montagem = contexto_execucao() or {}
+    ref_montagem = "|".join(str(
+        dados_montagem.get(k) or contexto_montagem.get(k, "")
+    ) for k in ("periodo_inicio", "periodo_fim", "semana_ref"))
+    if not ref_montagem.strip("|"):
+        ref_montagem = "montagem_sem_referencia"
+    ref_semana_equals = hashlib.sha1(ref_montagem.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+    # Se a Montagem foi refeita para outro período/entrada, a página volta ao modo automático.
+    ref_anterior = st.session_state.get("mb_ref_montagem_equals")
+    if ref_anterior != ref_semana_equals:
+        st.session_state["mb_ref_montagem_equals"] = ref_semana_equals
+        st.session_state["mb_usa_bases_montagem"] = True
+        st.session_state["mb_upload_generation"] = 0
+        for chave in ("mb_equals_files", "mb_xlsm_file", "mb_getnet_file", "mb_stone_file", "mb_pagarme_files"):
+            st.session_state.pop(chave, None)
+        st.session_state.pop("mb_ultimo_resultado", None)
+        for chave in list(st.session_state.keys()):
+            if chave.startswith("validacao_equals_"):
+                st.session_state.pop(chave, None)
+
+    usar_bases_montagem = bool(st.session_state.get("mb_usa_bases_montagem", True))
+    geracao_upload = int(st.session_state.get("mb_upload_generation", 0))
+    sufixo_persistencia = f"{ref_semana_equals}_{geracao_upload}"
+
+    topo_limpar, topo_status = st.columns([1, 3], gap="medium")
+    with topo_limpar:
+        st.button(
+            "Limpar tudo",
+            key="mb_btn_limpar_tudo",
+            help=(
+                "Limpa os arquivos e resultados desta página e libera o envio manual do XLSM e dos relatórios das adquirentes. "
+                "Não apaga os arquivos originais da página Montar Dados Adquirentes."
+            ),
+            on_click=_limpar_selecao_validacao_equals,
+            use_container_width=True,
+        )
+        if not usar_bases_montagem:
+            st.button(
+                "Reutilizar arquivos da Montagem",
+                key="mb_btn_reutilizar_montagem",
+                help="Descarta a seleção manual desta página e volta a utilizar o XLSM e as adquirentes da etapa Montagem.",
+                on_click=_reutilizar_bases_montagem_equals,
+                use_container_width=True,
+            )
+    with topo_status:
+        if usar_bases_montagem:
+            st.info(
+                "Modo automático: o XLSM aprovado e os relatórios oficiais GetNet, Stone e Pagar.me Filiais "
+                "serão reaproveitados da página **Montar Dados Adquirentes**. Nesta página, carregue somente os CSVs Equals da semana."
+            )
+        else:
+            st.warning(
+                "Modo manual: os arquivos desta página foram limpos. Carregue os CSVs Equals, o XLSM aprovado e os relatórios "
+                "GetNet, Stone e Pagar.me Filiais abaixo."
+            )
+
+    # Recupera a planilha final gerada na Montagem, não a planilha-modelo original.
+    f_xlsm_mb = None
+    f_getnet_mb = None
+    f_stone_mb = None
+    f_pagarme_mb = []
+    if usar_bases_montagem:
+        xlsm_memoria = (dados_montagem or {}).get("xlsm_out")
+        if xlsm_memoria:
+            f_xlsm_mb = io.BytesIO(xlsm_memoria)
+            f_xlsm_mb.name = "Relatorio_Semanal_Consolidado.xlsm"
+        if not f_xlsm_mb:
+            try:
+                f_xlsm_mb = recuperar_upload_artefato("montagem_relatorio_xlsm")
+            except Exception:
+                f_xlsm_mb = None
+        f_getnet_mb = _recuperar_arquivo_da_montagem("montagem_upload_getnet")
+        f_stone_mb = _recuperar_arquivo_da_montagem("montagem_upload_stone")
+        f_pagarme_mb = _recuperar_arquivo_da_montagem(
+            "montagem_upload_pagarme_filiais", aceitar_multiplos=True
+        )
+
     c1, c2, c3 = st.columns(3, gap="medium")
 
-    # 1. ARQUIVOS EQUALS DA SEMANA
+    # 1. ARQUIVOS EQUALS DA SEMANA — único upload de arquivos no modo automático.
     with c1:
         st.markdown('<div class="sin-col-heading">1. Arquivos Equals da Semana</div>', unsafe_allow_html=True)
         st.caption("Extratos diários em CSV — selecione todos os dias que compõem a semana.")
@@ -1137,92 +1280,95 @@ def render_pagina_conciliacao_multibase():
             _dialogo_acesso_pasta_equals()
 
         vpn_confirmada = bool(st.session_state.get(EQUALS_VPN_SESSION_KEY, False))
-        f_equals_list = registrar_upload("validacao_equals", "mb_equals_files", st.file_uploader(
-            "Arquivos Equals da Semana (.csv)",
-            type=["csv"],
-            accept_multiple_files=True,
-            key="mb_equals_files",
-            disabled=not vpn_confirmada,
-            help=(
-                "Use os CSVs diários da semana, disponíveis na pasta de rede "
-                "Z:\\Relatorios_SAP\\Conciliadora\\Venda. Em Home Office, conecte a VPN antes. "
-                "A extração segue D+1: movimento de 07/12 → final 20261208; movimento de 08/12 "
-                "→ final 20261209. Selecione todos os dias da semana para compilação em um único CSV."
-            ),
-        ), aceitar_multiplos=True)
+        f_equals_list = registrar_upload(
+            "validacao_equals", f"mb_equals_files_{sufixo_persistencia}",
+            st.file_uploader(
+                "Arquivos Equals da Semana (.csv)", type=["csv"],
+                accept_multiple_files=True, key="mb_equals_files",
+                disabled=not vpn_confirmada,
+                help=(
+                    "Use os CSVs diários da semana, disponíveis na pasta de rede "
+                    "Z:\\Relatorios_SAP\\Conciliadora\\Venda. Em Home Office, conecte a VPN antes. "
+                    "A extração segue D+1. Selecione todos os dias da semana para compilação em um único CSV."
+                ),
+            ), aceitar_multiplos=True,
+        )
         st.caption(f"Pasta de origem: `{EQUALS_PASTA_REDE}`")
         if not vpn_confirmada:
             st.caption("O upload será liberado após confirmar a orientação de VPN/rede.")
 
-    # 2. RELATÓRIO SEMANAL CONSOLIDADO
+    # 2. XLSM: automático usa o resultado aprovado; manual permite selecionar a mesma planilha.
     with c2:
         st.markdown('<div class="sin-col-heading">2. Relatório Semanal Consolidado</div>', unsafe_allow_html=True)
-        st.caption("Arquivo XLSM aprovado na página Montagem Relatório Semanal.")
-        f_xlsm_mb = registrar_upload("validacao_equals", "mb_xlsm_file", st.file_uploader(
-            "Relatório Semanal Consolidado (.xlsm / .xlsx)",
-            type=["xlsm", "xlsx"],
-            key="mb_xlsm_file",
-            help=(
-                "Carregue o XLSM consolidado gerado na Montagem Relatório Semanal. "
-                "Ele reúne as vendas oficiais das adquirentes, dados dos clientes, "
-                "autorizações, bandeiras, parcelas e status. É a base de comparação "
-                "da Validação Equals; utilize o mesmo período dos CSVs Equals."
-            ),
-        ))
+        if usar_bases_montagem:
+            st.caption("XLSM final gerado e aprovado na página Montar Dados Adquirentes.")
+            xlsm_disponivel = _resumo_arquivo_equals("XLSM", f_xlsm_mb)
+        else:
+            st.caption("Selecione o mesmo XLSM aprovado na página Montar Dados Adquirentes.")
+            f_xlsm_mb = registrar_upload(
+                "validacao_equals", f"mb_manual_xlsm_{sufixo_persistencia}",
+                st.file_uploader(
+                    "Relatório Semanal Consolidado aprovado (.xlsm / .xlsx)",
+                    type=["xlsm", "xlsx"], key="mb_xlsm_file",
+                    help="Selecione o mesmo XLSM aprovado na página Montar Dados Adquirentes.",
+                ),
+            )
 
-    # 3. RELATÓRIOS DAS ADQUIRENTES PRINCIPAIS
+    # 3. ADQUIRENTES: no modo automático os mesmos arquivos da Montagem são reaproveitados.
     with c3:
         st.markdown('<div class="sin-col-heading">3. Adquirentes Principais</div>', unsafe_allow_html=True)
-        st.caption("Relatórios oficiais do mesmo período dos arquivos Equals.")
-        f_getnet_mb = registrar_upload("validacao_equals", "mb_getnet_file", st.file_uploader(
-            "Relatório GetNet — CARTÕES (.xlsx)",
-            type=["xlsx"],
-            key="mb_getnet_file",
-            help=(
-                "Relatório oficial de vendas GetNet. Acesse o portal GetNet, consulte "
-                "o período da semana e exporte o relatório CARTÕES em XLSX. "
-                "Portal: https://minhaconta.getnet.com.br/login"
-            ),
-        ))
-        st.markdown("[Acessar portal GetNet](https://minhaconta.getnet.com.br/login)")
+        if usar_bases_montagem:
+            st.caption("Reaproveitamento automático das fontes oficiais da etapa Montagem.")
+            getnet_disponivel = _resumo_arquivo_equals("GetNet", f_getnet_mb)
+            stone_disponivel = _resumo_arquivo_equals("Stone", f_stone_mb)
+            pagarme_disponivel = _resumo_arquivo_equals("Pagar.me Filiais", f_pagarme_mb)
+            fontes_faltantes = [
+                nome for nome, ok in (
+                    ("XLSM", xlsm_disponivel), ("GetNet", getnet_disponivel),
+                    ("Stone", stone_disponivel), ("Pagar.me Filiais", pagarme_disponivel),
+                ) if not ok
+            ]
+            if fontes_faltantes:
+                st.warning(
+                    "Não foi possível recuperar automaticamente: " + ", ".join(fontes_faltantes) +
+                    ". Use Limpar tudo para selecionar manualmente os arquivos."
+                )
+        else:
+            st.caption("Selecione os relatórios oficiais do mesmo período dos arquivos Equals.")
+            f_getnet_mb = registrar_upload(
+                "validacao_equals", f"mb_manual_getnet_{sufixo_persistencia}",
+                st.file_uploader(
+                    "Relatório GetNet — CARTÕES (.xlsx)", type=["xlsx"], key="mb_getnet_file",
+                    help="Relatório GetNet do mesmo período dos CSVs Equals.",
+                ),
+            )
+            st.markdown("[Acessar portal GetNet](https://minhaconta.getnet.com.br/login)")
+            f_stone_mb = registrar_upload(
+                "validacao_equals", f"mb_manual_stone_{sufixo_persistencia}",
+                st.file_uploader(
+                    "Relatório Stone — Report (.xlsx)", type=["xlsx"], key="mb_stone_file",
+                    help="Relatório Stone do mesmo período dos CSVs Equals.",
+                ),
+            )
+            st.markdown("[Acessar portal Stone](https://conta.stone.com.br/login)")
+            f_pagarme_mb = registrar_upload(
+                "validacao_equals", f"mb_manual_pagarme_{sufixo_persistencia}",
+                st.file_uploader(
+                    "Relatórios Pagar.me Filiais (.csv)", type=["csv"],
+                    accept_multiple_files=True, key="mb_pagarme_files",
+                    help="Selecione todos os CSVs das filiais Pagar.me do mesmo período.",
+                ),
+                aceitar_multiplos=True,
+            )
+            st.markdown("[Acessar portal Pagar.me](https://id.pagar.me/signin)")
 
-        f_stone_mb = registrar_upload("validacao_equals", "mb_stone_file", st.file_uploader(
-            "Relatório Stone — Report (.xlsx)",
-            type=["xlsx"],
-            key="mb_stone_file",
-            help=(
-                "Relatório oficial de vendas Stone. Acesse o portal Stone, consulte "
-                "o período da semana e exporte o relatório Report em XLSX. "
-                "Portal: https://conta.stone.com.br/login"
-            ),
-        ))
-        st.markdown("[Acessar portal Stone](https://conta.stone.com.br/login)")
-
-        f_pagarme_mb = registrar_upload("validacao_equals", "mb_pagarme_files", st.file_uploader(
-            "Relatórios Pagar.me Filiais (.csv)",
-            type=["csv"],
-            accept_multiple_files=True,
-            key="mb_pagarme_files",
-            help=(
-                "Relatórios oficiais das filiais Pagar.me. Acesse o portal, selecione "
-                "o período da semana e exporte todos os CSVs correspondentes às filiais. "
-                "Portal: https://id.pagar.me/signin"
-            ),
-        ), aceitar_multiplos=True)
-        st.markdown("[Acessar portal Pagar.me](https://id.pagar.me/signin)")
-
-    if not f_xlsm_mb:
-        try:
-            f_xlsm_mb = recuperar_upload_artefato("montagem_relatorio_xlsm")
-        except Exception:
-            f_xlsm_mb = None
     if st.button("Validar Bases e Compilar CSV Equals", type="primary", key="mb_btn_processar") or botao_retomar_etapa("validacao_equals") or consumir_reprocessamento("validacao_equals"):
         iniciar_etapa("validacao_equals", "Cruzamento dos extratos Equals com XLSM e adquirentes iniciado.")
         if not f_equals_list:
             st.error("Envie ao menos um arquivo CSV da Equals para iniciar a validação e compilação.")
             return
         if not f_xlsm_mb:
-            st.error("Para seguir a sequência, envie o XLSM gerado na página Montar Dados Adquirentes.")
+            st.error("O XLSM consolidado não está disponível. No modo automático, volte à Montagem e conclua a geração; no modo manual, selecione o XLSM aprovado.")
             return
         xlsm_etapa_anterior = st.session_state.get("montagem_dados_ultimo_resultado", {}).get("xlsm_out")
         if not xlsm_etapa_anterior:
