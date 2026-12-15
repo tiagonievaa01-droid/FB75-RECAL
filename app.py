@@ -19,6 +19,7 @@ from tratamento_divergencias import (
 )
 from fluxo_sequencial import (
     exigir_etapa, registrar_etapa, gerar_token_execucao, invalidar_fluxo_desde,
+    titulo_menu_fluxo,
 )
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
@@ -1819,6 +1820,7 @@ def pagina_montar_dados_adquirentes():
         titulo="Portal de Montagem Dados Adquirentes — XLSM",
         subtitulo="Consolidação Multi-Base (Pagar.me, PayGo, Stone e GetNet) × Base ID SAP",
     )
+    renderizar_botao_instrucoes("montar_dados")
     renderizar_resumo_operacional(
         "Envie a planilha base e a Base ID SAP, acrescente os extratos disponíveis e clique em “Processar Bases”. "
         "Depois confira os alertas e trate as divergências antes de baixar o XLSM consolidado."
@@ -2638,6 +2640,14 @@ def pagina_montar_dados_adquirentes():
                     "qtd_canc": qtd_canc,
                     "val_conf": val_conf,
                     "val_canc": val_canc,
+                    "input_token": gerar_token_execucao(
+                        f_xlsm.getvalue(), f_sap.getvalue(),
+                        [fp.getvalue() for fp in (f_pagarme or [])],
+                        f_paygo.getvalue() if f_paygo else b"",
+                        f_stone.getvalue() if f_stone else b"",
+                        f_getnet.getvalue() if f_getnet else b"",
+                        f_cp.getvalue() if f_cp else b"",
+                    ),
                     "run_token": gerar_token_execucao(
                         f_xlsm.getvalue(), f_sap.getvalue(),
                         [fp.getvalue() for fp in (f_pagarme or [])],
@@ -2795,12 +2805,29 @@ def pagina_montar_dados_adquirentes():
         else:
             st.success("Todos os registros possuem ID SAP definido. Nenhuma linha permanece com 800921.")
 
+        token_entrada_atual = (
+            gerar_token_execucao(
+                f_xlsm.getvalue(), f_sap.getvalue(),
+                [fp.getvalue() for fp in (f_pagarme or [])],
+                f_paygo.getvalue() if f_paygo else b"",
+                f_stone.getvalue() if f_stone else b"",
+                f_getnet.getvalue() if f_getnet else b"",
+                f_cp.getvalue() if f_cp else b"",
+            ) if f_xlsm and f_sap else ""
+        )
+        arquivos_atuais_processados = bool(
+            token_entrada_atual
+            and resultado_montagem.get("input_token")
+            and token_entrada_atual == resultado_montagem.get("input_token")
+        )
+
         st.download_button(
             label="⬇️ Baixar .XLSM Consolidado (Etapa 1)",
             data=resultado_montagem["xlsm_out"],
             file_name="Indicadores_SAP_x_Adquirentes_Consolidado.xlsm",
             mime="application/vnd.ms-excel.sheet.macroEnabled.12",
             key="montagem_dados_download_xlsm",
+            disabled=not arquivos_atuais_processados,
         )
 
         df_novos_final = resultado_montagem.get("df_novos", pd.DataFrame())
@@ -2810,10 +2837,13 @@ def pagina_montar_dados_adquirentes():
         qtd_divergencias_abertas = len(resultado_montagem.get("divergencias_batimento", []))
         montagem_100 = (
             bool(resultado_montagem.get("run_token"))
+            and arquivos_atuais_processados
             and not df_novos_final.empty
             and qtd_ids_800921_final == 0
             and qtd_divergencias_abertas == 0
         )
+        if not arquivos_atuais_processados:
+            st.warning("Os arquivos carregados foram alterados ou ainda não foram processados nesta execução. Clique em ‘Processar Bases e Gerar .XLSM’ novamente para validar os arquivos atuais.")
         registrar_etapa(
             "montar_dados",
             montagem_100,
@@ -2838,6 +2868,7 @@ def pagina_validacao_baixa_automatica():
         titulo="Validação de Baixa Automática",
         subtitulo="Conferência das autorizações do XLSM com as partidas do SAP FBL5N",
     )
+    renderizar_botao_instrucoes("validacao_baixa_automatica")
     renderizar_resumo_operacional(
         "Carregue o XLSM e a FBL5N, informe o período e clique em validar. Confira os registros encontrados e as divergências; ao baixar, somente linhas Creditar com autorização, data, valor e parcelas compatíveis mudarão para Baixa Automática."
     )
@@ -3361,7 +3392,7 @@ def _resolver_pagina_pasta(palavras_chave: tuple[str, ...], fallback_path: str) 
 # ==============================================================================
 pag_principal = st.Page(
     pagina_montar_dados_adquirentes,
-    title="Montar Dados Adquirentes",
+    title=titulo_menu_fluxo("montar_dados", "Montar Dados Adquirentes"),
     default=True,
 )
 pag_validacao_equals = st.Page(
@@ -3369,22 +3400,22 @@ pag_validacao_equals = st.Page(
         ("CONCILIACAO", "MULTI_BASE", "MULTI BASE", "EQUALS"),
         os.path.join("pages", "2_Conciliacao_Multi_Base.py"),
     ),
-    title="Validação Equals",
+    title=titulo_menu_fluxo("validacao_equals", "Validação Equals"),
 )
 pag_validacao_baixa = st.Page(
     pagina_validacao_baixa_automatica,
-    title="Validação de Baixa Automática",
+    title=titulo_menu_fluxo("validacao_baixa_automatica", "Validação de Baixa Automática"),
 )
 pag_fb75 = st.Page(
     "fb75_page.py",
-    title="Lançamento FB75",
+    title=titulo_menu_fluxo("fb75", "Lançamento FB75"),
 )
 pag_validacao_sap = st.Page(
     _resolver_pagina_pasta(
         ("VALIDACAO", "FBL3N", "FBL5N", "BAIXA"),
         os.path.join("pages", "3_Validacao_Baixa_FBL3N_FBL5N.py"),
     ),
-    title="Validação SAP",
+    title=titulo_menu_fluxo("validacao_sap", "Validação SAP"),
 )
 
 # Subitens do menu "Conciliação Recebíveis" em arquivos independentes
@@ -3404,11 +3435,11 @@ pag_provisao_tarifas = st.Page(
 # Subitem do menu "Recalendarização de Cartões"
 pag_validacao_recalendarizacao = st.Page(
     "validacao_recalendarizacao_page.py",
-    title="Recalendarização",
+    title=titulo_menu_fluxo("recalendarizacao", "Recalendarização"),
 )
 pag_validacao_sap_adq = st.Page(
     "Validacao_SAP_X_ADQ.py",
-    title="Validação SAP x ADQ",
+    title=titulo_menu_fluxo("validacao_sap_adq", "Validação SAP x ADQ"),
 )
 
 menus_portal = {
@@ -3442,15 +3473,8 @@ paginas_modulares = {
 if nav not in paginas_modulares:
     aplicar_tema_sin()
     st.markdown(SIN_EXTRA_CSS, unsafe_allow_html=True)
-    chave_instrucoes = {
-        pag_principal: "montar_dados",
-        pag_validacao_equals: "validacao_equals",
-        pag_validacao_baixa: "validacao_baixa_automatica",
-        pag_validacao_sap: "validacao_sap",
-    }.get(nav)
     with st.sidebar:
         renderizar_logo_sidebar(altura_px=44)
-        renderizar_botao_instrucoes(chave_instrucoes)
     renderizar_controle_usuario_sidebar()
 
 nav.run()

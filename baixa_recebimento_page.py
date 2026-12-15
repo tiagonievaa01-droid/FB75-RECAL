@@ -32,6 +32,8 @@ renderizar_cabecalho_sin(
     badge="S.I.N. Implant System • Contas a Receber",
     mostrar_stepper=False,
 )
+renderizar_botao_instrucoes("baixa_recebimento")
+
 
 st.markdown(
     """
@@ -1412,5 +1414,4 @@ renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Baixa de R
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
-    renderizar_botao_instrucoes("baixa_recebimento")
     renderizar_controle_usuario_sidebar()

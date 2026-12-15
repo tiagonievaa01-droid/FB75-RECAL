@@ -10,9 +10,11 @@ from decimal import Decimal
 import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
+from instrucoes_uso import renderizar_botao_instrucoes
 from auth_supabase import verificar_autenticacao, renderizar_controle_usuario_sidebar
 from tema_sin import aplicar_tema_sin, renderizar_cabecalho_sin, renderizar_logo_sidebar, renderizar_rodape_sin
 from tratamento_divergencias import renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento
+from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
 
 try:
     st.set_page_config(
@@ -1028,10 +1030,12 @@ def _df_to_xlsx_bytes(df: pd.DataFrame, sheet_name: str = "Divergencias") -> byt
 # RENDERIZAÇÃO DA PÁGINA — CONCILIAÇÃO MULTI-BASE (EQUALS × XLSM × ADQUIRENTES)
 # ==============================================================================
 def render_pagina_conciliacao_multibase():
+    exigir_etapa("validacao_equals")
     _render_sin_header(
         titulo="Conciliação Multi-Base — Equals × XLSM × Adquirentes",
         subtitulo="Validação cruzada (Bandeira, Parcelas, Valores, Data, Cartão, Autorização e NSU) e Compilação CSV Equals",
     )
+    renderizar_botao_instrucoes("validacao_equals")
     renderizar_resumo_operacional(
         "Envie os CSVs da Equals e as bases de comparação disponíveis. Clique em “Validar Bases” e confira as abas de "
         "transações validadas e divergências; corrija ou justifique cada pendência antes de seguir."
@@ -1078,8 +1082,13 @@ def render_pagina_conciliacao_multibase():
         if not f_equals_list:
             st.error("Envie ao menos um arquivo CSV da Equals para iniciar a validação e compilação.")
             return
-        if not f_xlsm_mb and not (f_getnet_mb or f_pagarme_mb or f_stone_mb):
-            st.error("Envie a planilha .xlsm e/ou os extratos das adquirentes (GetNet, Pagar.me Filiais, Stone) para validar.")
+        if not f_xlsm_mb:
+            st.error("Para seguir a sequência, envie o XLSM gerado na página Montar Dados Adquirentes.")
+            return
+        xlsm_etapa_anterior = st.session_state.get("montagem_dados_ultimo_resultado", {}).get("xlsm_out")
+        if xlsm_etapa_anterior and f_xlsm_mb.getvalue() != xlsm_etapa_anterior:
+            registrar_etapa("validacao_equals", False, "O XLSM enviado não corresponde ao arquivo aprovado na Montagem de Dados.", gerar_token_execucao(f_xlsm_mb.getvalue()))
+            st.error("O XLSM carregado não é o arquivo liberado pela página Montar Dados Adquirentes. Baixe novamente o XLSM consolidado aprovado e carregue-o aqui.")
             return
 
         with st.spinner("Validando Equals × .XLSM × Adquirentes e compilando arquivos CSV da Equals..."):
@@ -1326,6 +1335,13 @@ def render_pagina_conciliacao_multibase():
                 "conciliados_rows": conciliados_rows,
                 "divergencias_rows": divergencias_rows,
                 "stamp": stamp,
+                "run_token": gerar_token_execucao(
+                    [feq.getvalue() for feq in f_equals_list],
+                    f_xlsm_mb.getvalue() if f_xlsm_mb else b"",
+                    f_getnet_mb.getvalue() if f_getnet_mb else b"",
+                    [fp.getvalue() for fp in (f_pagarme_mb or [])],
+                    f_stone_mb.getvalue() if f_stone_mb else b"",
+                ),
             }
 
     resultado_mb = st.session_state.get("mb_ultimo_resultado")
@@ -1392,8 +1408,29 @@ def render_pagina_conciliacao_multibase():
                     key="mb_dl_div_xlsx",
                 )
             else:
-                st.success("Nenhuma divergência pendente. Os itens justificados foram ignorados nesta sessão.")
+                st.success("Nenhuma divergência pendente na fila de análise.")
+                st.caption("Para liberar a próxima etapa, o resultado original também precisa ter zero divergências; justificativas não alteram a conciliação.")
 
+        # A sequência só libera a etapa seguinte se o resultado original tiver
+        # zero divergências. Uma justificativa registra ciência, mas não equivale
+        # a uma conciliação 100% sem diferenças.
+        equals_100 = (
+            total_eq > 0
+            and int(resultado_mb.get("qtd_div", 0)) == 0
+            and len(conciliados_rows) == total_eq
+            and qtd_div_ativas == 0
+            and bool(resultado_mb.get("run_token"))
+        )
+        registrar_etapa(
+            "validacao_equals",
+            equals_100,
+            detalhe=("Equals, XLSM e adquirentes conciliados sem divergências." if equals_100 else f"Resultado com {resultado_mb.get('qtd_div', 0)} divergência(s) original(is)."),
+            token=resultado_mb.get("run_token"),
+        )
+        if equals_100:
+            st.success("✅ Validação Equals concluída em 100%. Validação de Baixa Automática está liberada.")
+        else:
+            st.warning("🔒 A próxima página permanece bloqueada até o reprocessamento resultar em 100% de conciliação e zero divergências.")
 
 
 # ==============================================================================

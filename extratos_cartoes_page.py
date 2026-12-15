@@ -41,6 +41,8 @@ renderizar_cabecalho_sin(
     subtitulo="Getnet · Stone · PagarMe — vendas e recebíveis no layout da planilha geral (CARTÕES DE CRÉDITO - Adquirentes)",
     mostrar_stepper=False,
 )
+renderizar_botao_instrucoes("extratos_cartoes")
+
 
 # ==============================================================================
 # ESTILOS COMPLEMENTARES DA BANDEJA DE EXTRATOS (IDENTIDADE S.I.N.)
@@ -1521,7 +1523,6 @@ if resultado:
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
-    renderizar_botao_instrucoes("extratos_cartoes")
     renderizar_controle_usuario_sidebar()
 
 renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Extratos de Cartões")

@@ -267,7 +267,7 @@ O CSV é o arquivo destinado à carga no SAP e já contém a Atribuição como t
 
 
 def renderizar_botao_instrucoes(chave_pagina: str) -> None:
-    """Adiciona o download do guia da página atual à barra lateral."""
+    """Exibe o download do manual logo abaixo do cabeçalho da página atual."""
     dados = _INSTRUCOES.get(chave_pagina)
     if not dados:
         return
@@ -278,6 +278,6 @@ def renderizar_botao_instrucoes(chave_pagina: str) -> None:
         file_name=f"Instrucoes_{dados['nome']}.txt",
         mime="text/plain; charset=utf-8",
         help=f"Baixe as instruções de uso da página: {dados['titulo']}.",
-        use_container_width=True,
+        use_container_width=False,
         key=f"download_instrucoes_{chave_pagina}",
     )

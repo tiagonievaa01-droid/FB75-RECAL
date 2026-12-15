@@ -26,6 +26,7 @@ from tratamento_divergencias import (
     renderizar_resumo_operacional, renderizar_painel_tratamento,
     obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
+from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
 
 try:
     st.set_page_config(
@@ -2530,6 +2531,7 @@ def _gerar_pdf_fallback_nativo(
 # INTERFACE PRINCIPAL DA PÁGINA (LAYOUT UNIFICADO S.I.N. PORTAL)
 # ==============================================================================
 def render_pagina_validacao_sap_adq():
+    exigir_etapa("validacao_sap_adq")
     _render_sin_header(
         titulo="Validação SAP x ADQ",
         subtitulo=(
@@ -2538,6 +2540,7 @@ def render_pagina_validacao_sap_adq():
             "valor total, parcelas/linhas e texto da adquirente."
         ),
     )
+    renderizar_botao_instrucoes("validacao_sap_adq")
     renderizar_resumo_operacional(
         "Envie FBL3N, FBL5N e os extratos das adquirentes do mesmo período. Execute a validação, confira o resumo por bandeira e trate as autorizações divergentes antes de exportar o relatório."
     )
@@ -2748,7 +2751,20 @@ def render_pagina_validacao_sap_adq():
                 auth_raw_id = _norm_text(div.get("Cod_Autorizacao", ""))
                 auth_id = "" if (not auth_raw_id or "SEM COD" in auth_raw_id) else _clean_auth(div.get("Cod_Autorizacao", ""))
                 div["__id"] = f"SAP|{div.get('Bandeira', '')}|{auth_id}"
+            resultado["_workflow_run_token"] = gerar_token_execucao(
+                f_fbl3n.getvalue(), f_fbl5n.getvalue(),
+                f_getnet.getvalue() if f_getnet else b"",
+                f_stone.getvalue() if f_stone else b"",
+                [fp.getvalue() for fp in (f_pagarme or [])],
+                correcoes_sap_adq,
+            )
             st.session_state["vsxadq_ultimo_resultado"] = resultado
+            registrar_etapa(
+                "validacao_sap_adq",
+                bool(resultado.get("tudo_100_porcento")) and len(resultado.get("divergencias", [])) == 0,
+                detalhe=("FBL3N, FBL5N e adquirentes conciliados sem divergências." if resultado.get("tudo_100_porcento") else f"{len(resultado.get('divergencias', []))} divergência(s) identificada(s)."),
+                token=resultado.get("_workflow_run_token"),
+            )
             st.session_state["vsxadq_stats_status"] = stats_status
             st.session_state["vsxadq_arquivos_info"] = {
                 "FBL3N": f_fbl3n.name,
@@ -2962,6 +2978,12 @@ def render_pagina_validacao_sap_adq():
             else:
                 st.success("Nenhuma divergência encontrada! FBL3N, FBL5N e Adquirentes estão 100% conciliados.")
 
+        sap_adq_100 = bool(resultado.get("tudo_100_porcento")) and len(resultado.get("divergencias", [])) == 0
+        if sap_adq_100:
+            st.success("✅ Fluxo de validação concluído: SAP x ADQ conciliado em 100%, sem divergências.")
+        else:
+            st.warning("A validação SAP x ADQ ainda apresenta divergências. Corrija e execute novamente para concluir o fluxo.")
+
     renderizar_rodape_sin("S.I.N. Implant System • Recalendarização • Validação SAP x ADQ (FBL3N × FBL5N)")
 
 
@@ -2993,9 +3015,5 @@ if not _executado_via_app:
     with st.sidebar:
         renderizar_logo_sidebar(altura_px=44)
     renderizar_controle_usuario_sidebar()
-
-# O botão de instruções aparece também quando esta página é chamada pelo app.py.
-with st.sidebar:
-    renderizar_botao_instrucoes("validacao_sap_adq")
 
 render_pagina_validacao_sap_adq()

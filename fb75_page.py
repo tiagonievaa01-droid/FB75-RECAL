@@ -12,6 +12,7 @@ from instrucoes_uso import renderizar_botao_instrucoes
 from tratamento_divergencias import (
     renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
+from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
 
 # No topo do fb75_page.py (junto aos imports):
 from relatorio_fb75_sin import renderizar_central_relatorios_fb75
@@ -38,6 +39,7 @@ aplicar_tema_sin()
 if not verificar_autenticacao():
     aplicar_tema_sin()
     st.stop()
+exigir_etapa("fb75")
 aplicar_tema_sin()
 
 renderizar_cabecalho_sin(
@@ -45,6 +47,7 @@ renderizar_cabecalho_sin(
     subtitulo="Cruzamento <strong>Dados_Adquirentes (.xlsm) × Extrato Operadora (.csv)</strong> com atribuição por previsão de pagamento e trava de semáforo verde",
     badge="S.I.N. Implant System • Contas a Receber",
 )
+renderizar_botao_instrucoes("fb75")
 renderizar_resumo_operacional(
     "Carregue a planilha XLSM e o CSV da operadora do mesmo período. Confira o mapeamento automático das colunas e veja quais vendas foram conciliadas; somente os itens aprovados liberam o arquivo para execução no SAP."
 )
@@ -958,7 +961,6 @@ def gerar_script_vbs(itens_prontos: list[dict], pre_editar: bool, usuario_painel
 # --- BARRA LATERAL ---
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
-    renderizar_botao_instrucoes("fb75")
     renderizar_controle_usuario_sidebar()
     aplicar_tema_sin()    
 
@@ -1012,6 +1014,16 @@ if arquivo_xlsm and not arquivo_csv:
     st.info("Carregue também o **Arquivo CSV da Operadora (.csv)** ao lado para iniciar o batimento e liberar a baixa.")
 
 if arquivo_xlsm and arquivo_csv:
+    # Exige a versão do XLSM liberada pela Validação de Baixa Automática.
+    xlsm_baixa_liberado = st.session_state.get("validacao_baixa_auto_ultimo_resultado", {}).get("xlsm_final")
+    if xlsm_baixa_liberado and arquivo_xlsm.getvalue() != xlsm_baixa_liberado:
+        registrar_etapa(
+            "fb75", False,
+            "O XLSM enviado não corresponde ao arquivo aprovado na Validação de Baixa Automática.",
+            gerar_token_execucao(arquivo_xlsm.getvalue(), arquivo_csv.getvalue()),
+        )
+        st.error("Use o XLSM atualizado baixado da página Validação de Baixa Automática. Este arquivo não corresponde ao resultado aprovado da etapa anterior.")
+        st.stop()
     # Esta página reprocessa automaticamente a cada rerun enquanto os dois
     # arquivos permanecem carregados; consome apenas o sinalizador do painel.
     consumir_reprocessamento("fb75")
@@ -1356,6 +1368,25 @@ if arquivo_xlsm and arquivo_csv:
 
     df_ok = pd.DataFrame(lote_conciliado)
     df_div = pd.DataFrame(lote_divergente)
+
+    # O FB75 só libera a etapa seguinte quando todas as linhas elegíveis
+    # estiverem conciliadas e não houver nenhuma divergência original.
+    fb75_token = gerar_token_execucao(
+        arquivo_xlsm.getvalue(), arquivo_csv.getvalue(), aba_selecionada,
+        empresa, filtro_status, apenas_confirmadas, modo_acao, mapa_contas,
+        obter_correcoes("fb75"),
+    )
+    fb75_100 = len(df_ok) > 0 and df_div.empty
+    registrar_etapa(
+        "fb75",
+        fb75_100,
+        detalhe=("Todas as linhas elegíveis foram conciliadas para FB75." if fb75_100 else f"{len(df_div)} divergência(s) em {len(df_ok) + len(df_div)} linha(s) avaliadas."),
+        token=fb75_token,
+    )
+    if fb75_100:
+        st.success("✅ Lançamento FB75 validado em 100%. A Validação SAP está liberada.")
+    else:
+        st.warning("🔒 A próxima página permanece bloqueada até todas as linhas elegíveis baterem sem divergências.")
 
     total_avaliados = len(df_ok) + len(df_div)
     if total_avaliados == 0:

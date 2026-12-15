@@ -9,6 +9,7 @@ from tema_sin import (
     renderizar_logo_sidebar,
     renderizar_rodape_sin,
 )
+from fluxo_sequencial import exigir_etapa, confirmar_recalendarizacao, invalidar_fluxo_desde
 
 try:
     st.set_page_config(
@@ -23,6 +24,7 @@ aplicar_tema_sin()
 if not verificar_autenticacao():
     aplicar_tema_sin()
     st.stop()
+exigir_etapa("recalendarizacao")
 aplicar_tema_sin()
 
 st.markdown(
@@ -49,6 +51,8 @@ renderizar_cabecalho_sin(
     badge="S.I.N. Implant System • Recalendarização de Cartões",
     mostrar_stepper=False,
 )
+renderizar_botao_instrucoes("recalendarizacao")
+
 
 # ==============================================================================
 # AUTOMAÇÃO — VALIDAÇÃO RECALENDARIZAÇÃO
@@ -192,9 +196,25 @@ def _carregar_html_recalendarizacao() -> str:
 
 components.html(_carregar_html_recalendarizacao(), height=1750, scrolling=True)
 
+# O módulo de recalendarização roda em HTML/JavaScript dentro de iframe e não
+# devolve ao Streamlit um resultado estruturado de conciliação. Por isso, a
+# liberação da próxima tela exige confirmação explícita do operador.
+fluxo_atual = st.session_state.get("sin_portal_car_fluxo_sequencial", {})
+recal_concluida = bool(fluxo_atual.get("recalendarizacao", {}).get("concluida"))
+if not recal_concluida:
+    st.info("Após executar a recalendarização no módulo acima, confirme somente quando todas as linhas estiverem processadas e sem divergências.")
+    if st.button("Confirmar recalendarização concluída em 100%", type="primary", key="recal_confirmar_fluxo"):
+        confirmar_recalendarizacao()
+        st.success("Recalendarização confirmada. Validação SAP x ADQ está liberada.")
+        st.rerun()
+else:
+    st.success("✅ Recalendarização confirmada. Validação SAP x ADQ está liberada.")
+    if st.button("Reabrir etapa de recalendarização", key="recal_reabrir_fluxo"):
+        invalidar_fluxo_desde("recalendarizacao")
+        st.rerun()
+
 renderizar_rodape_sin()
 
 with st.sidebar:
     renderizar_logo_sidebar(altura_px=44)
-    renderizar_botao_instrucoes("recalendarizacao")
     renderizar_controle_usuario_sidebar()

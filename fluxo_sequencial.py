@@ -23,7 +23,7 @@ ETAPAS_FLUXO = [
 
 _CHAVE_ESTADO = "sin_portal_car_fluxo_sequencial"
 _RESULTADOS_POR_ETAPA = {
-    "montar_dados": ["mb_ultimo_resultado", "validacao_baixa_auto_ultimo_resultado", "fb75_ultimo_resultado", "vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
+    "montar_dados": ["montagem_dados_ultimo_resultado", "mb_ultimo_resultado", "validacao_baixa_auto_ultimo_resultado", "fb75_ultimo_resultado", "vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
     "validacao_equals": ["validacao_baixa_auto_ultimo_resultado", "fb75_ultimo_resultado", "vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
     "validacao_baixa_automatica": ["fb75_ultimo_resultado", "vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
     "fb75": ["vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
@@ -110,12 +110,23 @@ def registrar_etapa(etapa: str, concluida: bool, detalhe: str = "", token: str |
         _invalidar_etapas_posteriores(etapa)
         estado = _estado()
 
-    estado[etapa] = {
+    novo_registro = {
         "concluida": bool(concluida),
         "detalhe": str(detalhe or ""),
         "token": token_novo,
     }
+    houve_alteracao = (
+        bool(anterior.get("concluida")) != bool(concluida)
+        or str(anterior.get("token") or "") != token_novo
+        or str(anterior.get("detalhe") or "") != str(detalhe or "")
+    )
+    estado[etapa] = novo_registro
     st.session_state[_CHAVE_ESTADO] = estado
+
+    # Recria o menu na mesma interação para atualizar os cadeados imediatamente.
+    # Na execução seguinte o estado já estará igual, portanto não entra em loop.
+    if houve_alteracao:
+        st.rerun()
 
 
 def etapa_liberada(etapa: str) -> bool:
@@ -125,6 +136,14 @@ def etapa_liberada(etapa: str) -> bool:
     indice = nomes.index(etapa)
     estado = _estado()
     return all(bool(estado.get(nome, {}).get("concluida")) for nome in nomes[:indice])
+
+
+def titulo_menu_fluxo(etapa: str, titulo: str) -> str:
+    """Exibe concluído, liberado ou cadeado no menu conforme o fluxo atual."""
+    registro = _estado().get(etapa, {})
+    if bool(registro.get("concluida")):
+        return f"✅ {titulo}"
+    return titulo if etapa_liberada(etapa) else f"🔒 {titulo}"
 
 
 def exigir_etapa(etapa: str) -> None:
