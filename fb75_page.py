@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import io
 import os
 import re
@@ -17,7 +18,7 @@ from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
 from historico_relatorio_semanal import periodo_semanal_mes
 from recuperacao_execucao import (
     registrar_upload, iniciar_etapa, salvar_artefato, renderizar_aviso_recuperacao,
-    recuperar_upload_artefato, recuperar_artefato, contexto_execucao, salvar_contexto_execucao, limpar_upload_persistido,
+    recuperar_upload_artefato, recuperar_artefato, contexto_execucao, salvar_contexto_execucao, limpar_upload_persistido, estado_recuperacao,
 )
 
 # No topo do fb75_page.py (junto aos imports):
@@ -432,6 +433,147 @@ def carregar_csv_inteligente(arquivo_csv) -> pd.DataFrame:
     df_csv.columns = colunas
     df_csv = df_csv.dropna(how="all")
     return df_csv
+
+
+def _ler_csv_equals_preservando_formato(arquivo_bytes: bytes):
+    """Replica a leitura da página Equals: codificação, separador e valores como texto."""
+    encoding = "utf-8-sig"
+    separador = ";"
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin1"):
+        try:
+            amostra = arquivo_bytes[:8192].decode(enc)
+            primeira = next((linha for linha in amostra.splitlines() if linha.strip()), "")
+            encoding = enc
+            separador = ";" if primeira.count(";") >= primeira.count(",") else ","
+            break
+        except Exception:
+            continue
+
+    try:
+        df = pd.read_csv(
+            io.BytesIO(arquivo_bytes), sep=separador, dtype=str,
+            keep_default_na=False, encoding=encoding,
+        )
+    except Exception:
+        df = None
+        for enc_alt in ("utf-8-sig", "cp1252", "latin1"):
+            try:
+                df = pd.read_csv(
+                    io.BytesIO(arquivo_bytes), sep=None, engine="python",
+                    dtype=str, keep_default_na=False, encoding=enc_alt,
+                )
+                encoding, separador = enc_alt, ";"
+                break
+            except Exception:
+                continue
+        if df is None:
+            raise ValueError("Não foi possível ler um dos CSVs diários Equals recuperados.")
+    if df.empty and len(df.columns) == 0:
+        raise ValueError("Um dos CSVs diários Equals não possui cabeçalho legível.")
+    return df, encoding, separador
+
+
+def _recompilar_equals_dos_uploads_salvos(arquivos_equals: list) -> tuple[str, bytes]:
+    """Reconstrói o CSV compilado com as mesmas regras da Validação Equals."""
+    partes = []
+    colunas_referencia = None
+    encoding_saida = "utf-8-sig"
+    separador_saida = ";"
+    for arquivo in arquivos_equals:
+        conteudo = arquivo.getvalue()
+        df_parte, encoding, separador = _ler_csv_equals_preservando_formato(conteudo)
+        if df_parte.empty:
+            raise ValueError(f"O arquivo {getattr(arquivo, 'name', 'CSV Equals')} está vazio ou ilegível.")
+        if colunas_referencia is None:
+            colunas_referencia = list(df_parte.columns)
+            encoding_saida, separador_saida = encoding, separador
+        elif list(df_parte.columns) != colunas_referencia:
+            if set(df_parte.columns) == set(colunas_referencia):
+                df_parte = df_parte[colunas_referencia]
+            else:
+                raise ValueError(
+                    f"O arquivo {getattr(arquivo, 'name', 'CSV Equals')} possui cabeçalhos diferentes dos demais."
+                )
+        partes.append(df_parte)
+
+    if not partes:
+        raise ValueError("Nenhum CSV diário Equals foi localizado para recompilar.")
+    df_compilado = pd.concat(partes, ignore_index=True)
+    bytes_compilados = df_compilado.to_csv(
+        index=False, sep=separador_saida, lineterminator="\r\n",
+    ).encode(encoding_saida, errors="replace")
+    agora = _agora_sao_paulo()
+    return f"Equals_Consolidado_recuperado_{agora:%Y%m%d_%H%M%S}.csv", bytes_compilados
+
+
+def _arquivo_em_memoria(nome: str, conteudo: bytes, mime: str):
+    """Cria um objeto BytesIO compatível com UploadedFile do Streamlit."""
+    return type("ArquivoMemoria", (), {
+        "name": nome, "type": mime, "size": len(conteudo),
+        "getvalue": lambda self, b=conteudo: b,
+    })()
+
+
+def _recuperar_equals_consolidado_automatico():
+    """Busca o CSV compilado e, como fallback, recompõe os CSVs Equals salvos por semana."""
+    resultado_equals = st.session_state.get("mb_ultimo_resultado", {}) or {}
+    bytes_equals = resultado_equals.get("csv_compilado_bytes")
+    if bytes_equals:
+        return _arquivo_em_memoria("Equals_Consolidado.csv", bytes_equals, "text/csv"), "resultado da Validação Equals nesta sessão"
+
+    try:
+        artefato = recuperar_artefato("equals_csv_compilado")
+        if artefato:
+            nome, conteudo = artefato
+            return _arquivo_em_memoria(nome, conteudo, "text/csv"), "artefato compilado da Validação Equals"
+    except Exception:
+        pass
+
+    # A Equals persiste os CSVs diários com chave versionada por semana e geração.
+    contexto = contexto_execucao() or {}
+    montagem = st.session_state.get("montagem_dados_ultimo_resultado", {}) or {}
+    referencia_montagem = "|".join(
+        str(montagem.get(chave) or contexto.get(chave, ""))
+        for chave in ("periodo_inicio", "periodo_fim", "semana_ref")
+    )
+    if not referencia_montagem.strip("|"):
+        referencia_montagem = "montagem_sem_referencia"
+    hash_semana = hashlib.sha1(referencia_montagem.encode("utf-8", errors="replace")).hexdigest()[:12]
+    prefixo = f"mb_equals_files_{hash_semana}_"
+
+    meta = estado_recuperacao() or {}
+    arquivos_meta = meta.get("arquivos", {}) if isinstance(meta, dict) else {}
+    chaves_semana = [
+        chave for chave in arquivos_meta
+        if str(chave).startswith(prefixo)
+    ] if isinstance(arquivos_meta, dict) else []
+
+    def numero_geracao(chave):
+        try:
+            return int(str(chave).rsplit("_", 1)[-1])
+        except Exception:
+            return -1
+
+    chaves_semana.sort(key=numero_geracao, reverse=True)
+    for chave_upload in chaves_semana:
+        try:
+            arquivos_salvos = registrar_upload(
+                "validacao_equals", chave_upload, None, aceitar_multiplos=True,
+            ) or []
+            if not arquivos_salvos:
+                continue
+            nome, conteudo = _recompilar_equals_dos_uploads_salvos(arquivos_salvos)
+            # Regrava o artefato canônico para as próximas etapas o recuperarem diretamente.
+            salvar_artefato(
+                "validacao_equals", "equals_csv_compilado", nome, conteudo, "text/csv",
+            )
+            return _arquivo_em_memoria(nome, conteudo, "text/csv"), (
+                f"CSV recomposto automaticamente dos {len(arquivos_salvos)} arquivo(s) diários Equals da semana {hash_semana}"
+            )
+        except Exception as exc:
+            st.warning(f"Não foi possível recompilar os CSVs Equals da versão {chave_upload}: {exc}")
+
+    return None, "CSV compilado e arquivos diários Equals não localizados na recuperação desta execução"
 
 
 def localizar_coluna_padrao(colunas_disponiveis: list[str], candidatos: list[str]) -> int:
@@ -1217,25 +1359,15 @@ if not manual_mode:
             except Exception:
                 arquivo_xlsm = None
     if arquivo_csv is None:
-        resultado_equals = st.session_state.get("mb_ultimo_resultado", {}) or {}
-        bytes_equals = resultado_equals.get("csv_compilado_bytes")
-        nome_equals = "Equals_Consolidado.csv"
-        if bytes_equals:
-            arquivo_csv = type("ArquivoMemoria", (), {
-                "name": nome_equals, "type": "text/csv", "size": len(bytes_equals),
-                "getvalue": lambda self, b=bytes_equals: b,
-            })()
-        else:
-            try:
-                item = recuperar_artefato("equals_csv_compilado")
-                if item:
-                    nome_equals, bytes_equals = item
-                    arquivo_csv = type("ArquivoMemoria", (), {
-                        "name": nome_equals, "type": "text/csv", "size": len(bytes_equals),
-                        "getvalue": lambda self, b=bytes_equals: b,
-                    })()
-            except Exception:
-                arquivo_csv = None
+        try:
+            arquivo_csv, origem_csv_equals = _recuperar_equals_consolidado_automatico()
+            if arquivo_csv is not None:
+                st.success(f"Arquivo Equals Consolidado recuperado: **{arquivo_csv.name}** — {origem_csv_equals}.")
+            else:
+                st.warning(f"Arquivo Equals Consolidado não localizado automaticamente: {origem_csv_equals}. Use ‘Limpar tudo desta página’ para selecionar o CSV manualmente.")
+        except Exception as exc:
+            arquivo_csv = None
+            st.warning(f"Não foi possível recuperar o Arquivo Equals Consolidado automaticamente: {exc}. Use ‘Limpar tudo desta página’ para selecionar o CSV manualmente.")
 
 if arquivo_xlsm:
     st.success(f"Relatório Semanal Consolidado disponível: **{arquivo_xlsm.name}**" + (" (upload manual)" if upload_xlsm_widget else " (recuperado automaticamente)"))
@@ -1581,12 +1713,55 @@ else:
     else:
         soma_ok = float(df_ok["valor_total_num"].sum()) if not df_ok.empty else 0.0
         total_linhas_sap = int(df_ok["qtd_parcelas"].sum()) if not df_ok.empty else 0
-        st.markdown("### Resultado do cruzamento")
+        st.markdown("### Indicadores do lote para lançamento na FB75")
         k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Vendas conciliadas", f"{len(df_ok)} / {total_avaliados}")
+        k1.metric("Vendas aprovadas", f"{len(df_ok)} / {total_avaliados}")
         k2.metric("Divergências", f"{len(df_div)}")
-        k3.metric("Valor aprovado", f"R$ {formatar_valor_brl(soma_ok)}")
-        k4.metric("Parcelas para SAP", f"{total_linhas_sap}")
+        k3.metric("Valor que será lançado", f"R$ {formatar_valor_brl(soma_ok)}")
+        k4.metric("Parcelas no robô", f"{total_linhas_sap}")
+
+        if not df_ok.empty:
+            st.markdown("#### Resumo por adquirente, bandeira e conta Razão")
+            resumo_lote = (
+                df_ok.groupby(["adquirente", "Bandeira", "conta_razao"], dropna=False)
+                .agg(
+                    Vendas=("Linha_Excel", "count"),
+                    Parcelas=("qtd_parcelas", "sum"),
+                    Valor_Total=("valor_total_num", "sum"),
+                )
+                .reset_index()
+                .rename(columns={
+                    "adquirente": "Adquirente", "Bandeira": "Bandeira",
+                    "conta_razao": "Conta Razão (FBL3N)", "Valor_Total": "Valor total (R$)",
+                })
+            )
+            resumo_lote["Valor total (R$)"] = resumo_lote["Valor total (R$)"].map(formatar_valor_brl)
+            st.dataframe(resumo_lote, use_container_width=True, hide_index=True)
+
+        if fb75_100:
+            itens_validos = [r.to_dict() for _, r in df_ok.iterrows()]
+            vbs_bytes = gerar_script_vbs(
+                itens_validos, pre_editar=modo_acao.startswith("Pré-editar"),
+                usuario_painel=usuario_portal,
+            )
+            agora_local = _agora_sao_paulo()
+            usuario_arquivo = re.sub(r"[^A-Za-z0-9_-]+", "_", usuario_portal.split("@")[0]).strip("_") or "usuario"
+            nome_vbs = f"executar_fb75_{usuario_arquivo}_{agora_local:%Y%m%d_%H%M%S}.vbs"
+            st.success("✅ Conferência concluída: 100% das vendas conciliadas, sem divergências. O robô SAP está liberado.")
+            st.download_button(
+                label=f"⬇️ BAIXAR ROBÔ SAP (VBScript) — {len(itens_validos)} vendas / {total_linhas_sap} parcelas",
+                data=vbs_bytes, file_name=nome_vbs, mime="application/octet-stream",
+                type="primary", key=f"fb75_download_vbs_{fb75_token[:12]}",
+                use_container_width=True,
+            )
+            st.caption(
+                f"Executor do portal: **{usuario_portal}** • Período: **{data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}**."
+                " O arquivo baixado contém somente as vendas e parcelas exibidas no resumo acima."
+            )
+        else:
+            st.error("🔒 DOWNLOAD BLOQUEADO: o robô só será liberado com 100% de correspondência e zero divergências.")
+            st.info("Corrija as pendências no painel abaixo e use Reprocessar validação. Justificativas não substituem a conciliação real.")
+
         aba_aprovados, aba_divergencias = st.tabs([
             f"✅ Conciliados — Prontos para SAP ({len(df_ok)})",
             f"⚠️ Divergências — Bloqueadas ({len(df_div)})",
@@ -1597,29 +1772,6 @@ else:
             else:
                 cols_ocultar = {"data_venda_dt", "parcelas_lista", "atribuicoes_lista", "textos_itens_lista", "valor_total_num", "texto"}
                 st.dataframe(df_ok[[c for c in df_ok.columns if c not in cols_ocultar]], use_container_width=True, hide_index=True)
-                expected_lancamentos_auditoria = [
-                    {"Linha_Excel": int(r["Linha_Excel"]), "Valor_Total": float(r["valor_total_num"]),
-                     "Conta_Razao": str(r["conta_razao"]), "Bandeira": str(r.get("Bandeira", "")),
-                     "Cliente_SAP": str(r["cliente_sap"]), "Referencia": str(r["referencia"])}
-                    for _, r in df_ok.iterrows()
-                ]
-                if fb75_100:
-                    itens_validos = [r.to_dict() for _, r in df_ok.iterrows()]
-                    vbs_bytes = gerar_script_vbs(
-                        itens_validos, pre_editar=modo_acao.startswith("Pré-editar"),
-                        usuario_painel=usuario_portal,
-                    )
-                    agora_local = _agora_sao_paulo()
-                    usuario_arquivo = re.sub(r"[^A-Za-z0-9_-]+", "_", usuario_portal.split("@")[0]).strip("_") or "usuario"
-                    nome_vbs = f"executar_fb75_{usuario_arquivo}_{agora_local:%Y%m%d_%H%M%S}.vbs"
-                    st.download_button(
-                        label=f"⬇️ Baixar Robô SAP Pronto ({len(itens_validos)} lançamentos conciliados)",
-                        data=vbs_bytes, file_name=nome_vbs, mime="application/octet-stream",
-                        type="primary", key=f"fb75_download_vbs_{fb75_token[:12]}",
-                    )
-                    st.caption(f"Executor do portal: **{usuario_portal}** • Período: **{data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}**. O download não comprova a contabilização; a auditoria ocorre após a execução do VBScript.")
-                else:
-                    st.info("O download do robô ficará disponível somente após corrigir as divergências e reprocessar até 100%.")
         with aba_divergencias:
             if df_div.empty:
                 st.success("Nenhuma divergência encontrada. Todas as vendas do período bateram exatamente.")
@@ -1649,11 +1801,12 @@ else:
 
 # A auditoria pós-execução recebe o log do VBScript e a evidência/exportação do Razão.
 # A captura automática da tela SAP depende de extensão específica do VBScript/SAP GUI; a página aceita os artefatos gerados localmente.
-renderizar_central_relatorios_fb75(
-    usuario_portal=usuario_portal,
-    expected_lancamentos=expected_lancamentos_auditoria,
-    arquivo_xlsm_bytes=xlsm_bytes_para_auditoria,
-    mapa_contas=mapa_contas,
-    periodo_execucao=periodo_fb75_auditoria,
-)
+with st.expander("Auditoria pós-execução SAP — FB75 × FBL3N (usar depois de executar o robô)", expanded=False):
+    renderizar_central_relatorios_fb75(
+        usuario_portal=usuario_portal,
+        expected_lancamentos=expected_lancamentos_auditoria,
+        arquivo_xlsm_bytes=xlsm_bytes_para_auditoria,
+        mapa_contas=mapa_contas,
+        periodo_execucao=periodo_fb75_auditoria,
+    )
 renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Lançamento SAP (FB75)")
