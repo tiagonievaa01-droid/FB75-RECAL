@@ -1546,14 +1546,16 @@ class AcquirerReconciler:
         card: str,
         brand: str,
         st_class: str = "",
+        nsu_candidates: list = None,
     ):
-        """PayGo: cruza GetNet e Stone por Data + Valor + Parcelas + Cartão + Bandeira.
+        """PayGo: critérios operacionais são primários; NSU é apenas desempate final.
 
-        Regra de EC da GetNet:
-          - final 773 (1426773): usar o registro GetNet;
-          - final 899 (9529899): tratar GetNet apenas como indicador de rota e usar Stone.
-        NSU e autorização de origem PayGo não participam do pareamento. A autorização
-        oficial da adquirente encontrada é a que será gravada no XLSM.
+        Data + Valor + Parcelas + Cartão + Bandeira identificam a transação.
+        O EC GetNet define a fonte oficial: final 773 -> GetNet; final 899 -> Stone.
+        O NSU/REF.HOST do PayGo é notoriamente instável e nunca substitui esses
+        critérios. Só é consultado quando mais de uma venda já passou por todos
+        os critérios operacionais, para desempatar uma única candidata.
+        A autorização gravada no XLSM vem sempre da adquirente oficial.
         """
         data_ref = format_date_br(dt_br, "")
         valor_ref = round(abs(parse_brl_float(val)), 2)
@@ -1569,6 +1571,13 @@ class AcquirerReconciler:
             or not is_supported_brand(bandeira_ref)
         ):
             return None
+
+        # Normaliza NSUs somente para uso eventual de desempate. Não são chave primária.
+        nsus_ref = []
+        for raw_nsu in (nsu_candidates or []):
+            nsu = clean_nsu10(raw_nsu)
+            if nsu and nsu not in nsus_ref:
+                nsus_ref.append(nsu)
 
         def bate_operacional(it, exigir_autorizacao=True):
             if it.get("matched"):
@@ -1594,7 +1603,6 @@ class AcquirerReconciler:
                 return False
             return True
 
-        # Linhas GetNet EC final 899 indicam que a venda deve ser procurada na Stone.
         marcadores_899 = [
             it for it in self.items
             if it.get("acq") == "GetNet"
@@ -1621,40 +1629,48 @@ class AcquirerReconciler:
             and bate_operacional(it)
         ]
 
-        # EC 899 tem precedência absoluta: usa Stone, nunca a linha GetNet como fonte final.
+        def desempatar_por_nsu(candidatos):
+            if len(candidatos) <= 1 or not nsus_ref:
+                return candidatos
+            nsu_hits = [
+                it for it in candidatos
+                if clean_nsu10(it.get("nsu") or it.get("cv", "")) in nsus_ref
+            ]
+            return nsu_hits if nsu_hits else candidatos
+
         if marcadores_899:
-            if len(marcadores_899) != 1 or len(stone_candidatos) != 1:
+            if len(marcadores_899) != 1:
                 return None
-            marcadores_899[0]["matched"] = True  # Consome o marcador/espelho do EC 899.
-            melhor = stone_candidatos[0]
+            candidatos = desempatar_por_nsu(stone_candidatos)
+            if len(candidatos) != 1:
+                return None
+            marcadores_899[0]["matched"] = True
+            melhor = candidatos[0]
             melhor["matched"] = True
+            melhor["_match_method"] = "operacional_com_nsu_desempate" if len(stone_candidatos) > 1 else "operacional"
             return melhor
 
-        # EC 773 identifica a própria GetNet. Não trocar por Stone se houver esse marcador.
         if marcadores_773:
-            if len(marcadores_773) != 1:
+            candidatos = desempatar_por_nsu(marcadores_773)
+            if len(candidatos) != 1:
                 return None
-            melhor = marcadores_773[0]
+            melhor = candidatos[0]
             melhor["matched"] = True
+            melhor["_match_method"] = "operacional_com_nsu_desempate" if len(marcadores_773) > 1 else "operacional"
             return melhor
 
-        # Sem marcador de EC disponível, tenta ambas as fontes com a mesma regra estrita.
-        # Se o PayGo trouxer adquirente explicitamente, ela desempata somente quando
-        # existe um único candidato naquela fonte; caso contrário, exige unicidade global.
         candidatos = getnet_773_candidatos + stone_candidatos
         acq_hint = norm_adquirente(acq_required) if safe_str(acq_required) else ""
         if acq_hint in ("GetNet", "Stone"):
             preferidos = [it for it in candidatos if it.get("acq") == acq_hint]
-            if len(preferidos) == 1:
-                melhor = preferidos[0]
-                melhor["matched"] = True
-                return melhor
-            if len(preferidos) > 1:
-                return None
+            if preferidos:
+                candidatos = preferidos
+        candidatos = desempatar_por_nsu(candidatos)
         if len(candidatos) != 1:
             return None
         melhor = candidatos[0]
         melhor["matched"] = True
+        melhor["_match_method"] = "operacional_com_nsu_desempate" if nsus_ref else "operacional"
         return melhor
 
     def match_pagarme_matriz_by_authorization(
@@ -1667,10 +1683,16 @@ class AcquirerReconciler:
         st_class: str = "",
         nsu_candidate: str = "",
     ):
-        """Pagar.me Matriz x Stone: exige NSU10 + autorização + data + valor + parcelas + bandeira.
+        """Pagar.me Matriz x Stone: autorização primeiro; NSU10 só no fim.
 
-        O cartão da Matriz é deliberadamente ignorado por causa da máscara própria
-        do arquivo. O número de cartão gravado no XLSM sempre vem da Stone.
+        Primeira tentativa: autorização + data + valor + parcelas + bandeira.
+        O cartão da Matriz é sempre ignorado, pois vem mascarado; o cartão gravado
+        no XLSM vem da Stone.
+
+        O NSU (10 primeiros dígitos) só é consultado se a chave primária não
+        localizar a venda ou se houver múltiplas candidatas. No fallback por NSU,
+        data, valor, parcelas, bandeira, status e autorização disponível na Stone
+        continuam sendo verificados; NSU isolado nunca aprova uma venda.
         """
         auths = []
         for raw_auth in auth_candidates or []:
@@ -1686,23 +1708,16 @@ class AcquirerReconciler:
         nsu_ref = clean_nsu10(nsu_candidate)
 
         if (
-            not auths or not nsu_ref or not data_ref or valor_ref <= 0
-            or parcelas_ref <= 0 or not is_supported_brand(bandeira_ref)
+            not data_ref or valor_ref <= 0 or parcelas_ref <= 0
+            or not is_supported_brand(bandeira_ref)
         ):
             return None
 
-        candidatos = []
+        candidatos_base = []
         for it in self.items:
             if it.get("matched") or it.get("acq") != "Stone":
                 continue
             if it.get("is_bauru_4374425") or it.get("is_bh_4374468", False) or it.get("is_terminal_teste_16292261", False):
-                continue
-            auth_cand = clean_auth(it.get("auth", ""))
-            if not auth_cand or not any(auth_cand.lstrip("0") == a.lstrip("0") for a in auths):
-                continue
-            # NSU da Pagar.me Matriz e Stone são comparados somente pelos 10 primeiros dígitos.
-            nsu_stone = clean_nsu10(it.get("nsu") or it.get("cv", ""))
-            if not nsu_stone or nsu_stone != nsu_ref:
                 continue
             if format_date_br(it.get("dt_br"), "") != data_ref:
                 continue
@@ -1717,21 +1732,49 @@ class AcquirerReconciler:
                 continue
             if st_class and it.get("status") and it.get("status") != st_class:
                 continue
-            if not clean_digits(it.get("card", "")):
+            if not clean_auth(it.get("auth", "")) or not clean_digits(it.get("card", "")):
                 continue
-            qualidade = (0 if diferenca_valor <= 0.01 else 1,)
-            candidatos.append((qualidade, it))
+            it["_match_val_diff"] = diferenca_valor
+            candidatos_base.append(it)
 
-        if not candidatos:
+        def por_nsu(candidatos):
+            if not nsu_ref:
+                return []
+            return [
+                it for it in candidatos
+                if clean_nsu10(it.get("nsu") or it.get("cv", "")) == nsu_ref
+            ]
+
+        def marcar(hit, metodo):
+            hit["matched"] = True
+            hit["_match_method"] = metodo
+            return hit
+
+        # 1) Autorização + validações operacionais são a regra principal.
+        candidatos_auth = []
+        if auths:
+            for it in candidatos_base:
+                auth_stone = clean_auth(it.get("auth", ""))
+                if any(auth_stone.lstrip("0") == a.lstrip("0") for a in auths):
+                    candidatos_auth.append(it)
+
+        if len(candidatos_auth) == 1:
+            # NSU não reprova uma chave primária única e consistente.
+            return marcar(candidatos_auth[0], "autorizacao_operacional")
+
+        if len(candidatos_auth) > 1:
+            desempate = por_nsu(candidatos_auth)
+            if len(desempate) == 1:
+                return marcar(desempate[0], "autorizacao_operacional_nsu_desempate")
             return None
-        candidatos.sort(key=lambda x: x[0])
-        melhor_qualidade = candidatos[0][0]
-        melhores = [item for qualidade, item in candidatos if qualidade == melhor_qualidade]
-        if len(melhores) != 1:
-            return None
-        melhor = melhores[0]
-        melhor["matched"] = True
-        return melhor
+
+        # 2) Último recurso: NSU10 + todos os demais critérios operacionais.
+        # Só entra aqui quando a autorização não encontrou candidato único.
+        candidatos_nsu = por_nsu(candidatos_base)
+        if len(candidatos_nsu) == 1:
+            return marcar(candidatos_nsu[0], "nsu_fallback_operacional")
+
+        return None
 
     def match_getnet_by_val_brand_card(
         self,
@@ -2760,8 +2803,9 @@ def pagina_montar_dados_adquirentes():
                 # Os índices de autorização/NSU precisam refletir os valores corrigidos.
                 reconciler.rebuild_indexes()
 
-                # PASS 1 (PayGo): cruza GetNet EC final 773 ou Stone indicada pelo EC final 899.
-                # NSU/autorização da origem PayGo não são chave. Exige Data + Valor + Parcelas + Cartão + Bandeira.
+                # PASS 1 (PayGo): Data + Valor + Parcelas + Cartão + Bandeira são primários.
+                # NSU/REF.HOST é usado somente como último desempate se houver múltiplas candidatas.
+                # EC final 773 -> GetNet; EC final 899 -> Stone.
                 for item_pg in paygo_rows:
                     item_pg["hit"] = reconciler.match_paygo_by_operational_fields(
                         acq_required=item_pg.get("acq_req", "GetNet"),
@@ -2771,9 +2815,11 @@ def pagina_montar_dados_adquirentes():
                         card=item_pg.get("cartao_pg", ""),
                         brand=item_pg.get("bandeira_pg", ""),
                         st_class=item_pg.get("st_class", ""),
+                        nsu_candidates=item_pg.get("nsu_cands", []),
                     )
 
-                # PASS 2 (Pagar.me Matriz): NSU10 + autorização + data + valor + parcelas + bandeira.
+                # PASS 2 (Pagar.me Matriz): autorização + data + valor + parcelas + bandeira são primários.
+                # NSU10 só desempata ou atua como último recurso com todos os critérios operacionais.
                 # Cartão da Matriz é ignorado por causa da máscara; o cartão oficial da Stone vai ao XLSM.
                 for item_pm in pagarme_matriz_rows:
                     item_pm["hit"] = reconciler.match_pagarme_matriz_by_authorization(
@@ -2932,7 +2978,8 @@ def pagina_montar_dados_adquirentes():
 
                 # ==========================================================
                 # ETAPA C: CONSOLIDAÇÃO PAGAR.ME MATRIZ (PLATAFORMA = 'Pagar.Me')
-                # - Stone é a única fonte de adquirente; exige NSU10 + autorização + data + valor + parcelas + bandeira.
+                # - Stone é a única fonte de adquirente; autorização + data + valor + parcelas + bandeira são primários;
+                #   NSU10 só é usado como último desempate/fallback composto.
                 # - Cartão gravado no XLSM é sempre o da Stone; ID do cliente vem da Base ID SAP.
                 # - Terminal GetNet 16292261 -> considerar como cliente 800921.
                 # ==========================================================
@@ -2951,15 +2998,15 @@ def pagina_montar_dados_adquirentes():
                             "Bandeira": norm_brand(get_row_val(r, "Card_Brand")),
                             "Valor": round(item_pm["valor"], 2),
                             "Status": item_pm["st_class"],
-                            "Motivo": "Não localizado na Stone por NSU (10 primeiros dígitos) + autorização + data + valor + parcelas + bandeira.",
+                            "Motivo": "Não localizado na Stone por autorização + data + valor + parcelas + bandeira; NSU (10 primeiros dígitos) é a última tentativa de desempate/fallback.",
                         })
                         continue
 
                     motivos_par_pm = _comparar_atributos_cruzados(
                         auth_origem=item_pm.get("auth_code", ""),
                         auth_adquirente=acq_hit.get("auth", ""),
-                        nsu_origem=item_pm.get("nsu_val", ""),  # Compara somente os 10 primeiros dígitos.
-                        nsu_adquirente=acq_hit.get("nsu", acq_hit.get("cv", "")),
+                        nsu_origem=(item_pm.get("nsu_val", "") if acq_hit.get("_match_method") in ("autorizacao_operacional_nsu_desempate", "nsu_fallback_operacional") else ""),
+                        nsu_adquirente=(acq_hit.get("nsu", acq_hit.get("cv", "")) if acq_hit.get("_match_method") in ("autorizacao_operacional_nsu_desempate", "nsu_fallback_operacional") else ""),
                         cartao_origem="",  # Número de cartão da Matriz é deliberadamente desconsiderado.
                         cartao_adquirente="",
                         data_origem=item_pm.get("dt_venda_br", ""),
