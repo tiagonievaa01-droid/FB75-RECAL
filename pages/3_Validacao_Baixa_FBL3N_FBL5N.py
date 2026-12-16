@@ -1,6 +1,8 @@
 import os
 import io
 import re
+import json
+import hashlib
 import zlib
 import math
 import inspect
@@ -27,11 +29,16 @@ from tratamento_divergencias import (
     obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
 from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
-from recuperacao_execucao import registrar_upload, iniciar_etapa, renderizar_aviso_recuperacao, botao_retomar_etapa
+from historico_relatorio_semanal import periodo_semanal_mes, hoje_sao_paulo, data_ultimo_domingo_concluido
+from recuperacao_execucao import (
+    registrar_upload, iniciar_etapa, renderizar_aviso_recuperacao, botao_retomar_etapa,
+    recuperar_pacote_check_baixas_periodo, salvar_artefato, contexto_execucao,
+    salvar_contexto_execucao,
+)
 
 try:
     st.set_page_config(
-        page_title="Validação de Baixa FBL3N × FBL5N × Adquirentes — S.I.N.",
+        page_title="CHECK DAS BAIXAS SAP (FBL3N + FBL5N) — S.I.N.",
         page_icon="favicon_sin.png",
         layout="wide",
         initial_sidebar_state="expanded",
@@ -2419,17 +2426,256 @@ def _gerar_pdf_fallback_nativo(
 # ==============================================================================
 # INTERFACE PRINCIPAL DA PÁGINA (LAYOUT UNIFICADO S.I.N. PORTAL)
 # ==============================================================================
+# =============================================================================
+# RELATÓRIOS EXECUTIVOS S.I.N. — CHECK DAS BAIXAS SAP
+# =============================================================================
+def _gerar_xlsx_check_baixas(resultado: dict, usuario: str, periodo: str) -> bytes:
+    """Gera Excel executivo, com indicadores e consolidações, sem detalhamento por autorização."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Indicadores"
+    azul_escuro, azul, cinza, branco = "0F294A", "00629D", "D8D4D7", "FFFFFF"
+    ws.merge_cells("A1:D1")
+    ws["A1"] = "S.I.N. IMPLANT SYSTEM | CHECK DAS BAIXAS SAP (FBL3N + FBL5N)"
+    ws["A1"].font = Font(name="Calibri", size=14, bold=True, color=branco)
+    ws["A1"].fill = PatternFill("solid", fgColor=azul_escuro)
+    ws.row_dimensions[1].height = 28
+    tot = resultado.get("totais", {})
+    status = "100% CONCILIADO" if resultado.get("tudo_100_porcento") and not resultado.get("divergencias") else "COM DIVERGÊNCIAS"
+    dados = [
+        ("Status da validação", status), ("Período conciliado", periodo), ("Usuário executor", usuario),
+        ("Emitido em", datetime.datetime.now().strftime("%d/%m/%Y %H:%M:%S")),
+        ("Autorizações adquirentes", int(tot.get("auth_adq", 0))),
+        ("Autorizações FBL3N", int(tot.get("auth_3n", 0))), ("Autorizações FBL5N", int(tot.get("auth_5n", 0))),
+        ("Parcelas adquirentes", int(tot.get("parc_adq", 0))), ("Linhas FBL3N", int(tot.get("parc_3n", 0))),
+        ("Linhas FBL5N", int(tot.get("parc_5n", 0))),
+        ("Valor adquirentes", float(tot.get("val_adq", 0))), ("Valor FBL3N", float(tot.get("val_3n", 0))),
+        ("Valor FBL5N", float(tot.get("val_5n", 0))), ("Valor total SAP", float(tot.get("val_sap", 0))),
+        ("Diferença SAP × adquirentes", float(tot.get("dif_sap_adq", 0))),
+        ("Quantidade de divergências", len(resultado.get("divergencias", []))),
+    ]
+    ws.append(["Indicador", "Resultado"])
+    for cell in ws[2]:
+        cell.font = Font(bold=True, color=branco)
+        cell.fill = PatternFill("solid", fgColor=azul)
+    for row in dados:
+        ws.append(list(row))
+    for row in ws.iter_rows(min_row=3, max_col=2):
+        row[0].font = Font(bold=True, color=azul_escuro)
+        if isinstance(row[1].value, (int, float)) and ("Valor" in str(row[0].value) or "Diferença" in str(row[0].value)):
+            row[1].number_format = 'R$ #,##0.00;[Red]-R$ #,##0.00'
+    ws.column_dimensions["A"].width = 34
+    ws.column_dimensions["B"].width = 42
+    ws.freeze_panes = "A3"
+
+    def add_sheet(nome, rows, cols):
+        sh = wb.create_sheet(nome)
+        sh.append([rotulo for _, rotulo, _ in cols])
+        for cell in sh[1]:
+            cell.font = Font(bold=True, color=branco)
+            cell.fill = PatternFill("solid", fgColor=azul_escuro)
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for item in rows:
+            sh.append([item.get(key, "") for key, _, _ in cols])
+        sh.freeze_panes = "A2"
+        sh.auto_filter.ref = sh.dimensions
+        for idx, (key, label, kind) in enumerate(cols, start=1):
+            vals = [len(str(label))] + [len(str(r.get(key, ""))) for r in rows[:150]]
+            sh.column_dimensions[get_column_letter(idx)].width = min(max(max(vals, default=10) + 2, 12), 28)
+            for cell in sh[get_column_letter(idx)][1:]:
+                if kind == "moeda":
+                    cell.number_format = 'R$ #,##0.00;[Red]-R$ #,##0.00'
+                elif kind == "inteiro":
+                    cell.number_format = "#,##0"
+        for row in sh.iter_rows(min_row=2):
+            for cell in row:
+                cell.border = Border(bottom=Side(style="hair", color=cinza))
+                if cell.row % 2 == 0:
+                    cell.fill = PatternFill("solid", fgColor="F3F5F8")
+
+    add_sheet("Resumo por Bandeira", resultado.get("resumo_bandeiras", []), [
+        ("Bandeira", "Bandeira", "texto"), ("Conta_FBL3N", "Conta Razão", "texto"),
+        ("Cliente_FBL5N", "Cliente FBL5N", "texto"), ("Auth_Adq", "Autorizações Adq.", "inteiro"),
+        ("Parcelas_Adq", "Parcelas Adq.", "inteiro"), ("Parcelas_FBL3N", "Linhas FBL3N", "inteiro"),
+        ("Parcelas_FBL5N", "Linhas FBL5N", "inteiro"), ("Valor_Adquirentes", "Valor Adquirentes", "moeda"),
+        ("Montante_FBL3N", "Valor FBL3N", "moeda"), ("Montante_FBL5N", "Valor FBL5N", "moeda"),
+        ("Total_SAP", "Total SAP", "moeda"), ("Status", "Status", "texto"),
+    ])
+    add_sheet("Adquirente x Bandeira", resultado.get("resumo_adq_bandeira", []), [
+        ("Adquirente", "Adquirente", "texto"), ("Bandeira", "Bandeira", "texto"),
+        ("Conta_FBL3N", "Conta Razão", "texto"), ("Cliente_FBL5N", "Cliente FBL5N", "texto"),
+        ("Qtd_Auth_Adq", "Autorizações", "inteiro"), ("Parcelas_Adq", "Parcelas Adq.", "inteiro"),
+        ("Parcelas_FBL3N", "Linhas FBL3N", "inteiro"), ("Parcelas_FBL5N", "Linhas FBL5N", "inteiro"),
+        ("Valor_Adquirente", "Valor Adquirente", "moeda"), ("Total_SAP", "Total SAP", "moeda"),
+        ("Dif_SAP_Adq", "Diferença", "moeda"), ("Status", "Status", "texto"),
+    ])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _gerar_pdf_check_baixas(resultado: dict, usuario: str, periodo: str) -> bytes:
+    """PDF executivo S.I.N. compacto, sem detalhamento por autorização."""
+    from fpdf import FPDF
+
+    class PDFCheck(FPDF):
+        def footer(self):
+            self.set_y(-9)
+            self.set_font("Arial", size=7)
+            self.set_text_color(84, 88, 96)
+            self.cell(0, 5, f"S.I.N. Implant System | Check das Baixas SAP | Página {self.page_no()}", align="C")
+
+    def safe(value):
+        return str(value if value is not None else "").encode("latin-1", errors="replace").decode("latin-1")
+
+    pdf = PDFCheck(orientation="L", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=13)
+    pdf.add_page()
+    pdf.set_fill_color(15, 41, 74)
+    pdf.rect(8, 8, 281, 22, style="F")
+    logo = os.path.join(os.path.dirname(os.path.dirname(__file__)), "s.i.n.-logo-rgb-colorido.png")
+    if os.path.isfile(logo):
+        try:
+            pdf.image(logo, x=268, y=10, w=16, h=14, keep_aspect_ratio=True)
+        except Exception:
+            pass
+    pdf.set_xy(14, 11)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Arial", style="B", size=13)
+    pdf.cell(245, 7, safe("CHECK DAS BAIXAS SAP (FBL3N + FBL5N)"), ln=1)
+    pdf.set_x(14)
+    pdf.set_font("Arial", size=8)
+    pdf.cell(245, 5, safe("S.I.N. IMPLANT SYSTEM | CONTAS A RECEBER | CONFERÊNCIA SAP × ADQUIRENTES"), ln=1)
+
+    tot = resultado.get("totais", {})
+    status = "100% CONCILIADO" if resultado.get("tudo_100_porcento") and not resultado.get("divergencias") else "COM DIVERGÊNCIAS"
+    pdf.set_y(34)
+    pdf.set_text_color(15, 41, 74)
+    pdf.set_font("Arial", style="B", size=8)
+    pdf.cell(0, 5, safe(f"Período: {periodo} | Usuário: {usuario} | Emitido: {datetime.datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"), ln=1)
+    pdf.set_text_color(21, 128, 61 if status == "100% CONCILIADO" else 0)
+    pdf.set_font("Arial", style="B", size=10)
+    pdf.cell(0, 7, safe(f"STATUS GERAL: {status}"), ln=1)
+
+    kpis = [
+        ("AUTORIZAÇÕES ADQ.", str(int(tot.get("auth_adq", 0)))),
+        ("PARCELAS ADQ.", str(int(tot.get("parc_adq", 0)))),
+        ("VALOR ADQUIRENTES", _fmt_brl(tot.get("val_adq", 0))),
+        ("TOTAL SAP (3N + 5N)", _fmt_brl(tot.get("val_sap", 0))),
+        ("DIVERGÊNCIAS", str(len(resultado.get("divergencias", [])))),
+    ]
+    y, x, card_w = pdf.get_y() + 1, 8, 55.8
+    for title, value in kpis:
+        pdf.set_xy(x, y)
+        pdf.set_fill_color(243, 245, 248)
+        pdf.set_draw_color(216, 212, 215)
+        pdf.rect(x, y, card_w, 15, style="DF")
+        pdf.set_xy(x + 2, y + 2)
+        pdf.set_text_color(84, 88, 96)
+        pdf.set_font("Arial", style="B", size=6.5)
+        pdf.cell(card_w - 4, 4, safe(title))
+        pdf.set_xy(x + 2, y + 7)
+        pdf.set_text_color(0, 98, 157)
+        pdf.set_font("Arial", style="B", size=9)
+        pdf.cell(card_w - 4, 5, safe(value))
+        x += card_w + 0.5
+
+    def add_table(title, headers, rows, widths, font=6.2):
+        pdf.ln(18 if pdf.get_y() < y + 16 else 5)
+        pdf.set_text_color(15, 41, 74)
+        pdf.set_font("Arial", style="B", size=8)
+        pdf.cell(0, 5, safe(title), ln=1)
+        pdf.set_fill_color(0, 98, 157)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Arial", style="B", size=font)
+        for head, width in zip(headers, widths):
+            pdf.cell(width, 6, safe(head), border=1, align="C", fill=True)
+        pdf.ln()
+        pdf.set_font("Arial", size=font)
+        pdf.set_text_color(35, 39, 45)
+        for idx, row in enumerate(rows):
+            if pdf.get_y() > 185:
+                pdf.add_page()
+                pdf.set_fill_color(15, 41, 74)
+                pdf.rect(8, 8, 281, 12, style="F")
+                pdf.set_xy(12, 11)
+                pdf.set_text_color(255, 255, 255)
+                pdf.set_font("Arial", style="B", size=8)
+                pdf.cell(0, 5, safe("CHECK DAS BAIXAS SAP (FBL3N + FBL5N) — CONTINUAÇÃO"), ln=1)
+                pdf.set_y(24)
+                pdf.set_fill_color(0, 98, 157)
+                pdf.set_text_color(255, 255, 255)
+                pdf.set_font("Arial", style="B", size=font)
+                for head, width in zip(headers, widths):
+                    pdf.cell(width, 6, safe(head), border=1, align="C", fill=True)
+                pdf.ln()
+                pdf.set_font("Arial", size=font)
+                pdf.set_text_color(35, 39, 45)
+            pdf.set_fill_color(243, 245, 248)
+            for value, width in zip(row, widths):
+                pdf.cell(width, 5.5, safe(value)[:max(8, int(width * 1.5))], border=1, fill=(idx % 2 == 0))
+            pdf.ln()
+
+    resumo_band = [r for r in resultado.get("resumo_bandeiras", []) if r.get("Bandeira") != "TOTAL GERAL"]
+    total_band = next((r for r in resultado.get("resumo_bandeiras", []) if r.get("Bandeira") == "TOTAL GERAL"), None)
+    if total_band:
+        resumo_band.append(total_band)
+    rows_band = [[
+        r.get("Bandeira", ""), r.get("Conta_FBL3N", ""), r.get("Cliente_FBL5N", ""),
+        str(r.get("Parcelas_Adq", 0)), str(r.get("Parcelas_FBL3N", 0)), str(r.get("Parcelas_FBL5N", 0)),
+        _fmt_brl(r.get("Valor_Adquirentes", 0)), _fmt_brl(r.get("Total_SAP", 0)), r.get("Status", ""),
+    ] for r in resumo_band]
+    add_table("FECHAMENTO POR BANDEIRA", [
+        "Bandeira", "Conta 3N", "Cliente 5N", "Parc. Adq.", "Linhas 3N", "Linhas 5N", "Valor Adq.", "Total SAP", "Status",
+    ], rows_band, [27, 23, 25, 20, 20, 20, 37, 37, 48], font=6.4)
+
+    rows_acq = [[
+        r.get("Adquirente", ""), r.get("Bandeira", ""), r.get("Conta_FBL3N", ""),
+        str(r.get("Parcelas_Adq", 0)), str(r.get("Parcelas_SAP_Total", 0)),
+        _fmt_brl(r.get("Valor_Adquirente", 0)), _fmt_brl(r.get("Total_SAP", 0)),
+        _fmt_brl(r.get("Dif_SAP_Adq", 0)), r.get("Status", ""),
+    ] for r in resultado.get("resumo_adq_bandeira", [])]
+    add_table("CONSOLIDADO POR ADQUIRENTE E BANDEIRA", [
+        "Adquirente", "Bandeira", "Conta 3N", "Parc. Adq.", "Linhas SAP", "Valor Adq.", "Total SAP", "Diferença", "Status",
+    ], rows_acq, [31, 25, 24, 22, 22, 38, 38, 32, 45], font=6.3)
+    return bytes(pdf.output(dest="S"))
+
+
+def _assinatura_arquivos_check(periodo_inicio: str, periodo_fim: str, fbl3n, fbl5n, getnet, stone, pagarme) -> str:
+    return gerar_token_execucao(
+        periodo_inicio, periodo_fim,
+        fbl3n.getvalue() if fbl3n else b"", fbl5n.getvalue() if fbl5n else b"",
+        getnet.getvalue() if getnet else b"", stone.getvalue() if stone else b"",
+        [f.getvalue() for f in (pagarme or [])],
+    )
+
+
 def render_pagina_validacao_baixa():
     exigir_etapa("validacao_sap")
+    contexto = contexto_execucao()
+    try:
+        data_ref_salva = datetime.date.fromisoformat(str(contexto.get("check_baixas_data_ref") or contexto.get("data_ref") or "")[:10])
+    except Exception:
+        data_ref_salva = data_ultimo_domingo_concluido(hoje_sao_paulo())
+
     _render_sin_header(
-        titulo="Validação de Baixa — Adquirentes × (FBL3N ⊕ FBL5N)",
-        subtitulo="Conferência 100% complementar entre <strong>Adquirentes</strong> (GetNet, Stone, Pagar.me Filiais) e <strong>SAP FBL3N / FBL5N</strong> (o que está na FBL5N não estará na FBL3N e vice-versa)",
+        titulo="CHECK DAS BAIXAS SAP (FBL3N + FBL5N)",
+        subtitulo=(
+            "Conferência complementar dos lançamentos SAP nas contas do Razão (FBL3N) e nas contas de clientes (FBL5N), "
+            "comparando as baixas registradas com os relatórios oficiais das adquirentes GetNet, Stone e Pagar.me Filiais."
+        ),
     )
     renderizar_aviso_recuperacao()
-    renderizar_botao_instrucoes("validacao_sap")
     renderizar_resumo_operacional(
-        "Envie os relatórios FBL3N e FBL5N e os extratos disponíveis das adquirentes do mesmo período. Clique em validar, revise os itens conciliados e trate as divergências antes de exportar o relatório."
+        "Selecione uma data de referência para identificar a semana. O portal recupera os relatórios SAP e das adquirentes "
+        "utilizados nas etapas anteriores; se necessário, use Limpar tudo desta página para carregar os arquivos manualmente. "
+        "Depois execute o cruzamento e gere os relatórios PDF e XLSX quando atingir 100% sem divergências."
     )
+    renderizar_botao_instrucoes("validacao_sap")
 
     with st.expander("📋 Regras de Parametrização Contábil e Filtro de Status", expanded=False):
         df_regras = pd.DataFrame([
@@ -2471,361 +2717,530 @@ def render_pagina_validacao_baixa():
             "(4) **Texto FBL3N:** Textos genéricos padrão do SAP (como `'Doc.conta do Razão Cartão de Crédito...'` ou semelhantes) são desconsiderados, priorizando **Cód. Autorização, Bandeira, Valor e Parcelas**."
         )
 
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        st.markdown('<div class="sin-col-heading">1. Relatórios SAP (FBL3N e FBL5N)</div>', unsafe_allow_html=True)
-        f_fbl3n = registrar_upload("validacao_sap", "vb_fbl3n_file", st.file_uploader(
-            "Exportação SAP FBL3N (Contas 112023, 112025, 112026, 112028)",
-            type=["xlsx", "xls", "csv"],
-            key="vb_fbl3n_file",
-        ))
-        f_fbl5n = registrar_upload("validacao_sap", "vb_fbl5n_file", st.file_uploader(
-            "Exportação SAP FBL5N (Clientes 123323, 123324, 123321, 123326)",
-            type=["xlsx", "xls", "csv"],
-            key="vb_fbl5n_file",
-        ))
 
-    with c2:
-        st.markdown('<div class="sin-col-heading">2. Adquirentes — GetNet & Stone</div>', unsafe_allow_html=True)
-        f_getnet = registrar_upload("validacao_sap", "vb_getnet_file", st.file_uploader(
-            "Extrato GetNet (CARTÕES .xlsx)",
-            type=["xlsx"],
-            key="vb_getnet_file",
-        ))
-        f_stone = registrar_upload("validacao_sap", "vb_stone_file", st.file_uploader(
-            "Extrato Stone (Report .xlsx)",
-            type=["xlsx"],
-            key="vb_stone_file",
-        ))
+    # A regra semanal é a mesma da Montagem: semanas de segunda a domingo, com primeira semana parcial.
+    data_ref = st.date_input(
+        "Data de referência da validação",
+        value=data_ref_salva,
+        format="DD/MM/YYYY",
+        key="check_baixas_data_ref",
+        help="Escolha qualquer dia do mês desejado. O portal identifica automaticamente a Semana 1, 2, 3 etc. e o intervalo correspondente.",
+    )
+    periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref)
+    periodo_inicio_txt = periodo_inicio.isoformat()
+    periodo_fim_txt = periodo_fim.isoformat()
+    periodo_key = f"{periodo_inicio_txt}_{periodo_fim_txt}"
+    periodo_label = f"Semana {semana_ref} — {periodo_inicio:%d/%m/%Y} a {periodo_fim:%d/%m/%Y}"
+    st.info(f"**Período selecionado:** {periodo_label}. O portal utiliza esse período para localizar o conjunto correto de arquivos e o histórico correspondente, sem descartar linhas dos relatórios SAP ou das adquirentes.")
 
-    with c3:
-        st.markdown('<div class="sin-col-heading">3. Adquirente — Pagar.me (Filiais)</div>', unsafe_allow_html=True)
-        f_pagarme = registrar_upload("validacao_sap", "vb_pagarme_files", st.file_uploader(
-            "Extratos Pagar.me Filiais (.csv)",
-            type=["csv"],
-            accept_multiple_files=True,
-            key="vb_pagarme_files",
-        ), aceitar_multiplos=True)
-        st.caption(
-            "📄 A exportação em **PDF** e **Word (.docx)** fica sempre habilitada após a validação — "
-            "tanto com **100% conciliado** quanto caso existam **divergências**."
-        )
+    # Persiste o período deste módulo em campos próprios, sem sobrescrever o período de origem da Montagem.
+    # Mantém um índice de todos os períodos já selecionados nesta execução para permitir histórico.
+    periodos_historicos = contexto.get("check_baixas_periodos", {})
+    periodos_historicos = dict(periodos_historicos) if isinstance(periodos_historicos, dict) else {}
+    periodos_historicos[periodo_key] = {
+        "data_ref": data_ref.isoformat(),
+        "periodo_inicio": periodo_inicio_txt,
+        "periodo_fim": periodo_fim_txt,
+        "semana_ref": int(semana_ref),
+    }
+    if (
+        contexto.get("check_baixas_data_ref") != data_ref.isoformat()
+        or contexto.get("check_baixas_periodo_inicio") != periodo_inicio_txt
+        or contexto.get("check_baixas_periodos") != periodos_historicos
+    ):
+        salvar_contexto_execucao({
+            "check_baixas_data_ref": data_ref.isoformat(),
+            "check_baixas_periodo_inicio": periodo_inicio_txt,
+            "check_baixas_periodo_fim": periodo_fim_txt,
+            "check_baixas_semana_ref": int(semana_ref),
+            "check_baixas_periodos": periodos_historicos,
+        })
 
-    if st.button("Validar Baixa (Adquirentes × [FBL3N ⊕ FBL5N])", type="primary", key="vb_btn_validar") or botao_retomar_etapa("validacao_sap") or consumir_reprocessamento("validacao_sap"):
-        iniciar_etapa("validacao_sap", "Validação dos extratos adquirentes com FBL3N e FBL5N iniciada.")
-        if not f_fbl3n or not f_fbl5n:
-            st.error("Envie os dois relatórios do SAP: **FBL3N** e **FBL5N**.")
-            return
-        if not (f_getnet or f_stone or f_pagarme):
-            st.error("Envie ao menos um extrato de adquirente (**GetNet**, **Stone** ou **Pagar.me Filiais**).")
-            return
+    # Limpeza isolada: ativa upload manual apenas nesta página, sem apagar fontes anteriores.
+    manual_mode = bool(st.session_state.get("validacao_sap_manual_mode", contexto.get("validacao_sap_manual_mode", False)))
+    upload_generation = int(st.session_state.get("validacao_sap_upload_generation", contexto.get("validacao_sap_upload_generation", 0)) or 0)
+    if not manual_mode:
+        col_clear, _ = st.columns([1.8, 5.2])
+        with col_clear:
+            if st.button("🧹 Limpar tudo desta página", key="check_baixas_limpar_tudo", use_container_width=True):
+                st.session_state["validacao_sap_manual_mode"] = True
+                st.session_state["validacao_sap_upload_generation"] = upload_generation + 1
+                for key in (
+                    "vb_ultimo_resultado", "vb_stats_status", "vb_arquivos_info",
+                    "check_baixas_sap_resultado_periodo", "check_baixas_sap_assinatura",
+                    "check_baixas_sap_historico", "check_baixas_sap_relatorio_pdf", "check_baixas_sap_relatorio_xlsx",
+                    "validacao_sap_overrides", "validacao_sap_decisoes",
+                ):
+                    st.session_state.pop(key, None)
+                salvar_contexto_execucao({
+                    "validacao_sap_manual_mode": True,
+                    "validacao_sap_upload_generation": upload_generation + 1,
+                })
+                registrar_etapa("validacao_sap", False, "Arquivos desta página foram limpos; aguardando nova validação do período selecionado.", token=periodo_key)
+                st.rerun()
+    else:
+        col_auto, _ = st.columns([2.5, 4.5])
+        with col_auto:
+            if st.button("↩ Reutilizar arquivos das etapas anteriores", key="check_baixas_reutilizar_auto", use_container_width=True):
+                st.session_state["validacao_sap_manual_mode"] = False
+                st.session_state["validacao_sap_upload_generation"] = upload_generation + 1
+                for key in (
+                    "vb_ultimo_resultado", "vb_stats_status", "vb_arquivos_info",
+                    "check_baixas_sap_resultado_periodo", "check_baixas_sap_assinatura",
+                    "check_baixas_sap_historico", "check_baixas_sap_relatorio_pdf", "check_baixas_sap_relatorio_xlsx",
+                ):
+                    st.session_state.pop(key, None)
+                salvar_contexto_execucao({
+                    "validacao_sap_manual_mode": False,
+                    "validacao_sap_upload_generation": upload_generation + 1,
+                })
+                st.rerun()
 
-        with st.spinner("Processando FBL3N, FBL5N e Adquirentes e validando 100% das chaves..."):
-            df_fbl3n_raw = _ler_planilha_sap(
-                f_fbl3n.getvalue(),
-                f_fbl3n.name,
-                keywords=["CONTA", "TEXTO", "MONTANTE", "REFERENCIA", "DATA"],
-            )
-            df_fbl5n_raw = _ler_planilha_sap(
-                f_fbl5n.getvalue(),
-                f_fbl5n.name,
-                keywords=["CLIENTE", "CONTA", "MONTANTE", "AUTORIZACAO", "DATA"],
-            )
+    # Mudou o período? Não mostrar o resultado de outra semana; carregar o histórico específico.
+    periodo_anterior = st.session_state.get("check_baixas_sap_period_key")
+    if periodo_anterior != periodo_key:
+        for key in (
+            "vb_ultimo_resultado", "vb_stats_status", "vb_arquivos_info",
+            "check_baixas_sap_resultado_periodo", "check_baixas_sap_assinatura",
+            "check_baixas_sap_historico", "check_baixas_sap_relatorio_pdf", "check_baixas_sap_relatorio_xlsx",
+        ):
+            st.session_state.pop(key, None)
+        st.session_state["check_baixas_sap_period_key"] = periodo_key
+        registrar_etapa("validacao_sap", False, f"Período alterado para {periodo_label}; aguardando a validação correspondente.", token=periodo_key)
 
-            df_getnet_raw = (
-                _fast_read_excel_xml(
-                    f_getnet.getvalue(),
-                    sheet_name="CARTÕES",
-                    sheet_idx=1,
-                    header_row=8,
-                    auto_header_keywords=["AUTORIZACAO", "COMPROVANTE DE VENDAS", "VALOR BRUTO"],
+    pacote_auto = {"arquivos": {"FBL3N": [], "FBL5N": [], "GetNet": [], "Stone": [], "Pagar.me": []}, "erro": "", "validacao_concluida": False, "validacao_token": "", "resultado_historico": None}
+    if not manual_mode:
+        cache_key = f"check_baixas_pacote_{periodo_key}"
+        if st.session_state.get("check_baixas_pacote_cache_key") != cache_key:
+            try:
+                pacote_auto = recuperar_pacote_check_baixas_periodo(periodo_inicio_txt, periodo_fim_txt)
+            except Exception as exc:
+                pacote_auto["erro"] = str(exc)
+            st.session_state[cache_key] = pacote_auto
+            st.session_state["check_baixas_pacote_cache_key"] = cache_key
+        else:
+            pacote_auto = st.session_state.get(cache_key, pacote_auto)
+
+        # Fallback da sessão ativa só é permitido quando a própria origem confirma
+        # que os uploads correntes pertencem ao período selecionado. Isso impede
+        # misturar os arquivos da semana atual com um histórico anterior.
+        contexto_origem = contexto_execucao()
+        origem_periodo_confirmada = bool(pacote_auto.get("arquivos_periodo_confirmado"))
+        if not origem_periodo_confirmada:
+            try:
+                origem_periodo_confirmada = (
+                    str(contexto_origem.get("periodo_inicio", "")) == periodo_inicio_txt
+                    and str(contexto_origem.get("periodo_fim", "")) == periodo_fim_txt
                 )
-                if f_getnet
-                else pd.DataFrame()
-            )
-            df_stone_raw = (
-                _fast_read_excel_xml(
-                    f_stone.getvalue(),
-                    sheet_name="Report",
-                    sheet_idx=1,
-                    header_row=1,
+                if not origem_periodo_confirmada and contexto_origem.get("data_ref"):
+                    data_origem = datetime.date.fromisoformat(str(contexto_origem.get("data_ref"))[:10])
+                    ini_origem, fim_origem, _ = periodo_semanal_mes(data_origem)
+                    origem_periodo_confirmada = ini_origem.isoformat() == periodo_inicio_txt and fim_origem.isoformat() == periodo_fim_txt
+            except Exception:
+                origem_periodo_confirmada = False
+        pacote_auto["arquivos_periodo_confirmado"] = origem_periodo_confirmada
+
+        def _arquivo_sessao(chaves, multiplo=False):
+            for k in chaves:
+                v = st.session_state.get(k)
+                if v:
+                    return list(v) if multiplo and isinstance(v, (list, tuple)) else ([v] if multiplo else v)
+            return [] if multiplo else None
+
+        arquivos_auto = pacote_auto.get("arquivos", {}) or {}
+        if origem_periodo_confirmada:
+            for grupo, chaves, multi in (
+                ("FBL3N", ["fb75_fbl3n_export_upload", "vb_fbl3n_file"], False),
+                ("FBL5N", ["vb_fbl5n_file"], False),
+                ("GetNet", ["montagem_upload_getnet", "vb_getnet_file"], False),
+                ("Stone", ["montagem_upload_stone", "vb_stone_file"], False),
+                ("Pagar.me", ["montagem_upload_pagarme_filiais", "vb_pagarme_files"], True),
+            ):
+                if not arquivos_auto.get(grupo):
+                    local = _arquivo_sessao(chaves, multiplo=multi)
+                    if local:
+                        arquivos_auto[grupo] = local if isinstance(local, list) else [local]
+        pacote_auto["arquivos"] = arquivos_auto
+
+    # Cada grupo mantém o mesmo conjunto de arquivos da execução histórica selecionada.
+    if manual_mode:
+        namespace = hashlib.sha256(f"{periodo_key}|{upload_generation}".encode("utf-8")).hexdigest()[:10]
+        c1, c2 = st.columns(2, gap="large")
+        with c1:
+            st.markdown('<div class="sin-col-heading">1. Relatórios SAP (FBL3N + FBL5N)</div>', unsafe_allow_html=True)
+            st.caption("Exportações SAP do mesmo período. FBL3N representa as contas do Razão; FBL5N representa as partidas dos clientes.")
+            f_fbl3n = registrar_upload("validacao_sap", f"check_baixas_manual_fbl3n_{namespace}", st.file_uploader(
+                "Exportação SAP FBL3N (.xlsx, .xls ou .csv)", type=["xlsx", "xls", "csv"],
+                key=f"check_baixas_manual_fbl3n_{namespace}",
+                help="Relatório da transação FBL3N, com as contas do Razão por bandeira, documento, referência, data e montante. Use o mesmo período escolhido no calendário.",
+            ))
+            f_fbl5n = registrar_upload("validacao_sap", f"check_baixas_manual_fbl5n_{namespace}", st.file_uploader(
+                "Exportação SAP FBL5N (.xlsx, .xls ou .csv)", type=["xlsx", "xls", "csv"],
+                key=f"check_baixas_manual_fbl5n_{namespace}",
+                help="Relatório da transação FBL5N, com as partidas dos clientes por bandeira, número de autorização, data do documento e montante.",
+            ))
+        with c2:
+            st.markdown('<div class="sin-col-heading">2. Relatórios das Adquirentes (GetNet, Stone e Pagar.me)</div>', unsafe_allow_html=True)
+            st.caption("Relatórios oficiais utilizados na Montagem Relatório Semanal, correspondentes à mesma semana.")
+            f_getnet = registrar_upload("validacao_sap", f"check_baixas_manual_getnet_{namespace}", st.file_uploader(
+                "GetNet — CARTÕES (.xlsx)", type=["xlsx"], key=f"check_baixas_manual_getnet_{namespace}",
+                help="Relatório oficial de vendas GetNet, com autorizações, bandeiras, datas, parcelas e valores.",
+            ))
+            f_stone = registrar_upload("validacao_sap", f"check_baixas_manual_stone_{namespace}", st.file_uploader(
+                "Stone — Report (.xlsx)", type=["xlsx"], key=f"check_baixas_manual_stone_{namespace}",
+                help="Relatório oficial Stone, com autorizações, bandeiras, datas, parcelas e valores.",
+            ))
+            f_pagarme = registrar_upload("validacao_sap", f"check_baixas_manual_pagarme_{namespace}", st.file_uploader(
+                "Pagar.me Filiais (.csv)", type=["csv"], accept_multiple_files=True,
+                key=f"check_baixas_manual_pagarme_{namespace}",
+                help="Arquivos CSV das filiais Pagar.me do mesmo período, contendo autorizações, bandeiras, datas, parcelas e valores.",
+            ), aceitar_multiplos=True) or []
+    else:
+        arquivos_auto = pacote_auto.get("arquivos", {}) or {}
+        f_fbl3n = (arquivos_auto.get("FBL3N") or [None])[0]
+        f_fbl5n = (arquivos_auto.get("FBL5N") or [None])[0]
+        f_getnet = (arquivos_auto.get("GetNet") or [None])[0]
+        f_stone = (arquivos_auto.get("Stone") or [None])[0]
+        f_pagarme = arquivos_auto.get("Pagar.me") or []
+        c1, c2 = st.columns(2, gap="large")
+        with c1:
+            st.markdown('<div class="sin-col-heading">1. Relatórios SAP (FBL3N + FBL5N)</div>', unsafe_allow_html=True)
+            for label, arquivo in (("FBL3N", f_fbl3n), ("FBL5N", f_fbl5n)):
+                help_text = (
+                    "Exportação do Razão SAP (FBL3N), usada para conferir as contas contábeis por bandeira, documento, autorização e valor."
+                    if label == "FBL3N" else
+                    "Exportação de clientes SAP (FBL5N), usada para conferir as partidas dos clientes por bandeira, autorização, data e valor."
                 )
-                if f_stone
-                else pd.DataFrame()
-            )
-
-            itens_adq, stats_status = _extrair_adquirentes(
-                df_getnet=df_getnet_raw,
-                df_stone=df_stone_raw,
-                pagarme_files=f_pagarme or [],
-            )
-            itens_3n = _extrair_fbl3n(df_fbl3n_raw)
-            itens_5n = _extrair_fbl5n(df_fbl5n_raw)
-
-            # Reaplica correções sobre a cópia em memória dos mesmos arquivos carregados.
-            correcoes_sap = obter_correcoes("validacao_sap")
-            campos_sap = {
-                "Autorização Adquirente": (itens_adq, "auth", "auth"),
-                "Bandeira Adquirente": (itens_adq, "bandeira", "brand"),
-                "Data da venda Adquirente": (itens_adq, "data_venda", "date"),
-                "Valor da Adquirente": (itens_adq, "valor_bruto", "value"),
-                "Parcelas Adquirente": (itens_adq, "parcelas", "int"),
-                "Autorização FBL3N": (itens_3n, "auth", "auth"),
-                "Bandeira FBL3N": (itens_3n, "bandeira", "brand"),
-                "Data Documento FBL3N": (itens_3n, "data_doc", "date"),
-                "Valor FBL3N": (itens_3n, "valor", "value"),
-                "Texto Adquirente FBL3N": (itens_3n, "adquirente_texto", "text"),
-                "Autorização FBL5N": (itens_5n, "auth", "auth"),
-                "Bandeira FBL5N": (itens_5n, "bandeira", "brand"),
-                "Data Documento FBL5N": (itens_5n, "data_doc", "date"),
-                "Valor FBL5N": (itens_5n, "valor", "value"),
-            }
-            # Congela a identidade de origem antes de corrigir autorização/bandeira,
-            # para que várias correções da mesma linha sejam aplicadas em conjunto.
-            for lista_origem in (itens_adq, itens_3n, itens_5n):
-                for item_origem in lista_origem:
-                    auth_base = _clean_auth(item_origem.get("auth", ""))
-                    item_origem["__id_correcao"] = f"SAP|{item_origem.get('bandeira', '')}|{auth_base}"
-                    item_origem["__auth_correcao"] = auth_base
-
-            for nome_campo, (lista_itens, chave_item, tipo_campo) in campos_sap.items():
-                for item in lista_itens:
-                    auth_origem = _clean_auth(item.get("auth", ""))
-                    auth_chave_original = item.get("__auth_correcao") or auth_origem
-                    id_origem = item.get("__id_correcao") or f"SAP|{item.get('bandeira', '')}|{auth_chave_original}"
-                    ajustes_origem = obter_campos_correcao("validacao_sap", id_origem)
-                    # Mantém o fallback pela autorização original para diferenças de bandeira
-                    # ou correções de autorização que alterem a chave corrente do registro.
-                    if nome_campo not in ajustes_origem and auth_chave_original:
-                        for chave_override in correcoes_sap:
-                            if str(chave_override).endswith("|" + auth_chave_original):
-                                ajustes_fallback = obter_campos_correcao("validacao_sap", str(chave_override))
-                                if nome_campo in ajustes_fallback:
-                                    ajustes_origem = ajustes_fallback
-                                    break
-                    valor_corrigido = str(ajustes_origem.get(nome_campo, "")).strip()
-                    if not valor_corrigido:
-                        continue
-                    if tipo_campo == "auth":
-                        item[chave_item] = _clean_auth(valor_corrigido)
-                    elif tipo_campo == "brand":
-                        item[chave_item] = _norm_brand(valor_corrigido)
-                    elif tipo_campo == "date":
-                        item[chave_item] = _format_date_br(valor_corrigido, "")
-                    elif tipo_campo == "value":
-                        item[chave_item] = round(abs(_parse_sap_float(valor_corrigido)), 2)
-                    elif tipo_campo == "int":
-                        item[chave_item] = max(1, _parse_int_safe(valor_corrigido, default=1))
+                with st.container(border=True):
+                    st.markdown(f"**{label}**  :information_source:")
+                    st.caption(help_text)
+                    if arquivo:
+                        st.success(f"Recuperado automaticamente: {getattr(arquivo, 'name', label)}")
                     else:
-                        item[chave_item] = valor_corrigido
+                        st.warning(f"Arquivo {label} não localizado para {periodo_label}.")
+        with c2:
+            st.markdown('<div class="sin-col-heading">2. Relatórios das Adquirentes (GetNet, Stone e Pagar.me)</div>', unsafe_allow_html=True)
+            for label, arquivos in (("GetNet", [f_getnet] if f_getnet else []), ("Stone", [f_stone] if f_stone else []), ("Pagar.me Filiais", f_pagarme)):
+                with st.container(border=True):
+                    st.markdown(f"**{label}**  :information_source:")
+                    st.caption("Relatório oficial da adquirente utilizado na Montagem Relatório Semanal, para comparar autorizações, bandeiras, datas, parcelas e montantes.")
+                    if arquivos:
+                        st.success("Recuperado automaticamente: " + ", ".join(getattr(a, "name", "arquivo") for a in arquivos))
+                    else:
+                        st.info(f"Nenhum arquivo {label} localizado nesta execução/semana.")
 
-            if not itens_adq:
-                st.error(
-                    "Nenhuma transação válida (Aprovado, Confirmada, Transação executada com sucesso ou Cancelada) "
-                    "foi encontrada nos arquivos das adquirentes enviados."
-                )
-                return
-            if not itens_3n and not itens_5n:
-                st.error(
-                    "Nenhum lançamento encontrado na FBL3N (contas 112023, 112025, 112026, 112028) "
-                    "nem na FBL5N (clientes 123323, 123324, 123321, 123326)."
-                )
-                return
+    # Verifica se o pacote histórico tem um resultado salvo e se ele corresponde aos mesmos bytes.
+    assinatura_arquivos = _assinatura_arquivos_check(periodo_inicio_txt, periodo_fim_txt, f_fbl3n, f_fbl5n, f_getnet, f_stone, f_pagarme)
+    resultado_historico_carregado = False
+    if not manual_mode and pacote_auto.get("resultado_historico"):
+        try:
+            _, conteudo_json = pacote_auto["resultado_historico"]
+            snapshot = json.loads(conteudo_json.decode("utf-8"))
+            periodo_snapshot_ok = (
+                str(snapshot.get("periodo_inicio", "")) == periodo_inicio_txt
+                and str(snapshot.get("periodo_fim", "")) == periodo_fim_txt
+            )
+            # O artefato está indexado pela chave exata do período e foi salvo junto da execução;
+            # no modo automático, ele é a fonte de histórico mesmo que os uploads atuais do mesmo
+            # registro já tenham sido substituídos por arquivos de outra semana.
+            if periodo_snapshot_ok:
+                st.session_state["vb_ultimo_resultado"] = snapshot.get("resultado")
+                st.session_state["vb_stats_status"] = snapshot.get("stats_status", {})
+                st.session_state["vb_arquivos_info"] = snapshot.get("arquivos_info", {})
+                st.session_state["check_baixas_sap_resultado_periodo"] = periodo_key
+                st.session_state["check_baixas_sap_assinatura"] = snapshot.get("assinatura_arquivos", assinatura_arquivos)
+                st.session_state["check_baixas_sap_historico"] = True
+                resultado_historico_carregado = True
+            else:
+                st.info("Há um registro histórico para esta semana, mas os arquivos disponíveis não correspondem à validação salva. Reexecute o cruzamento para confirmar o novo conjunto.")
+        except Exception as exc:
+            st.warning(f"Não foi possível abrir o resultado histórico salvo: {exc}")
 
-            resultado = _executar_validacao_baixa(
-                itens_adq=itens_adq,
-                itens_fbl3n=itens_3n,
-                itens_fbl5n=itens_5n,
-            )
-            for div in resultado.get("divergencias", []):
-                auth_raw_id = _norm_text(div.get("Cod_Autorizacao", ""))
-                auth_id = "" if (not auth_raw_id or "SEM COD" in auth_raw_id) else _clean_auth(div.get("Cod_Autorizacao", ""))
-                div["__id"] = f"SAP|{div.get('Bandeira', '')}|{auth_id}"
-            resultado["_workflow_run_token"] = gerar_token_execucao(
-                f_fbl3n.getvalue(), f_fbl5n.getvalue(),
-                f_getnet.getvalue() if f_getnet else b"",
-                f_stone.getvalue() if f_stone else b"",
-                [fp.getvalue() for fp in (f_pagarme or [])],
-                correcoes_sap,
-            )
-            st.session_state["vb_ultimo_resultado"] = resultado
-            registrar_etapa(
-                "validacao_sap",
-                bool(resultado.get("tudo_100_porcento")) and len(resultado.get("divergencias", [])) == 0,
-                detalhe=("Adquirentes, FBL3N e FBL5N conciliados sem divergências." if resultado.get("tudo_100_porcento") else f"{len(resultado.get('divergencias', []))} divergência(s) identificada(s)."),
-                token=resultado.get("_workflow_run_token"),
-            )
-            st.session_state["vb_stats_status"] = stats_status
-            st.session_state["vb_arquivos_info"] = {
-                "FBL3N": f_fbl3n.name,
-                "FBL5N": f_fbl5n.name,
-                "GetNet": f_getnet.name if f_getnet else "",
-                "Stone": f_stone.name if f_stone else "",
-                "Pagar.me": ", ".join(fp.name for fp in f_pagarme) if f_pagarme else "",
-            }
+    # Se a versão anterior registrou a etapa como concluída mas ainda não armazenava o resultado,
+    # reprocessa os mesmos arquivos uma única vez para reconstruir a visualização histórica.
+    reconstruir_historico = bool(
+        not manual_mode and not resultado_historico_carregado
+        and pacote_auto.get("validacao_concluida")
+        and f_fbl3n and f_fbl5n and (f_getnet or f_stone or f_pagarme)
+        and st.session_state.get("check_baixas_sap_reconstruido_periodo") != periodo_key
+    )
+
+    if not manual_mode:
+        if pacote_auto.get("erro") and not any((f_fbl3n, f_fbl5n, f_getnet, f_stone, f_pagarme)):
+            st.warning("Não foi possível consultar todas as execuções históricas no Supabase. " + str(pacote_auto.get("erro")))
+        elif pacote_auto.get("execucao_id"):
+            st.caption(f"Origem dos arquivos: execução histórica {pacote_auto.get('execucao_id')} • período {periodo_label}.")
+        if pacote_auto.get("validacao_concluida") and (resultado_historico_carregado or reconstruir_historico):
+            st.success("Validação anterior localizada para este período. O resultado será exibido como histórico, sem misturar arquivos de outras semanas.")
+
+    snapshot_historico_disponivel = bool(not manual_mode and pacote_auto.get("resultado_historico"))
+    origem_periodo_confirmada = bool(pacote_auto.get("arquivos_periodo_confirmado"))
+    disponivel_sap = bool(f_fbl3n and f_fbl5n)
+    disponivel_adq = bool(f_getnet or f_stone or f_pagarme)
+    pode_validar = disponivel_sap and disponivel_adq and (manual_mode or origem_periodo_confirmada)
+    if not manual_mode and not origem_periodo_confirmada and not snapshot_historico_disponivel:
+        st.warning(
+            "O portal localizou registros desta execução, mas não conseguiu confirmar que os uploads atuais pertencem à semana selecionada. "
+            "Para evitar misturar períodos, clique em Limpar tudo desta página e carregue os relatórios da semana escolhida manualmente."
+        )
+    if not pode_validar:
+        st.info("Para iniciar o cruzamento, disponibilize os dois relatórios SAP (FBL3N e FBL5N) e ao menos um relatório de adquirente. Use Limpar tudo desta página para fazer o upload manual.")
+
+    c_btn, c_status = st.columns([2.2, 4.8], gap="medium")
+    with c_btn:
+        executar_agora = st.button(
+            "Validar Baixas SAP (FBL3N + FBL5N × Adquirentes)",
+            type="primary", key="check_baixas_btn_validar", disabled=not pode_validar or resultado_historico_carregado,
+            use_container_width=True,
+        )
+    executar_agora = executar_agora or botao_retomar_etapa("validacao_sap") or consumir_reprocessamento("validacao_sap") or reconstruir_historico
+
+    if executar_agora and pode_validar:
+        iniciar_etapa("validacao_sap", f"Check das Baixas SAP iniciado para {periodo_label}.")
+        with st.spinner("Recuperando e cruzando FBL3N, FBL5N e adquirentes para o período selecionado..."):
+            try:
+                df_fbl3n_raw = _ler_planilha_sap(f_fbl3n.getvalue(), f_fbl3n.name, keywords=["CONTA", "TEXTO", "MONTANTE", "REFERENCIA", "DATA"])
+                df_fbl5n_raw = _ler_planilha_sap(f_fbl5n.getvalue(), f_fbl5n.name, keywords=["CLIENTE", "CONTA", "MONTANTE", "AUTORIZACAO", "DATA"])
+                df_getnet_raw = (
+                    _fast_read_excel_xml(f_getnet.getvalue(), sheet_name="CARTÕES", sheet_idx=1, header_row=8,
+                                         auto_header_keywords=["AUTORIZACAO", "COMPROVANTE DE VENDAS", "VALOR BRUTO"])
+                    if f_getnet else pd.DataFrame()
+                )
+                df_stone_raw = (
+                    _fast_read_excel_xml(f_stone.getvalue(), sheet_name="Report", sheet_idx=1, header_row=1)
+                    if f_stone else pd.DataFrame()
+                )
+                itens_adq, stats_status = _extrair_adquirentes(
+                    df_getnet=df_getnet_raw, df_stone=df_stone_raw, pagarme_files=f_pagarme or [],
+                )
+                itens_3n = _extrair_fbl3n(df_fbl3n_raw)
+                itens_5n = _extrair_fbl5n(df_fbl5n_raw)
+
+                correcoes_sap = obter_correcoes("validacao_sap")
+                campos_sap = {
+                    "Autorização Adquirente": (itens_adq, "auth", "auth"),
+                    "Bandeira Adquirente": (itens_adq, "bandeira", "brand"),
+                    "Data da venda Adquirente": (itens_adq, "data_venda", "date"),
+                    "Valor da Adquirente": (itens_adq, "valor_bruto", "value"),
+                    "Parcelas Adquirente": (itens_adq, "parcelas", "int"),
+                    "Autorização FBL3N": (itens_3n, "auth", "auth"),
+                    "Bandeira FBL3N": (itens_3n, "bandeira", "brand"),
+                    "Data Documento FBL3N": (itens_3n, "data_doc", "date"),
+                    "Valor FBL3N": (itens_3n, "valor", "value"),
+                    "Texto Adquirente FBL3N": (itens_3n, "adquirente_texto", "text"),
+                    "Autorização FBL5N": (itens_5n, "auth", "auth"),
+                    "Bandeira FBL5N": (itens_5n, "bandeira", "brand"),
+                    "Data Documento FBL5N": (itens_5n, "data_doc", "date"),
+                    "Valor FBL5N": (itens_5n, "valor", "value"),
+                }
+                for lista_origem in (itens_adq, itens_3n, itens_5n):
+                    for item_origem in lista_origem:
+                        auth_base = _clean_auth(item_origem.get("auth", ""))
+                        item_origem["__id_correcao"] = f"SAP|{item_origem.get('bandeira', '')}|{auth_base}"
+                        item_origem["__auth_correcao"] = auth_base
+                for nome_campo, (lista_itens, chave_item, tipo_campo) in campos_sap.items():
+                    for item in lista_itens:
+                        auth_origem = _clean_auth(item.get("auth", ""))
+                        auth_chave_original = item.get("__auth_correcao") or auth_origem
+                        id_origem = item.get("__id_correcao") or f"SAP|{item.get('bandeira', '')}|{auth_chave_original}"
+                        ajustes_origem = obter_campos_correcao("validacao_sap", id_origem)
+                        if nome_campo not in ajustes_origem and auth_chave_original:
+                            for chave_override in correcoes_sap:
+                                if str(chave_override).endswith("|" + auth_chave_original):
+                                    ajustes_fallback = obter_campos_correcao("validacao_sap", str(chave_override))
+                                    if nome_campo in ajustes_fallback:
+                                        ajustes_origem = ajustes_fallback
+                                        break
+                        valor_corrigido = str(ajustes_origem.get(nome_campo, "")).strip()
+                        if not valor_corrigido:
+                            continue
+                        if tipo_campo == "auth":
+                            item[chave_item] = _clean_auth(valor_corrigido)
+                        elif tipo_campo == "brand":
+                            item[chave_item] = _norm_brand(valor_corrigido)
+                        elif tipo_campo == "date":
+                            item[chave_item] = _format_date_br(valor_corrigido, "")
+                        elif tipo_campo == "value":
+                            item[chave_item] = round(abs(_parse_sap_float(valor_corrigido)), 2)
+                        elif tipo_campo == "int":
+                            item[chave_item] = max(1, _parse_int_safe(valor_corrigido, default=1))
+                        else:
+                            item[chave_item] = valor_corrigido
+
+                if not itens_adq:
+                    raise ValueError("Nenhuma transação válida foi encontrada nos relatórios das adquirentes selecionados.")
+                if not itens_3n and not itens_5n:
+                    raise ValueError("Nenhum lançamento SAP foi encontrado nos relatórios FBL3N/FBL5N nas contas parametrizadas.")
+
+                resultado = _executar_validacao_baixa(itens_adq, itens_3n, itens_5n)
+                for div in resultado.get("divergencias", []):
+                    auth_raw_id = _norm_text(div.get("Cod_Autorizacao", ""))
+                    auth_id = "" if (not auth_raw_id or "SEM COD" in auth_raw_id) else _clean_auth(div.get("Cod_Autorizacao", ""))
+                    div["__id"] = f"SAP|{div.get('Bandeira', '')}|{auth_id}"
+                resultado["_workflow_run_token"] = gerar_token_execucao(
+                    f_fbl3n.getvalue(), f_fbl5n.getvalue(),
+                    f_getnet.getvalue() if f_getnet else b"", f_stone.getvalue() if f_stone else b"",
+                    [fp.getvalue() for fp in (f_pagarme or [])], correcoes_sap,
+                    periodo_inicio_txt, periodo_fim_txt,
+                )
+                resultado["_periodo_inicio"] = periodo_inicio_txt
+                resultado["_periodo_fim"] = periodo_fim_txt
+                arquivos_info = {
+                    "FBL3N": f_fbl3n.name, "FBL5N": f_fbl5n.name,
+                    "GetNet": f_getnet.name if f_getnet else "", "Stone": f_stone.name if f_stone else "",
+                    "Pagar.me": ", ".join(fp.name for fp in f_pagarme) if f_pagarme else "",
+                }
+                st.session_state["vb_ultimo_resultado"] = resultado
+                st.session_state["vb_stats_status"] = stats_status
+                st.session_state["vb_arquivos_info"] = arquivos_info
+                st.session_state["check_baixas_sap_resultado_periodo"] = periodo_key
+                st.session_state["check_baixas_sap_assinatura"] = assinatura_arquivos
+                st.session_state["check_baixas_sap_historico"] = bool(reconstruir_historico)
+                st.session_state["check_baixas_sap_reconstruido_periodo"] = periodo_key if reconstruir_historico else st.session_state.get("check_baixas_sap_reconstruido_periodo")
+                contexto_atualizado = contexto_execucao()
+                periodos_salvos_atual = contexto_atualizado.get("check_baixas_periodos", {})
+                periodos_salvos_atual = dict(periodos_salvos_atual) if isinstance(periodos_salvos_atual, dict) else {}
+                registro_periodo_atual = dict(periodos_salvos_atual.get(periodo_key, {}) or {})
+                registro_periodo_atual.update({
+                    "data_ref": data_ref.isoformat(),
+                    "periodo_inicio": periodo_inicio_txt,
+                    "periodo_fim": periodo_fim_txt,
+                    "semana_ref": int(semana_ref),
+                    "workflow_token": resultado.get("_workflow_run_token", ""),
+                    "validacao_concluida": bool(resultado.get("tudo_100_porcento")) and not resultado.get("divergencias"),
+                })
+                periodos_salvos_atual[periodo_key] = registro_periodo_atual
+                salvar_contexto_execucao({"check_baixas_periodos": periodos_salvos_atual})
+                snapshot = {
+                    "schema": 1, "periodo_inicio": periodo_inicio_txt, "periodo_fim": periodo_fim_txt,
+                    "assinatura_arquivos": assinatura_arquivos, "resultado": resultado,
+                    "stats_status": stats_status, "arquivos_info": arquivos_info,
+                }
+                salvar_artefato(
+                    "validacao_sap", f"check_baixas_sap_resultado_{periodo_inicio_txt}_{periodo_fim_txt}",
+                    f"Check_Baixas_SAP_{periodo_inicio:%Y_%m}_Semana_{semana_ref}.json",
+                    json.dumps(snapshot, ensure_ascii=False, default=str).encode("utf-8"), "application/json",
+                )
+                registrar_etapa(
+                    "validacao_sap",
+                    bool(resultado.get("tudo_100_porcento")) and len(resultado.get("divergencias", [])) == 0,
+                    detalhe=(f"Check das Baixas SAP {periodo_label} concluído sem divergências." if resultado.get("tudo_100_porcento") else f"{len(resultado.get('divergencias', []))} divergência(s) identificada(s) no período {periodo_label}."),
+                    token=resultado.get("_workflow_run_token"),
+                )
+                st.session_state["check_baixas_sap_relatorio_pdf"] = None
+                st.session_state["check_baixas_sap_relatorio_xlsx"] = None
+            except Exception as exc:
+                st.error(f"Não foi possível concluir o Check das Baixas SAP: {exc}")
 
     resultado = st.session_state.get("vb_ultimo_resultado")
-    if resultado:
-        tot = resultado["totais"]
+    if resultado and st.session_state.get("check_baixas_sap_resultado_periodo") == periodo_key:
+        tot = resultado.get("totais", {})
         stats_status = st.session_state.get("vb_stats_status", {})
         arquivos_info = st.session_state.get("vb_arquivos_info", {})
-        usuario_atual = st.session_state.get("usuario_logado", "analista.cr")
-
-        if resultado["tudo_100_porcento"]:
+        usuario_atual = str(st.session_state.get("usuario_logado", "Não identificado"))
+        if st.session_state.get("check_baixas_sap_historico"):
+            st.info("📚 Resultado histórico desta semana recuperado dos arquivos e da validação anteriormente concluída.")
+        if resultado.get("tudo_100_porcento") and not resultado.get("divergencias"):
             st.markdown(
-                '<div class="sin-status-ok">'
-                "<h3>✅ VALIDAÇÃO DE BAIXA 100% CONCILIADA (ADQUIRENTES × [FBL3N ⊕ FBL5N])</h3>"
-                "<p>Todas as bandeiras, códigos de autorização, datas de venda/documento, quantidades de parcelas/linhas e montantes bateram em 100% entre Adquirentes e SAP (FBL3N + FBL5N).</p>"
-                "</div>",
+                '<div class="sin-status-ok"><h3>✅ CHECK DAS BAIXAS SAP CONCLUÍDO — 100%</h3>'
+                '<p>As adquirentes, FBL3N e FBL5N foram conciliadas conforme as regras contábeis S.I.N., sem divergências.</p></div>',
                 unsafe_allow_html=True,
             )
         else:
             st.markdown(
-                f'<div class="sin-status-warn">'
-                f"<h3>⚠️ ATENÇÃO: {len(resultado['divergencias'])} DIVERGÊNCIA(S) ENCONTRADA(S) NA VALIDAÇÃO</h3>"
-                f"<p>Revise os itens divergentes abaixo antes de concluir a baixa. Diferença Total SAP (FBL3N + FBL5N) × Adquirentes: {_fmt_brl(tot['dif_sap_adq'])}.</p>"
-                f"</div>",
+                f'<div class="sin-status-warn"><h3>⚠️ {len(resultado.get("divergencias", []))} DIVERGÊNCIA(S) IDENTIFICADA(S)</h3>'
+                f'<p>Revise os registros antes de liberar a Recalendarização. Diferença SAP × Adquirentes: {_fmt_brl(tot.get("dif_sap_adq", 0))}.</p></div>',
                 unsafe_allow_html=True,
             )
-
         if stats_status:
             q_conf = stats_status.get("confirmadas", 0)
             q_canc = stats_status.get("canceladas", 0)
             q_ign = stats_status.get("ignoradas_outros_status", 0)
-            st.info(
-                f"ℹ️ Filtro de Status Adquirentes: **{q_conf}** Aprovadas/Confirmadas/Transação aprovada com sucesso + "
-                f"**{q_canc}** Canceladas consideradas na validação"
-                + (f" ({q_ign} linha(s) fora desses status foram desconsideradas)." if q_ign > 0 else ".")
-            )
+            st.info(f"Filtro de status das adquirentes: {q_conf} aprovadas/confirmadas + {q_canc} canceladas consideradas" + (f"; {q_ign} linha(s) de outros status ignoradas." if q_ign else "."))
 
         m1, m2, m3, m4, m5 = st.columns(5, gap="small")
-        m1.metric(
-            "Autorizações (Adq / SAP)",
-            f"{tot['auth_adq']} / {tot['auth_sap']}",
-            delta=f"3N: {tot['auth_3n']} | 5N: {tot['auth_5n']}",
-            delta_color="off",
-        )
-        m2.metric(
-            "Parcelas (Adq / SAP)",
-            f"{tot['parc_adq']} / {tot['parc_sap']}",
-            delta=f"3N: {tot['parc_3n']} | 5N: {tot['parc_5n']}",
-            delta_color="off",
-        )
-        m3.metric("Total Bruto Adquirentes", _fmt_brl(tot["val_adq"]))
-        m4.metric(
-            "FBL3N + FBL5N (Separados)",
-            f"{_fmt_brl(tot['val_3n'])}",
-            delta=f"FBL5N: {_fmt_brl(tot['val_5n'])}",
-            delta_color="off",
-        )
-        m5.metric(
-            "Total SAP (3N + 5N)",
-            _fmt_brl(tot["val_sap"]),
-            delta=_fmt_brl(tot["dif_sap_adq"]) if tot["dif_sap_adq"] else "0,00",
-        )
-
-        # Exportação PDF e DOCX sempre disponível (100% conciliado ou com divergências)
-        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
-        pdf_bytes = _gerar_pdf_validacao(resultado, usuario_atual, arquivos_info)
-        docx_bytes = _gerar_docx_validacao(resultado, usuario_atual, arquivos_info)
-
-        st.markdown("### 📤 Exportar Relatório de Validação (PDF e DOCX)")
-        col_dl1, col_dl2 = st.columns(2)
-        with col_dl1:
-            st.download_button(
-                label=(
-                    "📄 Exportar Relatório Completo em PDF (.pdf)"
-                    if resultado["tudo_100_porcento"]
-                    else f"📄 Exportar Relatório com Divergências ({len(resultado['divergencias'])}) em PDF (.pdf)"
-                ),
-                data=pdf_bytes,
-                file_name=f"Validacao_Baixa_FBL3N_FBL5N_{stamp}.pdf",
-                mime="application/pdf",
-                type="primary",
-                use_container_width=True,
-                key="vb_dl_pdf",
-            )
-        with col_dl2:
-            st.download_button(
-                label="📝 Exportar Relatório Completo em Word (.docx)",
-                data=docx_bytes,
-                file_name=f"Validacao_Baixa_FBL3N_FBL5N_{stamp}.docx",
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                type="primary",
-                use_container_width=True,
-                key="vb_dl_docx",
-            )
+        m1.metric("Autorizações (Adq. / SAP)", f"{tot.get('auth_adq', 0)} / {tot.get('auth_sap', 0)}", delta=f"FBL3N: {tot.get('auth_3n', 0)} | FBL5N: {tot.get('auth_5n', 0)}", delta_color="off")
+        m2.metric("Parcelas (Adq. / SAP)", f"{tot.get('parc_adq', 0)} / {tot.get('parc_sap', 0)}", delta=f"FBL3N: {tot.get('parc_3n', 0)} | FBL5N: {tot.get('parc_5n', 0)}", delta_color="off")
+        m3.metric("Total Adquirentes", _fmt_brl(tot.get("val_adq", 0)))
+        m4.metric("Total FBL3N", _fmt_brl(tot.get("val_3n", 0)))
+        m5.metric("Total SAP (3N + 5N)", _fmt_brl(tot.get("val_sap", 0)), delta=_fmt_brl(tot.get("dif_sap_adq", 0)), delta_color="off")
 
         tab_resumo, tab_ok, tab_div = st.tabs([
-            "📊 Fechamento por Bandeira & Adquirente",
-            f"✅ Conciliados 100% ({len(resultado['conciliados'])})",
-            f"⚠️ Divergências ({len(resultado['divergencias'])})",
+            "📊 Resumo por Bandeira e Adquirente",
+            f"✅ Conciliados ({len(resultado.get('conciliados', []))})",
+            f"⚠️ Divergências ({len(resultado.get('divergencias', []))})",
         ])
-
         with tab_resumo:
-            st.markdown("#### Fechamento Total por Bandeira (Adquirentes × [FBL3N ⊕ FBL5N])")
-            df_res_band = pd.DataFrame(resultado["resumo_bandeiras"])
-            st.dataframe(df_res_band, use_container_width=True, hide_index=True)
-
-            if resultado["resumo_adq_bandeira"]:
-                st.markdown("#### Quebra por Adquirente × Bandeira (GetNet, Stone, Pagar.me Filiais)")
-                df_res_acq = pd.DataFrame(resultado["resumo_adq_bandeira"])
-                st.dataframe(df_res_acq, use_container_width=True, hide_index=True)
-
+            st.markdown("#### Fechamento consolidado por bandeira")
+            if resultado.get("resumo_bandeiras"):
+                st.dataframe(pd.DataFrame(resultado["resumo_bandeiras"]), use_container_width=True, hide_index=True)
+            if resultado.get("resumo_adq_bandeira"):
+                st.markdown("#### Quebra por adquirente × bandeira")
+                st.dataframe(pd.DataFrame(resultado["resumo_adq_bandeira"]), use_container_width=True, hide_index=True)
         with tab_ok:
-            if resultado["conciliados"]:
+            if resultado.get("conciliados"):
                 st.dataframe(pd.DataFrame(resultado["conciliados"]), use_container_width=True, hide_index=True)
             else:
-                st.info("Nenhum código de autorização 100% conciliado ainda.")
-
+                st.info("Nenhuma autorização conciliada.")
         with tab_div:
-            if resultado["divergencias"]:
-                pdf_div_bytes = _gerar_pdf_validacao(
-                    resultado,
-                    usuario_atual,
-                    arquivos_info,
-                    apenas_divergencias=True,
-                )
-                st.download_button(
-                    label=f"📄 Exportar Divergências ({len(resultado['divergencias'])}) em PDF (.pdf)",
-                    data=pdf_div_bytes,
-                    file_name=f"Divergencias_Validacao_FBL3N_FBL5N_{stamp}.pdf",
-                    mime="application/pdf",
-                    type="primary",
-                    key="vb_dl_pdf_div",
-                )
-                df_div_sap = pd.DataFrame(resultado["divergencias"])
-                df_div_pendentes = renderizar_painel_tratamento(
-                    df_div_sap,
-                    chave_pagina="validacao_sap",
+            if resultado.get("divergencias"):
+                df_div = pd.DataFrame(resultado["divergencias"])
+                df_pendentes = renderizar_painel_tratamento(
+                    df_div, chave_pagina="validacao_sap",
                     campos_corrigiveis=lambda row: [
                         "Autorização Adquirente", "Bandeira Adquirente", "Data da venda Adquirente",
-                        "Valor da Adquirente", "Parcelas Adquirente", "Autorização FBL3N",
-                        "Bandeira FBL3N", "Data Documento FBL3N", "Valor FBL3N",
-                        "Texto Adquirente FBL3N", "Autorização FBL5N", "Bandeira FBL5N",
-                        "Data Documento FBL5N", "Valor FBL5N",
+                        "Valor da Adquirente", "Parcelas Adquirente", "Autorização FBL3N", "Bandeira FBL3N",
+                        "Data Documento FBL3N", "Valor FBL3N", "Texto Adquirente FBL3N",
+                        "Autorização FBL5N", "Bandeira FBL5N", "Data Documento FBL5N", "Valor FBL5N",
                     ] if (_clean_auth(row.get("Cod_Autorizacao", "")) and "SEM COD" not in _norm_text(row.get("Cod_Autorizacao", ""))) else [],
                     colunas_resumo=["Bandeira", "Cod_Autorizacao", "Base_SAP", "Motivo_Divergencia"],
                 )
-                if df_div_pendentes.empty:
-                    st.success("Todas as divergências foram justificadas e retiradas das pendências.")
+                if df_pendentes.empty:
+                    st.success("Todas as divergências foram justificadas e retiradas das pendências. Reprocesse para confirmar o resultado final.")
                 else:
-                    st.dataframe(df_div_pendentes.drop(columns=[c for c in df_div_pendentes.columns if c.startswith("__")], errors="ignore"), use_container_width=True, hide_index=True)
+                    st.dataframe(df_pendentes.drop(columns=[c for c in df_pendentes.columns if c.startswith("__")], errors="ignore"), use_container_width=True, hide_index=True)
             else:
-                st.success("Nenhuma divergência encontrada! FBL3N, FBL5N e Adquirentes estão 100% conciliados.")
+                st.success("Nenhuma divergência encontrada. FBL3N, FBL5N e adquirentes estão conciliados.")
 
         sap_100 = bool(resultado.get("tudo_100_porcento")) and len(resultado.get("divergencias", [])) == 0
         if sap_100:
-            st.success("✅ Validação SAP concluída em 100%. Recalendarização está liberada.")
+            registrar_etapa(
+                "validacao_sap", True,
+                detalhe=f"Check das Baixas SAP {periodo_label} concluído sem divergências.",
+                token=resultado.get("_workflow_run_token") or periodo_key,
+            )
+            st.success("✅ Validação SAP concluída em 100%. A próxima etapa — Recalendarização — está liberada.")
+            st.markdown("### Relatórios do Check das Baixas SAP")
+            if st.button("📊 Gerar Relatório (PDF + XLSX)", type="primary", key=f"check_baixas_gerar_relatorio_{periodo_key}"):
+                try:
+                    user_safe = usuario_atual
+                    periodo_texto = periodo_label
+                    pdf_bytes = _gerar_pdf_check_baixas(resultado, user_safe, periodo_texto)
+                    xlsx_bytes = _gerar_xlsx_check_baixas(resultado, user_safe, periodo_texto)
+                    st.session_state["check_baixas_sap_relatorio_pdf"] = pdf_bytes
+                    st.session_state["check_baixas_sap_relatorio_xlsx"] = xlsx_bytes
+                except Exception as exc:
+                    st.error(f"Falha ao gerar os relatórios: {exc}")
+            pdf_bytes = st.session_state.get("check_baixas_sap_relatorio_pdf")
+            xlsx_bytes = st.session_state.get("check_baixas_sap_relatorio_xlsx")
+            if pdf_bytes and xlsx_bytes:
+                dl1, dl2 = st.columns(2)
+                with dl1:
+                    st.download_button("📄 Baixar relatório PDF S.I.N.", data=pdf_bytes, file_name=f"Check_Baixas_SAP_{periodo_inicio:%Y_%m}_Semana_{semana_ref}.pdf", mime="application/pdf", key=f"check_baixas_dl_pdf_{periodo_key}", use_container_width=True)
+                with dl2:
+                    st.download_button("📊 Baixar relatório Excel (.xlsx)", data=xlsx_bytes, file_name=f"Check_Baixas_SAP_{periodo_inicio:%Y_%m}_Semana_{semana_ref}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key=f"check_baixas_dl_xlsx_{periodo_key}", use_container_width=True)
         else:
-            st.warning("🔒 Recalendarização permanece bloqueada até a validação SAP atingir 100% sem divergências.")
+            registrar_etapa("validacao_sap", False, f"Check das Baixas SAP {periodo_label} possui divergências.", token=resultado.get("_workflow_run_token") or periodo_key)
+            st.warning("🔒 Recalendarização permanece bloqueada até alcançar 100% de conciliação e zero divergências.")
 
-    renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa (FBL3N × FBL5N)")
+    elif pode_validar and resultado_historico_carregado:
+        st.success("Histórico desta semana carregado. Os indicadores e relatórios estão disponíveis acima.")
+    elif pode_validar and not resultado:
+        st.caption("Arquivos disponíveis. Clique em Validar Baixas SAP para iniciar o cruzamento do período selecionado.")
+
+    renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Check das Baixas SAP (FBL3N + FBL5N)")
 
 
-# ==============================================================================
-# AUTENTICAÇÃO E CONTROLE LATERAL (PADRÃO UNIFICADO S.I.N. PORTAL)
-# ==============================================================================
 def _esta_autenticado() -> bool:
     auth_ret = verificar_autenticacao()
     if auth_ret is True:

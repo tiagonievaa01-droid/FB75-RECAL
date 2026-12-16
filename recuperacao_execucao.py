@@ -551,6 +551,263 @@ def recuperar_upload_artefato(chave: str):
     return ArquivoRecuperado(nome, conteudo, mimetypes.guess_type(nome)[0] or "application/octet-stream")
 
 
+def recuperar_pacote_check_baixas_periodo(periodo_inicio: str, periodo_fim: str) -> dict[str, Any]:
+    """Recupera, de uma única execução histórica do usuário, os arquivos do Check das Baixas SAP.
+
+    A busca usa os períodos gravados na Montagem Relatório Semanal e também o período
+    salvo manualmente nesta página. Nunca combina arquivos de execuções distintas.
+    """
+    usuario = _usuario_atual()
+    vazio = {
+        "arquivos": {"FBL3N": [], "FBL5N": [], "GetNet": [], "Stone": [], "Pagar.me": []},
+        "execucao_id": "", "status_execucao": "", "validacao_concluida": False,
+        "validacao_token": "", "resultado_historico": None,
+        "arquivos_periodo_confirmado": False, "erro": "",
+    }
+    if not usuario:
+        vazio["erro"] = "Usuário autenticado não identificado."
+        return vazio
+
+    def _normalizar_lista(valor):
+        if isinstance(valor, list):
+            return valor
+        return [valor] if valor else []
+
+    def _arquivos_desta_origem_sao_do_periodo(contexto: dict) -> bool:
+        """Confirma que os uploads correntes desta execução pertencem ao período escolhido.
+
+        O índice check_baixas_periodos pode conter várias semanas, mas os uploads
+        correntes podem ter sido substituídos. Para reprocessar sem snapshot, só
+        confiamos no período de origem da Montagem/execução atual.
+        """
+        pares_origem = ((contexto.get("periodo_inicio"), contexto.get("periodo_fim")),)
+        if any(str(a or "") == periodo_inicio and str(b or "") == periodo_fim for a, b in pares_origem):
+            return True
+        data_ref_origem = contexto.get("data_ref")
+        if data_ref_origem:
+            try:
+                import datetime as _dt
+                from historico_relatorio_semanal import periodo_semanal_mes
+                inicio, fim, _ = periodo_semanal_mes(_dt.date.fromisoformat(str(data_ref_origem)[:10]))
+                return inicio.isoformat() == periodo_inicio and fim.isoformat() == periodo_fim
+            except Exception:
+                return False
+        return False
+
+    def _periodo_confere(contexto: dict) -> bool:
+        pares = (
+            (contexto.get("periodo_inicio"), contexto.get("periodo_fim")),
+            (contexto.get("check_baixas_periodo_inicio"), contexto.get("check_baixas_periodo_fim")),
+        )
+        contexto_periodo_exato = any(str(a or "") == periodo_inicio and str(b or "") == periodo_fim for a, b in pares)
+        periodos_salvos = contexto.get("check_baixas_periodos")
+        registro_periodo_exato = None
+        if isinstance(periodos_salvos, dict):
+            for registro_periodo in periodos_salvos.values():
+                if not isinstance(registro_periodo, dict):
+                    continue
+                if (
+                    str(registro_periodo.get("periodo_inicio", "")) == periodo_inicio
+                    and str(registro_periodo.get("periodo_fim", "")) == periodo_fim
+                ):
+                    registro_periodo_exato = registro_periodo
+                    break
+        if contexto_periodo_exato or registro_periodo_exato:
+            return True
+        data_ref = contexto.get("data_ref")
+        if data_ref:
+            try:
+                import datetime as _dt
+                from historico_relatorio_semanal import periodo_semanal_mes
+                inicio, fim, _ = periodo_semanal_mes(_dt.date.fromisoformat(str(data_ref)[:10]))
+                return inicio.isoformat() == periodo_inicio and fim.isoformat() == periodo_fim
+            except Exception:
+                return False
+        return False
+
+    try:
+        base_url, key = _config_supabase()
+        response = requests.get(
+            _url_rest(base_url),
+            headers=_headers_json(key),
+            params={
+                "select": "execucao_id,usuario,status,estado,arquivos,artefatos,atualizado_em,criado_em",
+                "usuario": f"eq.{usuario}",
+                "order": "atualizado_em.desc",
+                "limit": "500",
+            },
+            timeout=35,
+        )
+        if not response.ok:
+            raise RuntimeError(f"Consulta ao histórico das execuções falhou (HTTP {response.status_code}).")
+        payload = response.json()
+        registros = payload if isinstance(payload, list) else []
+    except Exception as exc:
+        vazio["erro"] = str(exc)
+        # Ainda tenta a execução atual em memória, sem inventar uma busca histórica.
+        meta_atual = estado_recuperacao()
+        registros = [meta_atual] if meta_atual else []
+
+    specs = {
+        "FBL3N": {
+            "exact": ["fb75_fbl3n_export_upload", "vb_fbl3n_file"],
+            "prefix": ["check_baixas_manual_fbl3n_"],
+        },
+        "FBL5N": {
+            "exact": ["vb_fbl5n_file"],
+            "prefix": ["baixa_auto_fbl5n_", "check_baixas_manual_fbl5n_"],
+            "prefix_first": True,
+        },
+        "GetNet": {
+            "exact": ["montagem_upload_getnet", "vb_getnet_file"],
+            "prefix": ["check_baixas_manual_getnet_"],
+        },
+        "Stone": {
+            "exact": ["montagem_upload_stone", "vb_stone_file"],
+            "prefix": ["check_baixas_manual_stone_"],
+        },
+        "Pagar.me": {
+            "exact": ["montagem_upload_pagarme_filiais", "vb_pagarme_files"],
+            "prefix": ["check_baixas_manual_pagarme_"],
+        },
+    }
+
+    candidatos = []
+    for registro in registros:
+        if not isinstance(registro, dict) or str(registro.get("usuario", "")).strip().lower() not in ("", usuario):
+            continue
+        estado = registro.get("estado") if isinstance(registro.get("estado"), dict) else {}
+        contexto = estado.get("contexto") if isinstance(estado.get("contexto"), dict) else {}
+        if not _periodo_confere(contexto):
+            continue
+        arquivos_meta = registro.get("arquivos") if isinstance(registro.get("arquivos"), dict) else {}
+        grupos_meta = {}
+        score = 0
+        for grupo, spec in specs.items():
+            chave_escolhida = ""
+            def _chave_por_prefixo():
+                for prefixo in spec["prefix"]:
+                    chaves = [k for k in arquivos_meta if str(k).startswith(prefixo) and arquivos_meta.get(k)]
+                    if chaves:
+                        def _ordem_chave(k):
+                            m = re.search(r"_(\d+)$", str(k))
+                            return (int(m.group(1)) if m else -1, str(k))
+                        return sorted(chaves, key=_ordem_chave)[-1]
+                return ""
+            if spec.get("prefix_first"):
+                chave_escolhida = _chave_por_prefixo()
+            if not chave_escolhida:
+                chave_escolhida = next((k for k in spec["exact"] if arquivos_meta.get(k)), "")
+            if not chave_escolhida:
+                chave_escolhida = _chave_por_prefixo()
+            if chave_escolhida:
+                itens = _normalizar_lista(arquivos_meta.get(chave_escolhida))
+                itens = [r for r in itens if isinstance(r, dict) and r.get("storage_path")]
+                if itens:
+                    grupos_meta[grupo] = itens
+                    score += 2 if grupo in ("FBL3N", "FBL5N") else 1
+
+        fluxo = estado.get("fluxo_sequencial") if isinstance(estado.get("fluxo_sequencial"), dict) else {}
+        etapa = fluxo.get("validacao_sap") if isinstance(fluxo.get("validacao_sap"), dict) else {}
+        etapas = estado.get("etapas") if isinstance(estado.get("etapas"), dict) else {}
+        etapa_alt = etapas.get("validacao_sap") if isinstance(etapas.get("validacao_sap"), dict) else {}
+        token_etapa = str(etapa.get("token") or etapa_alt.get("token") or "")
+        periodos_salvos = contexto.get("check_baixas_periodos", {})
+        registro_periodo_exato = None
+        if isinstance(periodos_salvos, dict):
+            registro_periodo_exato = next((
+                item for item in periodos_salvos.values()
+                if isinstance(item, dict)
+                and str(item.get("periodo_inicio", "")) == periodo_inicio
+                and str(item.get("periodo_fim", "")) == periodo_fim
+            ), None)
+        token_periodo = str((registro_periodo_exato or {}).get("workflow_token", ""))
+        pares_contexto = (
+            (contexto.get("periodo_inicio"), contexto.get("periodo_fim")),
+            (contexto.get("check_baixas_periodo_inicio"), contexto.get("check_baixas_periodo_fim")),
+        )
+        contexto_periodo_exato = any(str(a or "") == periodo_inicio and str(b or "") == periodo_fim for a, b in pares_contexto)
+        etapa_concluida = bool(etapa.get("concluida")) or str(etapa_alt.get("status", "")) == "concluida"
+        etapa_corresponde_periodo = contexto_periodo_exato or bool(token_periodo and token_periodo == token_etapa)
+        artefatos = registro.get("artefatos") if isinstance(registro.get("artefatos"), dict) else {}
+        chave_resultado = f"check_baixas_sap_resultado_{periodo_inicio}_{periodo_fim}"
+        artefato_resultado = artefatos.get(chave_resultado)
+        tem_snapshot_periodo = bool(
+            isinstance(artefato_resultado, dict) and artefato_resultado.get("storage_path")
+        )
+        concluida = (etapa_concluida and etapa_corresponde_periodo) or tem_snapshot_periodo
+        token = token_periodo or (token_etapa if etapa_corresponde_periodo else "")
+        if tem_snapshot_periodo:
+            score += 4
+        if concluida:
+            score += 3
+        score += len(grupos_meta)
+        candidatos.append({
+            "registro": registro, "grupos_meta": grupos_meta, "score": score,
+            "concluida": concluida, "token": token,
+            "arquivos_periodo_confirmado": _arquivos_desta_origem_sao_do_periodo(contexto),
+            "artefato_resultado": artefato_resultado if isinstance(artefato_resultado, dict) else None,
+        })
+
+    # A execução mais completa e mais recentemente atualizada vence; não mistura semanas/execuções.
+    candidatos.sort(
+        key=lambda c: (
+            int(c.get("score", 0)),
+            str(c["registro"].get("atualizado_em", "")),
+        ),
+        reverse=True,
+    )
+    if not candidatos:
+        vazio["erro"] = vazio.get("erro") or "Não há arquivos salvos para o período selecionado."
+        return vazio
+
+    escolhido = candidatos[0]
+    registro = escolhido["registro"]
+    saida = dict(vazio)
+    saida.update({
+        "execucao_id": str(registro.get("execucao_id", "")),
+        "status_execucao": str(registro.get("status", "")),
+        "validacao_concluida": bool(escolhido["concluida"]),
+        "validacao_token": escolhido["token"],
+        "arquivos_periodo_confirmado": bool(escolhido.get("arquivos_periodo_confirmado")),
+    })
+
+    cache = st.session_state.get(CHAVE_CACHE, {})
+    for grupo, itens in escolhido["grupos_meta"].items():
+        for item in itens:
+            path = str(item.get("storage_path", ""))
+            try:
+                conteudo = cache.get(path)
+                if conteudo is None:
+                    conteudo = _download_storage(path)
+                    cache[path] = conteudo
+                saida["arquivos"][grupo].append(
+                    ArquivoRecuperado(
+                        item.get("nome", f"{grupo}.bin"),
+                        conteudo,
+                        item.get("mime", ""),
+                    )
+                )
+            except Exception as exc:
+                saida["erro"] = f"Falha ao recuperar {grupo}: {exc}"
+    st.session_state[CHAVE_CACHE] = cache
+
+    artefato = escolhido.get("artefato_resultado")
+    if artefato and artefato.get("storage_path"):
+        try:
+            path = artefato["storage_path"]
+            conteudo = cache.get(path)
+            if conteudo is None:
+                conteudo = _download_storage(path)
+                cache[path] = conteudo
+                st.session_state[CHAVE_CACHE] = cache
+            saida["resultado_historico"] = (artefato.get("nome", "resultado.json"), conteudo)
+        except Exception as exc:
+            saida["erro"] = f"Falha ao recuperar resultado histórico: {exc}"
+
+    return saida
+
+
 def limpar_upload_persistido(chave: str) -> None:
     """Remove a referência do upload da execução atual (os objetos antigos não são apagados automaticamente)."""
     if not st.session_state.get("sin_recuperacao_disponivel"):

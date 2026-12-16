@@ -5043,7 +5043,7 @@ pag_validacao_sap = st.Page(
         ("VALIDACAO", "FBL3N", "FBL5N", "BAIXA"),
         os.path.join("pages", "3_Validacao_Baixa_FBL3N_FBL5N.py"),
     ),
-    title=titulo_menu_fluxo("validacao_sap", "Validação SAP"),
+    title=titulo_menu_fluxo("validacao_sap", "CHECK DAS BAIXAS SAP (FBL3N + FBL5N)"),
 )
 
 # Subitens do menu "Conciliação Recebíveis" em arquivos independentes

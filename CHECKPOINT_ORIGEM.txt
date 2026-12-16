@@ -1,0 +1,8 @@
+CHECKPOINT DE ORIGEM — S.I.N. PORTAL CAR
+Arquivo original: FB75_RECAL.zip
+Data do upload pelo usuário: 16/12/2026 (manhã)
+SHA-256: 8d8201e057a8c2ce01b406fa6b3527cc525e324fcecc2853d22b5bbb80e52c9c
+
+Este arquivo é o ponto de restauração solicitado pelo usuário.
+A implementação do Check das Baixas SAP foi feita em uma cópia extraída do ZIP.
+O ZIP original não foi modificado.

@@ -161,25 +161,46 @@ O download do VBScript não comprova a contabilização. A confirmação depende
 """,
     },
     "validacao_sap": {
-        "nome": "05_Validacao_SAP",
-        "titulo": "Validação SAP",
+        "nome": "05_Check_Baixas_SAP",
+        "titulo": "CHECK DAS BAIXAS SAP (FBL3N + FBL5N)",
         "texto": """S.I.N. PORTAL CAR — INSTRUÇÕES DE USO
-PÁGINA: VALIDAÇÃO SAP
+PÁGINA: CHECK DAS BAIXAS SAP (FBL3N + FBL5N)
 
 OBJETIVO
-Conferir as transações das adquirentes com as partidas das extrações SAP FBL3N e FBL5N, considerando a parametrização contábil e a regra de exclusão mútua entre as duas bases SAP.
+Conferir de forma complementar as baixas registradas nas contas do Razão SAP (FBL3N) e nas contas de clientes SAP (FBL5N), confrontando as informações com os relatórios oficiais das adquirentes GetNet, Stone e Pagar.me Filiais. A etapa só libera a Recalendarização após 100% de conciliação e zero divergências.
 
-COMO UTILIZAR
-1. Abra “Regras de Parametrização Contábil e Filtro de Status” para consultar as contas, clientes e critérios utilizados.
-2. Carregue a exportação SAP FBL3N e a exportação SAP FBL5N do mesmo período.
-3. Carregue ao menos um extrato de adquirente: GetNet (CARTÕES .xlsx), Stone (Report .xlsx) ou Pagar.me Filiais (um ou mais CSVs).
-4. Clique em “Validar Baixa (Adquirentes × [FBL3N ⊕ FBL5N])”.
-5. Revise o fechamento por bandeira e os indicadores apresentados.
-6. Consulte as abas “Resumo”, “Conciliados” e “Divergências”.
-7. Utilize as opções de exportação PDF e Word para o relatório completo e a exportação PDF disponível para divergências, quando houver.
+1. SELECIONAR O PERÍODO
+1. Escolha uma data de referência no calendário. O portal identifica a semana pelo mesmo calendário da Montagem Relatório Semanal: semanas de segunda a domingo, com a primeira semana parcial do mês.
+2. O período selecionado é utilizado para localizar o conjunto de arquivos e o histórico correspondente. O sistema não deve descartar linhas dos relatórios SAP/adquirentes por diferença de data de lançamento; a validação original permanece responsável pelo cruzamento.
 
-ATENÇÃO
-A página exige as duas extrações SAP e pelo menos um arquivo de adquirente. Use relatórios do mesmo período e investigue os itens divergentes antes de considerar o fechamento concluído.
+2. MODO AUTOMÁTICO — RECOMENDADO
+1. A página recupera o FBL5N utilizado na Validação de Baixa Automática e o FBL3N registrado na auditoria da FB75, quando disponíveis para o mesmo período.
+2. Recupera também os relatórios oficiais GetNet, Stone e Pagar.me Filiais utilizados na Montagem Relatório Semanal.
+3. Confira os nomes dos cinco arquivos recuperados e a semana apresentada.
+4. A página mantém as Regras de Parametrização Contábil e Filtro de Status, que devem ser consultadas quando necessário.
+
+3. MODO MANUAL — LIMPAR TUDO DESTA PÁGINA
+1. Clique em “Limpar tudo desta página” para limpar somente a seleção e o resultado do Check das Baixas SAP.
+2. Os arquivos originais das etapas anteriores não são excluídos.
+3. Carregue os dois relatórios SAP: FBL3N e FBL5N.
+4. Carregue os relatórios de adquirentes disponíveis: GetNet (CARTÕES .xlsx), Stone (Report .xlsx) e/ou Pagar.me Filiais (um ou mais CSVs).
+5. Para voltar ao padrão automático, clique em “Reutilizar arquivos das etapas anteriores”.
+
+4. EXECUTAR O CHECK
+1. O botão “Validar Baixas SAP (FBL3N + FBL5N × Adquirentes)” fica disponível quando os dois relatórios SAP e pelo menos um relatório de adquirente estão disponíveis.
+2. O motor existente aplica a parametrização contábil, o filtro de status, as regras de autorização, bandeira, data, parcelas, valores e exclusão mútua entre FBL3N e FBL5N.
+3. Consulte os indicadores, o resumo por bandeira/adquirente, os registros conciliados e as divergências. Corrija ou justifique as divergências e reprocesse quando necessário.
+
+5. RELATÓRIOS E LIBERAÇÃO
+1. Com 100% de conciliação e zero divergências, utilize “Gerar Relatório” para disponibilizar os relatórios executivos PDF e XLSX no padrão S.I.N.
+2. O PDF apresenta um resumo gerencial; o XLSX permite análise e filtros.
+3. A Recalendarização só é liberada quando o Check das Baixas SAP do período selecionado está concluído em 100%, sem divergências.
+
+HISTÓRICO
+As validações concluídas são salvas por período, associadas aos arquivos da respectiva execução. Ao selecionar uma semana anterior, o portal tenta recuperar o resultado histórico daquele período, sem misturar arquivos de semanas diferentes. Resultados antigos que nunca foram persistidos como snapshot podem exigir uma reexecução com os arquivos originais.
+
+SHAREPOINT
+O botão “Abrir pasta de manuais no SharePoint” abre a biblioteca corporativa S.I.N. para consulta e armazenamento dos manuais e relatórios aprovados.
 """,
     },
     "recalendarizacao": {
@@ -372,7 +393,7 @@ def renderizar_botao_instrucoes(chave_pagina: str) -> None:
         )
         return
 
-    if chave_pagina == "fb75":
+    if chave_pagina in ("fb75", "validacao_sap"):
         col_txt, col_sharepoint = st.columns([1, 1], gap="small")
         with col_txt:
             st.download_button(
@@ -380,9 +401,9 @@ def renderizar_botao_instrucoes(chave_pagina: str) -> None:
                 data=dados["texto"].encode("utf-8-sig"),
                 file_name=f"Instrucoes_{dados['nome']}.txt",
                 mime="text/plain; charset=utf-8",
-                help="Baixe o passo a passo do Lançamento SAP (FB75), incluindo arquivos de entrada, período e auditoria pós-execução.",
+                help=("Baixe o passo a passo do Lançamento SAP (FB75)." if chave_pagina == "fb75" else "Baixe as orientações do Check das Baixas SAP (FBL3N + FBL5N)."),
                 use_container_width=True,
-                key="download_instrucoes_fb75",
+                key=f"download_instrucoes_{chave_pagina}_sharepoint",
             )
         with col_sharepoint:
             st.link_button(

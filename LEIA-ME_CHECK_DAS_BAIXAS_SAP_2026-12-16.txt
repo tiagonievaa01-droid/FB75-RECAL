@@ -1,0 +1,64 @@
+S.I.N. PORTAL CAR — CHECK DAS BAIXAS SAP (FBL3N + FBL5N)
+PACOTE DE ATUALIZAÇÃO — 16/12/2026
+
+CHECKPOINT DE REFERÊNCIA
+Arquivo enviado pelo usuário: FB75_RECAL.zip
+SHA-256 do ZIP original: 8d8201e057a8c2ce01b406fa6b3527cc525e324fcecc2853d22b5bbb80e52c9c
+O ZIP original foi mantido intacto. Esta atualização foi construída em cópia de trabalho.
+
+ARQUIVOS PARA SUBSTITUIR/ADICIONAR
+1. app.py — substituir na raiz do projeto.
+2. instrucoes_uso.py — substituir na raiz do projeto.
+3. recuperacao_execucao.py — substituir na raiz do projeto.
+4. pages/3_Validacao_Baixa_FBL3N_FBL5N.py — substituir na pasta pages.
+
+INSTALAÇÃO
+1. Faça uma cópia dos quatro arquivos atuais para rollback.
+2. Extraia este ZIP preservando a estrutura de pastas e copie os arquivos para o projeto.
+3. Não substitua o ZIP de checkpoint FB75_RECAL.zip.
+4. Faça commit e push para o GitHub.
+5. Aguarde o deploy do Streamlit e abra o menu CHECK DAS BAIXAS SAP (FBL3N + FBL5N).
+6. Faça os testes descritos abaixo.
+
+ALTERAÇÕES
+- Título da página e item do menu: CHECK DAS BAIXAS SAP (FBL3N + FBL5N).
+- Resumo operacional e instruções com botão para a pasta de manuais no SharePoint.
+- Mantido exatamente o expander “Regras de Parametrização Contábil e Filtro de Status”.
+- Calendário semanal baseado na função periodo_semanal_mes, com semanas de segunda a domingo e primeira semana parcial.
+- Dois grupos de arquivos: SAP (FBL3N + FBL5N) e Adquirentes (GetNet, Stone e Pagar.me).
+- Recuperação automática de arquivos por execução/período, com opção de limpar somente esta página e fazer uploads manuais.
+- Histórico por período usando os snapshots de resultado gravados no repositório de recuperação existente.
+- Relatórios executivos em PDF S.I.N. e XLSX após 100% e zero divergências.
+- Recalendarização liberada somente após validação concluída em 100%, sem divergências.
+- Criada trava de linhagem: a recuperação de arquivos da sessão só pode complementar o pacote automático quando a referência da execução confirma o período selecionado. Um snapshot histórico pode ser exibido mesmo que os uploads atuais sejam de outra semana; nesse caso, os arquivos atuais não podem ser reaproveitados para reprocessamento.
+
+REGRAS PRESERVADAS
+- As funções centrais de extração de adquirentes, FBL3N e FBL5N permanecem idênticas ao checkpoint.
+- A função _executar_validacao_baixa permanece idêntica ao checkpoint.
+- A parametrização contábil, filtro de status e regra de exclusão mútua FBL3N × FBL5N permanecem idênticos.
+- Não foi alterada a página Validação Equals.
+- Não foi alterada a página Recalendarização.
+- Não foi alterado o gerador VBScript nem o fluxo FB75.
+- O calendário identifica o conjunto de arquivos/execução da semana; não filtra linhas individualmente dentro dos relatórios, evitando descartar lançamentos com datas contábeis diferentes.
+
+TESTE RECOMENDADO NO STREAMLIT
+1. Confirmar o novo título no menu e no cabeçalho.
+2. Abrir o expander de parametrização e conferir contas e filtro de status.
+3. Selecionar uma data da Semana 2 de dezembro de 2026 (ex.: 10/12/2026); o período esperado é 07/12/2026 a 13/12/2026.
+4. Conferir se FBL3N, FBL5N e relatórios das adquirentes são recuperados da mesma execução/período.
+5. Clicar em “Limpar tudo desta página” e confirmar que só esta página muda para upload manual.
+6. Validar os arquivos e conferir indicadores, conciliados e divergências.
+7. Com 100% e zero divergências, gerar e baixar PDF e XLSX.
+8. Selecionar uma semana anterior com snapshot salvo e conferir a indicação de histórico. Se a semana não tiver snapshot histórico, não usar os uploads atuais para reprocessá-la; carregar manualmente os arquivos correspondentes àquela semana.
+9. Confirmar que Recalendarização só fica liberada para período com validação 100% e sem divergências.
+
+TESTES LOCAIS EXECUTADOS
+- Compilação/sintaxe dos quatro módulos: aprovada.
+- Comparação AST das rotinas centrais de extração e cruzamento com o checkpoint: idênticas.
+- Comparação AST do expander de parametrização contábil: idêntica.
+- Teste simulado de recuperação dos cinco grupos a partir de uma execução: aprovado, sem misturar execuções.
+- Teste de segurança histórica: snapshot da semana anterior recuperado, mas os arquivos atuais não são considerados fonte segura para reprocessar outro período.
+- Geração de PDF e XLSX com dados de teste: aprovada; XLSX contém as abas Indicadores, Resumo por Bandeira e Adquirente x Bandeira.
+
+LIMITAÇÕES DO TESTE
+A execução foi validada localmente com dados simulados para recuperação Supabase e dados sintéticos para os relatórios. Não foi possível acessar a instância real do Supabase/Streamlit corporativo nem exportações SAP reais nesta execução. A homologação final depende do teste no seu portal.
