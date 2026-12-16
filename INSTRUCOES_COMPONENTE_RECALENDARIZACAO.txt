@@ -1,0 +1,17 @@
+CORREÇÃO — COMPONENTE DA RECALENDARIZAÇÃO
+
+Causa identificada:
+O arquivo validacao_recalendarizacao_page.py procura a pasta recalendarizacao_component ao lado dele, na raiz do projeto. O pacote anterior trouxe essa pasta dentro do diretório adicional FB75-RECAL-main/, o que pode deixá-la um nível abaixo da raiz do repositório quando mesclado no GitHub.
+
+INSTALAÇÃO:
+1. Abra o repositório GitHub do portal (raiz onde ficam app.py e validacao_recalendarizacao_page.py).
+2. Adicione a pasta recalendarizacao_component e o arquivo index.html exatamente neste caminho:
+   recalendarizacao_component/index.html
+3. Não crie uma pasta FB75-RECAL-main adicional dentro do repositório.
+4. Faça commit e push.
+5. Aguarde o Streamlit reiniciar e abra Recalendarização.
+
+IMPORTANTE:
+- Não substitua app.py, validacao_recalendarizacao_page.py ou Recalendarizacao_SIN.html para esta correção.
+- A pasta precisa estar no mesmo nível de validacao_recalendarizacao_page.py.
+- O componente mantém a ponte de comunicação necessária para o HTML conversar com o servidor e com o Supabase.
