@@ -1,0 +1,29 @@
+S.I.N. PORTAL CAR — CORREÇÃO DA TRAVA DA RECALENDARIZAÇÃO
+Data: 16/12/2026
+
+OBJETIVO
+Corrigir a divergência entre a mensagem de sucesso do CHECK DAS BAIXAS SAP e o cálculo do cadeado da Recalendarização/Validação SAP x ADQ.
+
+ARQUIVOS INCLUÍDOS (copiar mantendo os caminhos relativos à raiz FB75-RECAL-main):
+- fluxo_sequencial.py
+- validacao_recalendarizacao_page.py
+- pages/3_Validacao_Baixa_FBL3N_FBL5N.py
+
+O QUE MUDA
+1. Recalendarização e Validação SAP x ADQ são liberadas se o Check das Baixas SAP estiver registrado como concluído em 100%, sem divergências, no mesmo período; ou se existir baixa automática/manual efetivamente confirmada no histórico transacional central.
+2. A conclusão da Recalendarização passa a ser consultada no estado compartilhado do período, em vez de depender somente da sessão local do Streamlit.
+3. O período escolhido no Check das Baixas SAP é sincronizado com o contexto operacional compartilhado, para registrar a validação na mesma semana usada pelo cadeado.
+4. Os demais cadeados e motores de conciliação não são alterados.
+
+INSTALAÇÃO
+- Fazer backup dos três arquivos atuais.
+- Extrair este ZIP sobre a pasta FB75-RECAL-main, preservando a estrutura.
+- Este hotfix pressupõe que o módulo historico_central.py e as tabelas SQL portal_car_* do patch de histórico central já estejam instalados. Se ainda não estiverem, primeiro aplicar PATCH_SIN_PORTAL_CAR_HISTORICO_INDICADOR_2026-12-16.zip e executar o SQL correspondente no Supabase.
+- Commit/push e aguardar o deploy do Streamlit.
+
+VALIDAÇÃO LOCAL REALIZADA
+- python -m compileall no projeto de trabalho: OK.
+- Teste automatizado isolado: Check SAP 100% libera as duas páginas; baixa confirmada também libera as duas; ausência de ambas mantém o bloqueio; confirmação de Recalendarização é lida pelo estado compartilhado.
+
+LIMITAÇÃO
+Não foi possível testar a conexão real com o Supabase nem o deploy do Streamlit neste ambiente. Após publicar, validar com a Semana 2 (07/12/2026 a 13/12/2026) e conferir o usuário e o período exibidos no histórico.

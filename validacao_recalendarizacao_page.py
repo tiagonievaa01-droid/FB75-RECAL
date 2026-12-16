@@ -9,7 +9,7 @@ from tema_sin import (
     renderizar_logo_sidebar,
     renderizar_rodape_sin,
 )
-from fluxo_sequencial import exigir_etapa, confirmar_recalendarizacao, invalidar_fluxo_desde
+from fluxo_sequencial import exigir_etapa, confirmar_recalendarizacao, invalidar_fluxo_desde, etapa_concluida
 from recuperacao_execucao import iniciar_etapa, renderizar_aviso_recuperacao
 
 try:
@@ -53,8 +53,7 @@ renderizar_cabecalho_sin(
     mostrar_stepper=False,
 )
 renderizar_aviso_recuperacao()
-fluxo_inicio_recal = st.session_state.get("sin_portal_car_fluxo_sequencial", {})
-if not bool(fluxo_inicio_recal.get("recalendarizacao", {}).get("concluida")):
+if not etapa_concluida("recalendarizacao"):
     iniciar_etapa("recalendarizacao", "Módulo de recalendarização aberto; aguardando confirmação operacional.")
 renderizar_botao_instrucoes("recalendarizacao")
 
@@ -204,8 +203,9 @@ components.html(_carregar_html_recalendarizacao(), height=1750, scrolling=True)
 # O módulo de recalendarização roda em HTML/JavaScript dentro de iframe e não
 # devolve ao Streamlit um resultado estruturado de conciliação. Por isso, a
 # liberação da próxima tela exige confirmação explícita do operador.
-fluxo_atual = st.session_state.get("sin_portal_car_fluxo_sequencial", {})
-recal_concluida = bool(fluxo_atual.get("recalendarizacao", {}).get("concluida"))
+# A conclusão é consultada no Supabase por período, para que todos os
+# usuários reconheçam a confirmação feita por qualquer operador/sessão.
+recal_concluida = etapa_concluida("recalendarizacao")
 if not recal_concluida:
     st.info("Após executar a recalendarização no módulo acima, confirme somente quando todas as linhas estiverem processadas e sem divergências.")
     if st.button("Confirmar recalendarização concluída em 100%", type="primary", key="recal_confirmar_fluxo"):

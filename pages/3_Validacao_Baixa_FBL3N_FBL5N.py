@@ -2727,6 +2727,16 @@ def render_pagina_validacao_baixa():
         help="Escolha qualquer dia do mês desejado. O portal identifica automaticamente a Semana 1, 2, 3 etc. e o intervalo correspondente.",
     )
     periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref)
+    # Sincroniza também o período escolhido no Check para que registrar_etapa()
+    # e os cadeados consultem exatamente a mesma semana em todas as sessões.
+    try:
+        from historico_central import salvar_periodo_ativo_global
+        salvar_periodo_ativo_global(
+            data_ref=data_ref, data_inicio=periodo_inicio, data_fim=periodo_fim,
+            usuario=str(st.session_state.get("usuario_logado", "")),
+        )
+    except Exception as exc_periodo_global:
+        st.caption(f"Período compartilhado ainda não sincronizado no Supabase: {exc_periodo_global}")
     periodo_inicio_txt = periodo_inicio.isoformat()
     periodo_fim_txt = periodo_fim.isoformat()
     periodo_key = f"{periodo_inicio_txt}_{periodo_fim_txt}"
