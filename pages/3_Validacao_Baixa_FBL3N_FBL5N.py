@@ -2718,25 +2718,56 @@ def render_pagina_validacao_baixa():
         )
 
 
+    # O seletor começa sempre pelo período global, e não pelo contexto particular
+    # de quem entrou. A alteração manual do calendário passa a ser compartilhada.
+    _periodo_global_check = {}
+    try:
+        from historico_central import consultar_periodo_ativo_global
+        _periodo_global_check = consultar_periodo_ativo_global() or {}
+    except Exception:
+        pass
+    _data_ref_global_check = _periodo_global_check.get("data_ref") or _periodo_global_check.get("periodo_inicio")
+    _data_ref_global_check_iso = str(_data_ref_global_check or "")[:10]
+    _data_ref_local_check = st.session_state.get("check_baixas_data_ref")
+    _data_ref_local_check_iso = _data_ref_local_check.isoformat() if hasattr(_data_ref_local_check, "isoformat") else str(_data_ref_local_check or "")[:10]
+    _data_ref_global_check_vista = str(st.session_state.get("sin_check_periodo_global_seen") or "")[:10]
+    if not st.session_state.get("sin_check_periodo_global_inicializado"):
+        try:
+            st.session_state["check_baixas_data_ref"] = datetime.date.fromisoformat(_data_ref_global_check_iso) if _data_ref_global_check_iso else data_ref_salva
+        except Exception:
+            st.session_state["check_baixas_data_ref"] = data_ref_salva
+        st.session_state["sin_check_periodo_global_inicializado"] = True
+    elif _data_ref_global_check_iso and _data_ref_global_check_iso != _data_ref_global_check_vista and _data_ref_local_check_iso == _data_ref_global_check_vista:
+        # Outra sessão alterou o período global. Atualiza esta interface sem
+        # sobrescrever uma seleção local que ainda esteja sendo publicada.
+        st.session_state["check_baixas_data_ref"] = datetime.date.fromisoformat(_data_ref_global_check_iso)
+
     # A regra semanal é a mesma da Montagem: semanas de segunda a domingo, com primeira semana parcial.
     data_ref = st.date_input(
         "Data de referência da validação",
-        value=data_ref_salva,
+        value=st.session_state.get("check_baixas_data_ref", data_ref_salva),
         format="DD/MM/YYYY",
         key="check_baixas_data_ref",
-        help="Escolha qualquer dia do mês desejado. O portal identifica automaticamente a Semana 1, 2, 3 etc. e o intervalo correspondente.",
+        help="Escolha qualquer dia do mês desejado. O período selecionado será compartilhado com os demais usuários do portal.",
     )
     periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref)
-    # Sincroniza também o período escolhido no Check para que registrar_etapa()
-    # e os cadeados consultem exatamente a mesma semana em todas as sessões.
     try:
-        from historico_central import salvar_periodo_ativo_global
-        salvar_periodo_ativo_global(
-            data_ref=data_ref, data_inicio=periodo_inicio, data_fim=periodo_fim,
-            usuario=str(st.session_state.get("usuario_logado", "")),
-        )
+        from historico_central import consultar_periodo_ativo_global, salvar_periodo_ativo_global
+        _periodo_global_check_atual = consultar_periodo_ativo_global() or {}
+        if (
+            str(_periodo_global_check_atual.get("data_ref") or "") != data_ref.isoformat()
+            or str(_periodo_global_check_atual.get("periodo_inicio") or "") != periodo_inicio.isoformat()
+            or str(_periodo_global_check_atual.get("periodo_fim") or "") != periodo_fim.isoformat()
+        ):
+            salvar_periodo_ativo_global(
+                data_ref=data_ref, data_inicio=periodo_inicio, data_fim=periodo_fim,
+                usuario=str(st.session_state.get("usuario_logado", "")),
+            )
+            st.session_state.pop("sin_portal_car_periodo_global_cache", None)
+            st.session_state.pop("sin_portal_car_fluxo_global_cache", None)
     except Exception as exc_periodo_global:
         st.caption(f"Período compartilhado ainda não sincronizado no Supabase: {exc_periodo_global}")
+    st.session_state["sin_check_periodo_global_seen"] = data_ref.isoformat()
     periodo_inicio_txt = periodo_inicio.isoformat()
     periodo_fim_txt = periodo_fim.isoformat()
     periodo_key = f"{periodo_inicio_txt}_{periodo_fim_txt}"

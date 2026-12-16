@@ -1,8 +1,8 @@
-"""Controle sequencial das etapas do S.I.N. Portal CAR.
+"""Controle sequencial compartilhado das etapas do S.I.N. Portal CAR.
 
-O estado compartilhado por período é persistido no Supabase. A sessão local é
-usada apenas como fallback de compatibilidade quando o histórico central não
-está configurado.
+O Supabase é a única fonte de verdade dos cadeados e do período operacional.
+Nenhuma sessão individual pode liberar uma etapa para si sem publicar o estado
+central, evitando que usuários diferentes vejam travas diferentes.
 """
 from __future__ import annotations
 
@@ -70,7 +70,11 @@ def _estado() -> dict:
 
 
 def _periodo_selecionado() -> tuple[Any, Any] | None:
-    """Obtém primeiro o período global; usa o contexto pessoal como fallback legado."""
+    """Obtém exclusivamente o período global do portal, igual para todos."""
+    cache = st.session_state.get("sin_portal_car_periodo_global_cache") or {}
+    agora = time.time()
+    if isinstance(cache, dict) and agora - float(cache.get("at", 0)) < 1.5:
+        return cache.get("periodo")
     try:
         from historico_central import consultar_periodo_ativo_global
         global_periodo = consultar_periodo_ativo_global()
@@ -78,41 +82,18 @@ def _periodo_selecionado() -> tuple[Any, Any] | None:
             inicio = _parse_data_periodo(global_periodo.get("periodo_inicio"))
             fim = _parse_data_periodo(global_periodo.get("periodo_fim"))
             if inicio and fim and fim >= inicio:
-                return inicio, fim
-    except Exception:
-        pass
-    try:
-        from recuperacao_execucao import contexto_execucao
-        contexto = contexto_execucao() or {}
-    except Exception:
-        contexto = {}
-    resultado_baixa = st.session_state.get("validacao_baixa_auto_ultimo_resultado") or {}
-    candidatos = [
-        (resultado_baixa.get("data_ini"), resultado_baixa.get("data_fim")),
-        (contexto.get("check_baixas_periodo_inicio"), contexto.get("check_baixas_periodo_fim")),
-        (contexto.get("periodo_inicio"), contexto.get("periodo_fim")),
-        (contexto.get("fb75_periodo_inicio"), contexto.get("fb75_periodo_fim")),
-        (st.session_state.get("fb75_periodo_inicio"), st.session_state.get("fb75_periodo_fim")),
-    ]
-    periodos_check = contexto.get("check_baixas_periodos") or {}
-    if isinstance(periodos_check, dict):
-        ordenados = sorted(
-            [v for v in periodos_check.values() if isinstance(v, dict)],
-            key=lambda v: str(v.get("data_ref") or v.get("periodo_inicio") or ""),
-            reverse=True,
-        )
-        if ordenados:
-            candidatos.append((ordenados[0].get("periodo_inicio"), ordenados[0].get("periodo_fim")))
-    for inicio_bruto, fim_bruto in candidatos:
-        inicio = _parse_data_periodo(inicio_bruto)
-        fim = _parse_data_periodo(fim_bruto)
-        if inicio and fim and fim >= inicio:
-            return inicio, fim
+                periodo = (inicio, fim)
+                st.session_state["sin_portal_car_periodo_global_cache"] = {"at": agora, "periodo": periodo}
+                return periodo
+        st.session_state["sin_portal_car_periodo_global_cache"] = {"at": agora, "periodo": None}
+    except Exception as exc:
+        st.session_state["sin_portal_car_periodo_global_erro"] = str(exc)
+        st.session_state["sin_portal_car_periodo_global_cache"] = {"at": agora, "periodo": None}
     return None
 
 
 def _estado_compartilhado(periodo: tuple[Any, Any] | None = None) -> tuple[dict[str, dict[str, Any]], bool]:
-    """Lê o estado central e migra conclusões pessoais antigas somente se ainda não existirem."""
+    """Lê estado global; reconstrói somente ausências a partir dos eventos persistidos."""
     periodo = periodo or _periodo_selecionado()
     if not periodo:
         return {}, False
@@ -120,29 +101,17 @@ def _estado_compartilhado(periodo: tuple[Any, Any] | None = None) -> tuple[dict[
     cache = st.session_state.get("sin_portal_car_fluxo_global_cache", {})
     agora = time.time()
     cache_key = (inicio.isoformat(), fim.isoformat())
-    if isinstance(cache, dict) and cache.get("key") == cache_key and agora - float(cache.get("at", 0)) < 5:
+    if isinstance(cache, dict) and cache.get("key") == cache_key and agora - float(cache.get("at", 0)) < 1.0:
         return cache.get("rows", {}), bool(cache.get("ok"))
     try:
-        from historico_central import consultar_estado_etapas_periodo, salvar_estado_etapa_periodo
-        compartilhado = consultar_estado_etapas_periodo(inicio, fim)
-        local = _estado()
-        alterou = False
-        # Migração segura: só publica etapas locais concluídas quando não há linha global.
-        # Uma vez criado, o registro central passa a prevalecer para todos os usuários.
-        for nome, registro in local.items():
-            if not isinstance(registro, dict) or not registro.get("concluida") or nome in compartilhado:
-                continue
-            salvar_estado_etapa_periodo(
-                data_inicio=inicio, data_fim=fim, etapa=nome, concluida=True,
-                token=str(registro.get("token") or ""), detalhe=str(registro.get("detalhe") or "Estado legado migrado da execução existente."),
-                usuario=str(st.session_state.get("usuario_logado", "")),
-            )
-            alterou = True
-        if alterou:
-            compartilhado = consultar_estado_etapas_periodo(inicio, fim)
+        from historico_central import sincronizar_estado_fluxo_com_eventos
+        # Backfill de estados criados antes da tabela de fluxo. Não usa
+        # session_state de Tiago, Vitor ou qualquer outro usuário.
+        compartilhado = sincronizar_estado_fluxo_com_eventos(inicio, fim)
         st.session_state["sin_portal_car_fluxo_global_cache"] = {
             "key": cache_key, "at": agora, "rows": compartilhado, "ok": True
         }
+        st.session_state.pop("sin_portal_car_fluxo_global_erro", None)
         return compartilhado, True
     except Exception as exc:
         st.session_state["sin_portal_car_fluxo_global_erro"] = str(exc)
@@ -152,13 +121,13 @@ def _estado_compartilhado(periodo: tuple[Any, Any] | None = None) -> tuple[dict[
 def _registro_etapa_atual(etapa: str) -> dict[str, Any]:
     periodo = _periodo_selecionado()
     compartilhado, disponivel = _estado_compartilhado(periodo)
-    if disponivel and etapa in compartilhado:
-        return compartilhado[etapa]
-    return _estado().get(etapa, {})
+    if disponivel:
+        return compartilhado.get(etapa, {})
+    return {}
 
 
-def _persistir_estado_global(etapa: str, registro: dict[str, Any]) -> bool:
-    periodo = _periodo_selecionado()
+def _persistir_estado_global(etapa: str, registro: dict[str, Any], periodo: tuple[Any, Any] | None = None) -> bool:
+    periodo = periodo or _periodo_selecionado()
     if not periodo:
         return False
     try:
@@ -225,13 +194,28 @@ def invalidar_fluxo_desde(etapa: str) -> None:
         pass
 
 
-def registrar_etapa(etapa: str, concluida: bool, detalhe: str = "", token: str | None = None) -> None:
+def registrar_etapa(
+    etapa: str, concluida: bool, detalhe: str = "", token: str | None = None,
+    periodo: tuple[Any, Any] | None = None,
+) -> None:
     """Registra conclusão; qualquer nova execução ou falha bloqueia as sucessoras."""
     nomes = [nome for nome, _ in ETAPAS_FLUXO]
     if etapa not in nomes:
         raise ValueError(f"Etapa desconhecida no fluxo: {etapa}")
 
     estado = _estado()
+    periodo_alvo = periodo or _periodo_selecionado()
+    if periodo_alvo:
+        try:
+            from historico_central import salvar_periodo_ativo_global
+            salvar_periodo_ativo_global(
+                data_inicio=periodo_alvo[0], data_fim=periodo_alvo[1],
+                usuario=str(st.session_state.get("usuario_logado", "")),
+            )
+            st.session_state.pop("sin_portal_car_fluxo_global_cache", None)
+            st.session_state.pop("sin_portal_car_periodo_global_cache", None)
+        except Exception as exc:
+            st.session_state["sin_portal_car_periodo_global_erro"] = str(exc)
     anterior_global = _registro_etapa_atual(etapa)
     anterior_local = estado.get(etapa, {}) if isinstance(estado.get(etapa), dict) else {}
     anterior = anterior_global if isinstance(anterior_global, dict) and anterior_global else anterior_local
@@ -254,7 +238,11 @@ def registrar_etapa(etapa: str, concluida: bool, detalhe: str = "", token: str |
     )
     estado[etapa] = novo_registro
     st.session_state[_CHAVE_ESTADO] = estado
-    _persistir_estado_global(etapa, novo_registro)
+    persistido_global = _persistir_estado_global(etapa, novo_registro, periodo_alvo)
+    if not persistido_global:
+        st.session_state["sin_portal_car_fluxo_global_erro"] = st.session_state.get(
+            "sin_portal_car_fluxo_global_erro", "Não foi possível gravar o estado compartilhado no Supabase."
+        )
     if houve_alteracao:
         try:
             from recuperacao_execucao import salvar_fluxo_persistente
@@ -317,8 +305,12 @@ def _ha_baixa_confirmada_no_periodo() -> bool:
 
 
 def etapa_concluida(etapa: str) -> bool:
-    """Consulta a conclusão da etapa no estado central, com fallback legado."""
-    registro = _registro_etapa_atual(etapa)
+    """A conclusão válida para o portal é sempre a registrada no estado global."""
+    periodo = _periodo_selecionado()
+    compartilhado, disponivel = _estado_compartilhado(periodo)
+    if not disponivel:
+        return False
+    registro = compartilhado.get(etapa, {})
     return bool(registro.get("concluida")) if isinstance(registro, dict) else False
 
 
@@ -326,29 +318,18 @@ def etapa_liberada(etapa: str) -> bool:
     nomes = [nome for nome, _ in ETAPAS_FLUXO]
     if etapa not in nomes:
         return False
-    # Recalendarização e SAP x ADQ compartilham duas evidências válidas:
-    # (1) Check das Baixas SAP concluído em 100%, sem divergências, no mesmo
-    # período; ou (2) ao menos uma baixa automática/manual confirmada no
-    # histórico transacional central. A validação bem-sucedida é registrada
-    # em portal_car_fluxo_periodos e não pode ser ignorada pelo cadeado.
-    if etapa in {"recalendarizacao", "validacao_sap_adq"}:
-        periodo = _periodo_selecionado()
-        estados_globais, disponivel = _estado_compartilhado(periodo)
-        if disponivel:
-            check_sap_ok = bool(estados_globais.get("validacao_sap", {}).get("concluida"))
-        else:
-            check_sap_ok = bool(_estado().get("validacao_sap", {}).get("concluida"))
-        return check_sap_ok or _ha_baixa_confirmada_no_periodo()
     indice = nomes.index(etapa)
+    if indice == 0:
+        return True
     estados_globais, disponivel = _estado_compartilhado()
-    estado_local = _estado()
-    if disponivel:
-        return all(
-            bool(estados_globais.get(nome, {}).get("concluida", estado_local.get(nome, {}).get("concluida", False)))
-            for nome in nomes[:indice]
-        )
-    return all(bool(estado_local.get(nome, {}).get("concluida")) for nome in nomes[:indice])
-
+    # Falha fechada: sem leitura central não pode haver liberação individual
+    # baseada apenas em st.session_state. Todos os usuários recebem o mesmo resultado.
+    if not disponivel:
+        return False
+    if etapa in {"recalendarizacao", "validacao_sap_adq"}:
+        check_sap_ok = bool(estados_globais.get("validacao_sap", {}).get("concluida"))
+        return check_sap_ok or _ha_baixa_confirmada_no_periodo()
+    return all(bool(estados_globais.get(nome, {}).get("concluida", False)) for nome in nomes[:indice])
 
 def titulo_menu_fluxo(etapa: str, titulo: str) -> str:
     """Exibe concluído, liberado ou cadeado no menu conforme o fluxo atual."""
@@ -366,11 +347,16 @@ def exigir_etapa(etapa: str) -> None:
     """Bloqueia a página antes de mostrar uploads/ações, se faltarem etapas."""
     if etapa_liberada(etapa):
         return
+    _, estado_global_disponivel = _estado_compartilhado()
+    if not estado_global_disponivel and etapa != ETAPAS_FLUXO[0][0]:
+        st.error("O controle compartilhado do portal não pôde ser consultado no Supabase. Para impedir liberações diferentes entre usuários, esta etapa permanece bloqueada até a conexão e as tabelas de sincronização serem confirmadas.")
+        st.caption("Verifique se foi executado o SQL de sincronização compartilhada e se SUPABASE_SERVICE_ROLE_KEY está configurada nos Secrets do Streamlit.")
+        st.stop()
     nomes = [nome for nome, _ in ETAPAS_FLUXO]
     indice = nomes.index(etapa)
     estados_globais, disponivel = _estado_compartilhado()
     estado = _estado()
-    mapa_estado = estados_globais if disponivel else estado
+    mapa_estado = estados_globais if disponivel else {}
     pendentes = [
         rotulo for nome, rotulo in ETAPAS_FLUXO[:indice]
         if not bool(mapa_estado.get(nome, {}).get("concluida"))

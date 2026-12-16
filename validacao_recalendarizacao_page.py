@@ -12,6 +12,11 @@ from tema_sin import (
 from fluxo_sequencial import exigir_etapa, confirmar_recalendarizacao, invalidar_fluxo_desde, etapa_concluida
 from recuperacao_execucao import iniciar_etapa, renderizar_aviso_recuperacao
 
+_COMPONENTE_RECAL = components.declare_component(
+    "sin_recalendarizacao_compartilhada",
+    path=str(Path(__file__).resolve().parent / "recalendarizacao_component"),
+)
+
 try:
     st.set_page_config(
         page_title="S.I.N. Implant System | Validação Recalendarização",
@@ -71,6 +76,76 @@ _HTML_RECALENDARIZACAO_EXTERNO = """
     <h3 style="margin-top: 0; color: #00629D;">Validação Recalendarização</h3>
     <p>O arquivo HTML da automação não foi localizado. Verifique se <strong>Recalendarizacao_SIN.html</strong> está na raiz do projeto.</p>
 </div>
+"""
+
+_BRIDGE_RECALENDARIZACAO = r"""
+(() => {
+  const pending = new Map(), queue = [], listeners = new Set();
+  let seq = 0, active = false;
+  const POLL_MS = 2500;
+  function drain(){
+    if (active || !queue.length) return;
+    active = true;
+    const item = queue.shift();
+    const timer = setTimeout(() => {
+      pending.delete(item.requestId); active = false;
+      item.reject(new Error('O servidor não respondeu ao armazenamento compartilhado.'));
+      drain();
+    }, 30000);
+    pending.set(item.requestId, {...item, timer});
+    window.parent.postMessage({type:'sinPortalDbRequest', requestId:item.requestId, op:item.op, path:item.path, data:item.data}, '*');
+  }
+  const request = (op, path, data = {}) => new Promise((resolve, reject) => {
+    const requestId = `recal-${Date.now()}-${++seq}`;
+    queue.push({requestId, op, path, data, resolve, reject});
+    drain();
+  });
+  window.addEventListener('message', event => {
+    const msg = event.data || {};
+    if (msg.type === 'sinPortalDbResponse') {
+      const item = pending.get(msg.requestId); if (!item) return;
+      clearTimeout(item.timer); pending.delete(msg.requestId); active = false;
+      if (msg.error) item.reject(new Error(msg.error)); else item.resolve(msg.result);
+      // Os listeners têm polling próprio. Não os acordamos a cada resposta,
+      // evitando uma cascata de consultas quando vários usuários estão ativos.
+      drain();
+    }
+    if (msg.type === 'sinPortalContext' && msg.usuario) {
+      window.sinPortalUser = String(msg.usuario);
+      const field = document.getElementById('analista');
+      if (field) { field.value = window.sinPortalUser; field.readOnly = true; }
+    }
+  });
+  const snapDoc = raw => ({id:raw?.id || '', exists:!!raw?.exists, data:() => raw?.data || {}, metadata:{fromCache:false}});
+  const snapQuery = raw => ({docs:(raw?.docs || []).map(d => ({id:d.id, data:() => d.data || {}})), size:raw?.size || 0, empty:!(raw?.docs || []).length});
+  function subscribe(read, callback, error) {
+    let activeSub=true, busy=false, last=null;
+    const refresh=async()=>{
+      if(!activeSub || busy) return; busy=true;
+      try { const raw=await read(); const signature=JSON.stringify(raw); if(signature!==last && activeSub){last=signature; callback(raw);} }
+      catch(err){if(error && activeSub) error(err);} finally{busy=false;}
+    };
+    refresh(); const timer=setInterval(refresh,POLL_MS);
+    return ()=>{activeSub=false; clearInterval(timer);};
+  }
+  function docRef(path){ return {
+    id:path.split('/').pop(),
+    get:async()=>snapDoc(await request('getDoc',path)),
+    set:async data=>request('setDoc',path,data),
+    update:async data=>request('updateDoc',path,data),
+    delete:async()=>request('deleteDoc',path),
+    onSnapshot:(cb,err)=>subscribe(()=>request('getDoc',path),raw=>cb(snapDoc(raw)),err),
+    collection:name=>collectionRef(path+'/'+name)
+  }; }
+  function collectionRef(path,order=null,limit=null){ return {
+    path, doc:id=>docRef(path+'/'+id),
+    orderBy:(field,direction='asc')=>collectionRef(path,[field,direction],limit),
+    limit:n=>collectionRef(path,order,n),
+    get:async()=>snapQuery(await request('listCollection',path,{order,limit})),
+    onSnapshot:(cb,err)=>subscribe(()=>request('listCollection',path,{order,limit}),raw=>cb(snapQuery(raw)),err)
+  }; }
+  window.sinPortal={use:async name=>{if(name!=='db') throw new Error('Serviço compartilhado não reconhecido.'); return {doc:docRef,collection:collectionRef};}};
+})();
 """
 
 # O cabeçalho S.I.N. da página Streamlit já identifica a tela. Este CSS é
@@ -186,6 +261,9 @@ def _carregar_html_recalendarizacao() -> str:
         return _HTML_RECALENDARIZACAO_EXTERNO
 
     html = _HTML_RECALENDARIZACAO.read_text(encoding="utf-8")
+    marcador_bridge = '<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>'
+    if "sin-portal-shared-db-bridge" not in html and marcador_bridge in html:
+        html = html.replace(marcador_bridge, _BRIDGE_RECALENDARIZACAO + "\n" + marcador_bridge, 1)
 
     # Inserção de CSS de maior prioridade dentro do iframe, após os estilos
     # originais, para impedir tema escuro ou cabeçalho legado em cache/cópias.
@@ -198,7 +276,41 @@ def _carregar_html_recalendarizacao() -> str:
     return html
 
 
-components.html(_carregar_html_recalendarizacao(), height=1750, scrolling=True)
+def _renderizar_recalendarizacao_compartilhada() -> None:
+    """Renderiza o HTML legado com armazenamento delegado ao Supabase no servidor.
+
+    A credencial privada nunca é enviada ao navegador. O iframe envia operações
+    por uma ponte Streamlit; o Python executa as leituras/escritas no Supabase.
+    Os listeners do HTML consultam o estado a cada 2,5 segundos, refletindo
+    alterações feitas por qualquer usuário conectado.
+    """
+    resposta = st.session_state.pop("sin_recal_db_response", None)
+    comando = _COMPONENTE_RECAL(
+        html=_carregar_html_recalendarizacao(),
+        response=resposta,
+        usuario=str(st.session_state.get("usuario_logado", "")),
+        height=1750,
+        key="sin_recalendarizacao_compartilhada",
+    )
+    if not isinstance(comando, dict) or comando.get("type") != "sinPortalDbRequest":
+        return
+    request_id = str(comando.get("requestId") or "")
+    if not request_id or request_id == st.session_state.get("sin_recal_ultimo_request_id"):
+        return
+    st.session_state["sin_recal_ultimo_request_id"] = request_id
+    try:
+        from historico_central import processar_comando_recalendarizacao
+        resultado = processar_comando_recalendarizacao(
+            comando, usuario=str(st.session_state.get("usuario_logado", "")),
+        )
+        resposta = {"requestId": request_id, "result": resultado, "error": None}
+    except Exception as exc:
+        resposta = {"requestId": request_id, "result": None, "error": str(exc)}
+    st.session_state["sin_recal_db_response"] = resposta
+    st.rerun()
+
+
+_renderizar_recalendarizacao_compartilhada()
 
 # O módulo de recalendarização roda em HTML/JavaScript dentro de iframe e não
 # devolve ao Streamlit um resultado estruturado de conciliação. Por isso, a

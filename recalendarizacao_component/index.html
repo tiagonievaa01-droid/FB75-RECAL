@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#recal-frame{display:block;width:100%;height:100%;border:0;background:transparent}
+</style>
+</head>
+<body>
+<iframe id="recal-frame" title="Recalendarização compartilhada" sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-same-origin allow-popups"></iframe>
+<script>
+(() => {
+  const frame = document.getElementById('recal-frame');
+  let htmlAtual = null;
+  let ultimoHeight = 1750;
+  function streamlitMessage(type, extra={}) {
+    window.parent.postMessage({isStreamlitMessage:true, type, ...extra}, '*');
+  }
+  function setHeight(height) {
+    const next = Math.max(700, Math.min(4000, Number(height) || 1750));
+    if (next !== ultimoHeight) ultimoHeight = next;
+    streamlitMessage('streamlit:setFrameHeight', {height:ultimoHeight});
+  }
+  window.addEventListener('message', event => {
+    if (event.source === window.parent && event.data?.type === 'streamlit:render') {
+      const args = event.data.args || {};
+      if (typeof args.html === 'string' && args.html !== htmlAtual) {
+        htmlAtual = args.html;
+        frame.srcdoc = htmlAtual;
+        frame.onload = () => {
+          if (args.usuario) frame.contentWindow.postMessage({type:'sinPortalContext', usuario:args.usuario}, '*');
+          if (args.response) frame.contentWindow.postMessage({type:'sinPortalDbResponse', ...args.response}, '*');
+        };
+      } else {
+        if (args.usuario) frame.contentWindow?.postMessage({type:'sinPortalContext', usuario:args.usuario}, '*');
+        if (args.response) frame.contentWindow?.postMessage({type:'sinPortalDbResponse', ...args.response}, '*');
+      }
+      setHeight(args.height || 1750);
+    }
+    if (frame.contentWindow && event.source === frame.contentWindow && event.data?.type === 'sinPortalDbRequest') {
+      streamlitMessage('streamlit:setComponentValue', {value:event.data});
+    }
+  });
+  streamlitMessage('streamlit:componentReady', {apiVersion:1});
+  setHeight(1750);
+})();
+</script>
+</body>
+</html>

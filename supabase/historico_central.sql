@@ -78,3 +78,67 @@ revoke all on table public.portal_car_transacoes from anon, authenticated;
 revoke all on table public.portal_car_eventos from anon, authenticated;
 grant all on table public.portal_car_transacoes to service_role;
 grant all on table public.portal_car_eventos to service_role;
+
+
+-- Estado operacional global do portal: um período e etapas compartilhados por todos.
+create table if not exists public.portal_car_fluxo_controle (
+    id text primary key check (id = 'principal'),
+    periodo_inicio date not null,
+    periodo_fim date not null,
+    data_ref date,
+    atualizado_por text,
+    atualizado_em timestamptz not null default now(),
+    constraint portal_car_fluxo_controle_periodo_valido check (periodo_fim >= periodo_inicio)
+);
+
+create table if not exists public.portal_car_fluxo_etapas (
+    periodo_inicio date not null,
+    periodo_fim date not null,
+    etapa text not null,
+    concluida boolean not null default false,
+    token text not null default '',
+    detalhe text,
+    usuario text,
+    atualizado_em timestamptz not null default now(),
+    primary key (periodo_inicio, periodo_fim, etapa),
+    constraint portal_car_fluxo_etapas_periodo_valido check (periodo_fim >= periodo_inicio)
+);
+create index if not exists idx_portal_car_fluxo_etapas_periodo
+    on public.portal_car_fluxo_etapas (periodo_inicio, periodo_fim, concluida);
+
+-- Lotes compartilhados da Recalendarização. Os arquivos originais são lidos no navegador;
+-- somente o resultado proposto, progresso por grupo e conferência são persistidos.
+create table if not exists public.portal_car_recal_lotes (
+    id text primary key,
+    dados jsonb not null default '{}'::jsonb,
+    criado_em timestamptz not null default now(),
+    atualizado_em timestamptz not null default now(),
+    criado_por text
+);
+create index if not exists idx_portal_car_recal_lotes_criado
+    on public.portal_car_recal_lotes (criado_em desc);
+
+create table if not exists public.portal_car_recal_docs (
+    lote_id text not null references public.portal_car_recal_lotes(id) on delete cascade,
+    colecao text not null check (colecao in ('linhas', 'feito')),
+    documento_id text not null,
+    dados jsonb not null default '{}'::jsonb,
+    atualizado_em timestamptz not null default now(),
+    primary key (lote_id, colecao, documento_id)
+);
+create index if not exists idx_portal_car_recal_docs_lote
+    on public.portal_car_recal_docs (lote_id, colecao);
+
+-- Acesso somente pelo servidor autenticado do portal (service role).
+alter table public.portal_car_fluxo_controle enable row level security;
+alter table public.portal_car_fluxo_etapas enable row level security;
+alter table public.portal_car_recal_lotes enable row level security;
+alter table public.portal_car_recal_docs enable row level security;
+revoke all on table public.portal_car_fluxo_controle from anon, authenticated;
+revoke all on table public.portal_car_fluxo_etapas from anon, authenticated;
+revoke all on table public.portal_car_recal_lotes from anon, authenticated;
+revoke all on table public.portal_car_recal_docs from anon, authenticated;
+grant all on table public.portal_car_fluxo_controle to service_role;
+grant all on table public.portal_car_fluxo_etapas to service_role;
+grant all on table public.portal_car_recal_lotes to service_role;
+grant all on table public.portal_car_recal_docs to service_role;

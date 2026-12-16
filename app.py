@@ -13,6 +13,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from instrucoes_uso import renderizar_botao_instrucoes
 from tratamento_divergencias import (
     renderizar_resumo_operacional, renderizar_painel_tratamento,
@@ -31,6 +32,14 @@ from recuperacao_execucao import (
     salvar_artefato, recuperar_artefato, recuperar_upload_artefato,
     renderizar_aviso_recuperacao, renderizar_controle_nova_execucao,
     contexto_execucao, salvar_contexto_execucao, botao_retomar_etapa, salvar_estado_interativo,
+)
+
+# Componente leve que provoca uma atualização da sessão a cada 10 segundos.
+# Isso atualiza os rótulos/cadeados do menu nas sessões abertas, após mudanças
+# de qualquer usuário, sem colocar credenciais ou dados do Supabase no navegador.
+_PORTAL_SYNC_REFRESH = components.declare_component(
+    "sin_portal_global_refresh",
+    path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "portal_sync_component"),
 )
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
@@ -2632,11 +2641,30 @@ def pagina_montar_dados_adquirentes():
         "vsxadq_fbl3n_file", "vsxadq_fbl5n_file", "vsxadq_getnet_file", "vsxadq_stone_file", "vsxadq_pagarme_files",
     ))
     contexto_salvo = contexto_execucao()
-    if "montagem_relatorio_semana_data_ref" not in st.session_state and contexto_salvo.get("data_ref"):
+    _periodo_global_montagem = {}
+    try:
+        from historico_central import consultar_periodo_ativo_global
+        _periodo_global_montagem = consultar_periodo_ativo_global() or {}
+    except Exception:
+        pass
+    _data_ref_global = _periodo_global_montagem.get("data_ref") or _periodo_global_montagem.get("periodo_inicio")
+    _data_ref_global_iso = str(_data_ref_global or "")[:10]
+    _data_ref_local_atual = st.session_state.get("montagem_relatorio_semana_data_ref")
+    _data_ref_local_iso = _data_ref_local_atual.isoformat() if hasattr(_data_ref_local_atual, "isoformat") else str(_data_ref_local_atual or "")[:10]
+    _data_ref_global_vista = str(st.session_state.get("sin_montagem_periodo_global_seen") or "")[:10]
+    if not st.session_state.get("sin_montagem_periodo_global_inicializado"):
         try:
-            st.session_state["montagem_relatorio_semana_data_ref"] = datetime.date.fromisoformat(contexto_salvo["data_ref"])
+            if _data_ref_global_iso:
+                st.session_state["montagem_relatorio_semana_data_ref"] = datetime.date.fromisoformat(_data_ref_global_iso)
+            elif contexto_salvo.get("data_ref"):
+                st.session_state["montagem_relatorio_semana_data_ref"] = datetime.date.fromisoformat(str(contexto_salvo["data_ref"])[:10])
         except Exception:
             pass
+        st.session_state["sin_montagem_periodo_global_inicializado"] = True
+    elif _data_ref_global_iso and _data_ref_global_iso != _data_ref_global_vista and _data_ref_local_iso == _data_ref_global_vista:
+        # Atualização remota: só substitui a data local se o usuário não tiver
+        # uma seleção ainda não publicada nesta sessão.
+        st.session_state["montagem_relatorio_semana_data_ref"] = datetime.date.fromisoformat(_data_ref_global_iso)
 
     data_ref_semana = st.date_input(
         "Selecione uma data da semana que será montada",
@@ -2645,6 +2673,23 @@ def pagina_montar_dados_adquirentes():
         key="montagem_relatorio_semana_data_ref",
     )
     periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref_semana)
+    try:
+        from historico_central import consultar_periodo_ativo_global, salvar_periodo_ativo_global
+        _global_montagem_atual = consultar_periodo_ativo_global() or {}
+        if (
+            str(_global_montagem_atual.get("data_ref") or "") != data_ref_semana.isoformat()
+            or str(_global_montagem_atual.get("periodo_inicio") or "") != periodo_inicio.isoformat()
+            or str(_global_montagem_atual.get("periodo_fim") or "") != periodo_fim.isoformat()
+        ):
+            salvar_periodo_ativo_global(
+                data_ref=data_ref_semana, data_inicio=periodo_inicio, data_fim=periodo_fim,
+                usuario=str(st.session_state.get("usuario_logado", "")),
+            )
+            st.session_state.pop("sin_portal_car_periodo_global_cache", None)
+            st.session_state.pop("sin_portal_car_fluxo_global_cache", None)
+    except Exception as exc_periodo_global:
+        st.session_state["sin_portal_car_periodo_global_erro"] = str(exc_periodo_global)
+    st.session_state["sin_montagem_periodo_global_seen"] = data_ref_semana.isoformat()
     salvar_contexto_execucao({
         "data_ref": data_ref_semana.isoformat(),
         "periodo_inicio": periodo_inicio.isoformat(),
@@ -3954,6 +3999,7 @@ def pagina_montar_dados_adquirentes():
                 f"Pendente: {qtd_ids_800921_final} ID(s) 800921 e {qtd_divergencias_abertas} divergência(s) identificada(s) na execução."
             ),
             token=resultado_montagem.get("run_token"),
+            periodo=(periodo_inicio_hist, periodo_fim_hist),
         )
         if montagem_100 and resultado_montagem.get("xlsm_out"):
             _token_snapshot = str(resultado_montagem.get("run_token") or "")
@@ -5046,6 +5092,12 @@ if not _esta_autenticado():
 # Recupera a execução incompleta do usuário antes de montar o menu/páginas.
 # Se o Supabase não estiver preparado, o módulo registra aviso e mantém o portal operacional.
 inicializar_recuperacao()
+# Mantém todas as sessões consultando o mesmo estado central. O valor retornado
+# pelo componente muda em intervalos de 10s e causa rerun normal do Streamlit.
+try:
+    _PORTAL_SYNC_REFRESH(interval_ms=10000, key="sin_portal_global_refresh", default=0)
+except Exception as exc_sync:
+    st.session_state["sin_portal_global_refresh_erro"] = str(exc_sync)
 
 
 def _resolver_pagina_pasta(palavras_chave: tuple[str, ...], fallback_path: str) -> str:

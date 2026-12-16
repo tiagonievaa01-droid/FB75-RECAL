@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;height:0;overflow:hidden">
+<script>
+(() => {
+  let timer = null, intervalMs = 10000, tick = 0, ready = false;
+  const send = (type, extra={}) => window.parent.postMessage({isStreamlitMessage:true,type,...extra}, '*');
+  const start = () => {
+    if (timer) clearInterval(timer);
+    timer = setInterval(() => {
+      tick += 1;
+      send('streamlit:setComponentValue', {value:tick});
+    }, Math.max(5000, intervalMs));
+  };
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.type !== 'streamlit:render') return;
+    const args = event.data.args || {};
+    intervalMs = Number(args.interval_ms) || 10000;
+    if (!ready) ready = true;
+    send('streamlit:setFrameHeight', {height:0});
+    start();
+  });
+  ready = true;
+  send('streamlit:componentReady', {apiVersion:1});
+  send('streamlit:setFrameHeight', {height:0});
+})();
+</script></body></html>

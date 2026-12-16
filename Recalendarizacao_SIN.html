@@ -67,6 +67,76 @@ tr.flash td{background:light-dark(#ffe2c4,#4a2e18)}
 h3{margin:22px 0 8px}
 .alerta{margin:10px 0 0;padding:10px 14px;border-radius:8px;border:1px solid var(--warn);color:var(--ink);background:light-dark(#fff6e0,#2e2614);font-size:14px}.alerta.info{border-color:var(--line);background:var(--bg)}
 </style>
+<script id="sin-portal-shared-db-bridge">
+(() => {
+  const pending = new Map(), queue = [], listeners = new Set();
+  let seq = 0, active = false;
+  const POLL_MS = 2500;
+  function drain(){
+    if (active || !queue.length) return;
+    active = true;
+    const item = queue.shift();
+    const timer = setTimeout(() => {
+      pending.delete(item.requestId); active = false;
+      item.reject(new Error('O servidor não respondeu ao armazenamento compartilhado.'));
+      drain();
+    }, 30000);
+    pending.set(item.requestId, {...item, timer});
+    window.parent.postMessage({type:'sinPortalDbRequest', requestId:item.requestId, op:item.op, path:item.path, data:item.data}, '*');
+  }
+  const request = (op, path, data = {}) => new Promise((resolve, reject) => {
+    const requestId = `recal-${Date.now()}-${++seq}`;
+    queue.push({requestId, op, path, data, resolve, reject});
+    drain();
+  });
+  window.addEventListener('message', event => {
+    const msg = event.data || {};
+    if (msg.type === 'sinPortalDbResponse') {
+      const item = pending.get(msg.requestId); if (!item) return;
+      clearTimeout(item.timer); pending.delete(msg.requestId); active = false;
+      if (msg.error) item.reject(new Error(msg.error)); else item.resolve(msg.result);
+      // Os listeners têm polling próprio. Não os acordamos a cada resposta,
+      // evitando uma cascata de consultas quando vários usuários estão ativos.
+      drain();
+    }
+    if (msg.type === 'sinPortalContext' && msg.usuario) {
+      window.sinPortalUser = String(msg.usuario);
+      const field = document.getElementById('analista');
+      if (field) { field.value = window.sinPortalUser; field.readOnly = true; }
+    }
+  });
+  const snapDoc = raw => ({id:raw?.id || '', exists:!!raw?.exists, data:() => raw?.data || {}, metadata:{fromCache:false}});
+  const snapQuery = raw => ({docs:(raw?.docs || []).map(d => ({id:d.id, data:() => d.data || {}})), size:raw?.size || 0, empty:!(raw?.docs || []).length});
+  function subscribe(read, callback, error) {
+    let activeSub=true, busy=false, last=null;
+    const refresh=async()=>{
+      if(!activeSub || busy) return; busy=true;
+      try { const raw=await read(); const signature=JSON.stringify(raw); if(signature!==last && activeSub){last=signature; callback(raw);} }
+      catch(err){if(error && activeSub) error(err);} finally{busy=false;}
+    };
+    refresh(); const timer=setInterval(refresh,POLL_MS);
+    return ()=>{activeSub=false; clearInterval(timer);};
+  }
+  function docRef(path){ return {
+    id:path.split('/').pop(),
+    get:async()=>snapDoc(await request('getDoc',path)),
+    set:async data=>request('setDoc',path,data),
+    update:async data=>request('updateDoc',path,data),
+    delete:async()=>request('deleteDoc',path),
+    onSnapshot:(cb,err)=>subscribe(()=>request('getDoc',path),raw=>cb(snapDoc(raw)),err),
+    collection:name=>collectionRef(path+'/'+name)
+  }; }
+  function collectionRef(path,order=null,limit=null){ return {
+    path, doc:id=>docRef(path+'/'+id),
+    orderBy:(field,direction='asc')=>collectionRef(path,[field,direction],limit),
+    limit:n=>collectionRef(path,order,n),
+    get:async()=>snapQuery(await request('listCollection',path,{order,limit})),
+    onSnapshot:(cb,err)=>subscribe(()=>request('listCollection',path,{order,limit}),raw=>cb(snapQuery(raw)),err)
+  }; }
+  window.sinPortal={use:async name=>{if(name!=='db') throw new Error('Serviço compartilhado não reconhecido.'); return {doc:docRef,collection:collectionRef};}};
+})();
+</script>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 </head>
 <body>
@@ -359,9 +429,9 @@ const CH = 500;
 function toast(t){ const el = $('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => el.classList.remove('on'), 2200); }
 async function copy(text, what){ try { await navigator.clipboard.writeText(text); toast(what + ' copiado'); } catch(e){ $('dlgT').value = text; $('dlg').showModal(); $('dlgT').select(); } }
 $('dlgX').addEventListener('click', () => $('dlg').close());
-const quem = () => ($('analista').value || '').trim() || 'sem nome';
-try { $('analista').value = localStorage.getItem('recal:analista') || ''; } catch(e) {}
-$('analista').addEventListener('change', () => { try { localStorage.setItem('recal:analista', $('analista').value); } catch(e) {} });
+const quem = () => window.sinPortalUser || ($('analista').value || '').trim() || 'usuário do portal';
+// A identidade de auditoria vem do login autenticado do portal, nunca do localStorage.
+$('analista').readOnly = true;
 
 async function readSheet(file){
   if (/\.csv$/i.test(file.name)) return parseCSV(new TextDecoder('windows-1252').decode(await file.arrayBuffer()));
@@ -381,49 +451,40 @@ function alerta(id, rep, txt){ const el = $(id); if (!rep.length){ el.innerHTML 
   el.innerHTML = `<div class="alerta"><b>Atenção:</b> ${rep.length === 1 ? 'o arquivo' : rep.length + ' arquivos'} ${rep.slice(0,5).map(f => '<b>' + esc(f.name) + '</b>').join(', ')}${rep.length > 5 ? '…' : ''} ${rep.length === 1 ? txt : txt.replace('já foi carregado','já foram carregados').replace('foi ignorado','foram ignorados')}.</div>`;
   toast(rep.length === 1 ? 'Arquivo já carregado' : rep.length + ' arquivos já carregados'); }
 
-/* ---------- armazenamento (db compartilhado) ---------- */
+/* ---------- armazenamento compartilhado no Supabase via ponte segura do portal ---------- */
 function dbStatus(ok, txt){ const el = $('dbst'); el.className = 'tag ' + (ok ? 't-ok' : 't-err'); el.textContent = txt; }
-
-/* armazenamento local (neste computador) quando o compartilhado não existe */
-function localDb(){
-  const K = 'recal-local-db', subs = [];
-  const load = () => { try { return JSON.parse(localStorage.getItem(K) || '{}'); } catch(e) { return {}; } };
-  const save = s => { localStorage.setItem(K, JSON.stringify(s)); };
-  const notify = () => subs.forEach(f => f());
-  const snapDoc = (p, s) => ({id:p.split('/').pop(), exists: p in s, data: () => s[p], metadata:{fromCache:false}});
-  const kids = (c, s) => Object.keys(s).filter(k => k.startsWith(c + '/') && !k.slice(c.length + 1).includes('/'));
-  const docRef = p => ({id:p.split('/').pop(), path:p,
-    get: async () => snapDoc(p, load()),
-    set: async d => { const s = load(); s[p] = JSON.parse(JSON.stringify(d)); save(s); notify(); },
-    update: async d => { const s = load(); s[p] = {...(s[p] || {}), ...JSON.parse(JSON.stringify(d))}; save(s); notify(); },
-    delete: async () => { const s = load(); delete s[p]; save(s); notify(); },
-    onSnapshot: n => { const f = () => n(snapDoc(p, load())); subs.push(f); setTimeout(f, 0); return () => { const i = subs.indexOf(f); if (i >= 0) subs.splice(i, 1); }; },
-    collection: c => colRef(p + '/' + c)});
-  const colRef = (c, ord, lim) => { const q = {path:c, doc: id => docRef(c + '/' + (id || Math.random().toString(36).slice(2))),
-    orderBy: (f, d) => colRef(c, [f, d], lim), limit: n => colRef(c, ord, n),
-    get: async () => { const s = load(); let docs = kids(c, s).map(k => snapDoc(k, s)); if (ord) docs.sort((a, b) => String(a.data()[ord[0]]).localeCompare(String(b.data()[ord[0]])) * (ord[1] === 'desc' ? -1 : 1)); if (lim) docs = docs.slice(0, lim); return {docs, size:docs.length, empty:!docs.length}; },
-    onSnapshot: n => { const f = async () => n(await q.get()); subs.push(f); setTimeout(f, 0); return () => { const i = subs.indexOf(f); if (i >= 0) subs.splice(i, 1); }; }}; return q; };
-  try { localStorage.setItem(K + '-t', '1'); localStorage.removeItem(K + '-t'); } catch(e) { return null; }
-  return {doc: docRef, collection: colRef};
-}
-function usaLocal(motivo){
-  const db = localDb();
-  if (!db){ dbStatus(false, 'sem armazenamento'); $('lotesMsg').textContent = motivo + ' Este navegador também não permite salvar: o lote só vale enquanto a aba estiver aberta.'; return; }
-  st.db = db; st.dbLocal = true; dbStatus(true, 'salvo neste computador');
-  $('lotesNota').textContent = 'Lotes salvos só neste computador e navegador (' + motivo.replace(/\.$/, '') + '). Para você e outra pessoa verem o mesmo progresso, as duas precisam abrir a página logadas em claude.ai, com o link compartilhado.';
-  db.collection('lotes').orderBy('criadoEm','desc').limit(30).onSnapshot(renderLotes);
+async function migrarLotesLocaisAntigos(){
+  const chave = 'recal-local-db';
+  let antigos = {};
+  try { antigos = JSON.parse(localStorage.getItem(chave) || '{}'); } catch(e) { return; }
+  const caminhos = Object.keys(antigos).filter(k => k.startsWith('lotes/') && [2,4].includes(k.split('/').filter(Boolean).length)).sort((a,b) => a.split('/').length - b.split('/').length);
+  if (!caminhos.length) return;
+  let migrados = 0;
+  for (const caminho of caminhos){
+    try {
+      const ref = st.db.doc(caminho), atual = await ref.get();
+      if (!atual.exists){ await ref.set(antigos[caminho]); migrados++; }
+    } catch(e){
+      $('lotesNota').textContent = 'Há dados antigos neste navegador que ainda não foram migrados. A sincronização permanece ativa; tente atualizar a página para continuar a migração.';
+      return;
+    }
+  }
+  try { localStorage.removeItem(chave); } catch(e) {}
+  if (migrados) $('lotesNota').textContent = `${migrados} registro(s) local(is) antigo(s) foram incorporados ao histórico compartilhado. Todos os usuários agora visualizam o mesmo progresso.`;
 }
 
 async function conectaDb(){
   let use = null;
-  for (let i = 0; i < 16 && !use; i++){ use = window.claude?.use; if (!use) await new Promise(r => setTimeout(r, 250)); }
-  if (!use){ usaLocal('armazenamento compartilhado indisponível nesta visualização.'); return; }
+  for (let i = 0; i < 16 && !use; i++){ use = window.sinPortal?.use; if (!use) await new Promise(r => setTimeout(r, 250)); }
+  if (!use){ dbStatus(false, 'servidor indisponível'); $('lotesNota').textContent = 'Não foi possível conectar ao armazenamento compartilhado. Não crie lotes enquanto o indicador estiver indisponível.'; $('lotesMsg').textContent = 'Aguardando conexão segura com o Supabase.'; return; }
   try {
-    const db = await Promise.race([use('db'), new Promise(r => setTimeout(() => r('timeout'), 12000))]);
-    if (db === 'timeout' || !db){ usaLocal('armazenamento compartilhado ' + (db === 'timeout' ? 'sem resposta.' : 'não liberado nesta visualização.')); return; }
-    st.db = db; dbStatus(true, 'lotes compartilhados');
-    db.collection('lotes').orderBy('criadoEm','desc').limit(30).onSnapshot(renderLotes, e => { dbStatus(false, 'erro ao ler'); $('lotesMsg').textContent = 'Erro ao ler os lotes: ' + (e?.code || ''); });
-  } catch(e){ usaLocal('erro ao conectar ao armazenamento compartilhado.'); }
+    const db = await Promise.race([use('db'), new Promise(r => setTimeout(() => r('timeout'), 15000))]);
+    if (db === 'timeout' || !db){ dbStatus(false, 'sem conexão'); $('lotesNota').textContent = 'O armazenamento compartilhado não respondeu. O progresso não será salvo localmente.'; return; }
+    st.db = db; st.dbLocal = false; dbStatus(true, 'sincronizado entre usuários');
+    $('lotesNota').textContent = 'Histórico e progresso sincronizados pelo Supabase. As alterações realizadas por qualquer usuário aparecem para os demais automaticamente.';
+    db.collection('lotes').orderBy('criadoEm','desc').limit(30).onSnapshot(renderLotes, e => { dbStatus(false, 'erro ao ler'); $('lotesMsg').textContent = 'Erro ao ler os lotes compartilhados: ' + (e?.message || ''); });
+    await migrarLotesLocaisAntigos();
+  } catch(e){ dbStatus(false, 'erro de conexão'); $('lotesNota').textContent = 'Falha no armazenamento compartilhado: ' + (e?.message || e); $('lotesMsg').textContent = 'Não foi possível carregar os lotes.'; }
 }
 conectaDb();
 
@@ -437,7 +498,6 @@ function renderLotes(snap){
       <td class="small">${l.ultimo ? esc(`${l.ultimo.grupo} · ${l.ultimo.por} · ${hora(l.ultimo.em)}`) : '—'}</td>
       <td>${l.status === 'certificado' ? '<span class="tag t-ok">certificado</span>' : '<span class="tag t-warn">em andamento</span>'}</td>
       <td><div class="row"><button class="sm" data-act="abrir" data-id="${esc(l.id)}">${l.status === 'certificado' ? 'Ver' : 'Continuar'}</button><button class="sm ghost" data-act="excluir" data-id="${esc(l.id)}">Excluir</button></div></td></tr>`; }).join('') : '';
-  if (st.dbLocal){ try { const kb = Math.round((localStorage.getItem('recal-local-db') || '').length / 1024); $('lotesUso').textContent = `Espaço usado neste navegador: ${kb.toLocaleString('pt-BR')} KB de cerca de 5.000 KB. Exclua lotes certificados (depois de copiar o registro para a rede) para liberar espaço.`; } catch(e) {} }
 }
 
 /* ---------- novo lote ---------- */
@@ -511,16 +571,14 @@ $('salvar').addEventListener('click', async () => {
     manual: st.R.filter(r => r.status !== 'auto').map(r => ({conta:r.conta, doc:r.doc, data:r.dtBR, ref:r.refRaw, linhas:r.lines.length, valor:r.tot, motivo:r.status, cand:r.cands.slice(0,3)})),
     avisos: st.R.filter(r => r.obs).map(r => ({conta:r.conta, doc:r.doc, data:r.dtBR, ref:r.refRaw, linhas:r.lines.length, valor:r.tot, obs:r.obs})),
     status:'aberto', feitos:0, nChunks: Math.ceil(linhas.length / CH)};
-  if (!st.db){
-    if (!confirmaLocal()){ b.disabled = false; b.textContent = 'Salvar lote e começar'; return; }
-    abrirLocal(id, meta, linhas); b.disabled = false; b.textContent = 'Salvar lote e começar'; return; }
+  if (!st.db){ $('salvarMsg').innerHTML = '<span class="t-err">Armazenamento compartilhado indisponível. O lote não foi criado para evitar que fique visível somente neste computador.</span>'; b.disabled = false; b.textContent = 'Salvar lote e começar'; return; }
   try {
     await st.db.doc('lotes/' + id).set(meta);
     for (let k = 0; k * CH < linhas.length; k++) await st.db.doc(`lotes/${id}/linhas/c${k}`).set({rows: linhas.slice(k*CH, (k+1)*CH)});
     const chk = await st.db.doc('lotes/' + id).get();
     if (!chk.exists) throw {code:'não confirmado'};
     toast('Lote salvo'); show('novoLote', false); abrirLote(id);
-  } catch(e){ const cheio = /quota/i.test(String(e?.name || e?.message || e?.code)); $('salvarMsg').innerHTML = `<span class="t-err">O lote não foi salvo (${cheio ? 'espaço do navegador cheio: exclua lotes antigos e salve de novo' : esc(e?.code || e?.message || 'erro')}). Ele vai abrir só nesta aba; não feche a página até terminar.</span>`; abrirLocal(id, meta, linhas); }
+  } catch(e){ $('salvarMsg').innerHTML = `<span class="t-err">O lote não foi salvo no armazenamento compartilhado: ${esc(e?.message || e?.code || 'erro')}. Nenhum progresso local será criado.</span>`; }
   finally { b.disabled = false; b.textContent = 'Salvar lote e começar'; }
 });
 
@@ -533,9 +591,7 @@ async function excluirLote(id){
   } catch(e){ toast('Não foi possível excluir: ' + (e?.code || e?.message || '')); }
 }
 /* ---------- lote aberto ---------- */
-function confirmaLocal(){ $('salvarMsg').innerHTML = '<span class="t-err">O armazenamento não está disponível nesta visualização: o lote abriria só nesta aba e seria perdido ao fechar. Abra a página pelo link direto em claude.ai, logada, e crie o lote lá. Para seguir mesmo assim, clique de novo em Salvar.</span>'; if (st.avisouLocal) return true; st.avisouLocal = true; return false; }
 function fecharLote(){ st.unsub.forEach(u => { try { u(); } catch(e) {} }); st.unsub = []; st.cur = null; st.feito = new Map(); st.linhas = null; show('loteView', false); }
-function abrirLocal(id, meta, linhas){ fecharLote(); st.cur = {id, ...meta, local:true}; st.linhas = linhas; show('novoLote', false); show('loteView', true); renderLote(); }
 async function abrirLote(id){
   fecharLote(); show('loteView', true); show('novoLote', false); $('loteTitulo').textContent = 'Carregando lote…';
   const ref = st.db.doc('lotes/' + id);
@@ -554,7 +610,7 @@ function renderLote(){
   $('pb').style.width = (all.length ? f / all.length * 100 : 0) + '%';
   const ult = [...st.feito.entries()].sort((a,b) => String(b[1].em).localeCompare(String(a[1].em)))[0];
   $('ondeParou').innerHTML = (nx ? `<b>Próximo:</b> ${{T:'Texto no razão', C:'Texto no cliente (FBL5N)', A:'Atribuição'}[nx.g[0]]} · grupo ${esc(nx.g.slice(1))} <button class="sm" data-act="ir">Ir para onde parou</button>` : '<b class="t-ok">Todas as operações marcadas.</b> Rode a conferência.') +
-    (ult ? `<span class="small"> · último registro: grupo ${esc(ult[0])} por ${esc(ult[1].por)} em ${esc(hora(ult[1].em))}</span>` : '') + (c.local ? '<br><span class="t-warn small">Este lote não está salvo: o progresso se perde ao fechar a aba.</span>' : '');
+    (ult ? `<span class="small"> · último registro: grupo ${esc(ult[0])} por ${esc(ult[1].por)} em ${esc(hora(ult[1].em))}</span>` : '');
   const ck = x => { const v = st.feito.get(x.g); return `<td class="ck"><label><input type="checkbox" data-act="done" data-id="${esc(x.g)}" ${v ? 'checked' : ''}> Feito</label>${v ? `<div class="small">${esc(v.por)}<br>${esc(hora(v.em))}</div>` : ''}</td>`; };
   const cls = x => (st.feito.has(x.g) ? 'feito' : '') + (nx && nx.g === x.g ? ' prox' : '');
   $('tT').innerHTML = '<tr><th>Feito</th><th>Conta</th><th>Novo Texto</th><th class="num">Vendas</th><th class="num">Linhas</th><th class="num">Valor R$</th><th></th></tr>' +
@@ -595,9 +651,10 @@ function renderA(){
 async function marcar(g, on, por){
   const c = st.cur; if (!c) return;
   const v = {por: por || quem(), em: new Date().toISOString()};
-  if (c.local || !st.db){ on ? st.feito.set(g, v) : st.feito.delete(g); renderLote(); return; }
+  if (c.local || !st.db){ toast('Armazenamento compartilhado indisponível; operação não registrada.'); return; }
   const ref = st.db.doc(`lotes/${c.id}/feito/${g}`);
-  try { on ? await ref.set(v) : await ref.delete(); } catch(e){ toast('Não salvou: ' + (e?.code || '')); }
+  try { on ? await ref.set(v) : await ref.delete(); on ? st.feito.set(g, v) : st.feito.delete(g); renderLote(); }
+  catch(e){ toast('Não salvou no histórico compartilhado: ' + (e?.message || e?.code || '')); }
 }
 let contaTimer = null;
 function atualizaContagem(ultimoG){
@@ -661,8 +718,8 @@ setupDrop('d5', 'f5', async files => {
     for (const x of confirmados) await marcar(x.g, true, 'conferência');
     const certificado = res.diferentes === 0 && res.naoAlteradas === 0 && res.faltando === 0;
     const conf = {em:new Date().toISOString(), por:quem(), ...res};
-    if (c.local || !st.db){ c.conf = conf; if (certificado) c.status = 'certificado'; renderLote(); }
-    else { await st.db.doc('lotes/' + c.id).update({conf, status: certificado ? 'certificado' : 'aberto', feitos: ordem().filter(x => st.feito.has(x.g) || confirmados.includes(x)).length}); }
+    if (c.local || !st.db) throw new Error('Armazenamento compartilhado indisponível; a conferência não pode ser certificada.');
+    await st.db.doc('lotes/' + c.id).update({conf, status: certificado ? 'certificado' : 'aberto', feitos: ordem().filter(x => st.feito.has(x.g) || confirmados.includes(x)).length});
     $('r5').innerHTML = `<p>${certificado ? '<b class="t-ok">Lote certificado.</b> Use "Copiar para o Excel" e arquive na rede.' : `<b>${res.ok}</b> linhas iguais à proposta, <b>${res.naoAlteradas}</b> ainda não alteradas, <b class="${res.diferentes ? 't-err' : ''}">${res.diferentes}</b> alteradas diferente.`}${confirmados.length ? ` ${confirmados.length} grupos confirmados no SAP foram marcados como feitos.` : ''} Detalhe na seção Diferenças.</p>`;
   } catch(err){ $('r5').innerHTML = `<p class="t-err">${esc(err.message || err)}</p>`; }
 });
