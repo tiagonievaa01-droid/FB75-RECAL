@@ -24,12 +24,6 @@ def _declarar_componente(nome: str, diretorio: str):
     return components.declare_component(nome, path=str(caminho))
 
 
-# Componente de atualização compartilhada do menu (já utilizado pelo app.py).
-PORTAL_SYNC_REFRESH = _declarar_componente(
-    "sin_portal_global_refresh",
-    "portal_sync_component",
-)
-
 # Componente da Recalendarização. Registrado no mesmo contexto principal do app.
 RECALENDARIZACAO_COMPARTILHADA = _declarar_componente(
     "sin_recalendarizacao_compartilhada",

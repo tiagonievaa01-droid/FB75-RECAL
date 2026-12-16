@@ -33,9 +33,10 @@ from recuperacao_execucao import (
     contexto_execucao, salvar_contexto_execucao, botao_retomar_etapa, salvar_estado_interativo,
 )
 
-# Os componentes customizados são registrados uma única vez no contexto
-# principal do app e reutilizados pelas páginas multipágina.
-from componentes_portal import PORTAL_SYNC_REFRESH as _PORTAL_SYNC_REFRESH
+# O componente da Recalendarização é registrado uma única vez no contexto
+# principal. O monitor global usa st.fragment para não interromper processos.
+from componentes_portal import RECALENDARIZACAO_COMPARTILHADA as _RECALENDARIZACAO_COMPARTILHADA
+from sincronizacao_global import renderizar_monitor_sincronizacao_global
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
 # Isso evita conflitos com cópias de auth_supabase.py em outros diretórios do ambiente.
@@ -5087,11 +5088,14 @@ if not _esta_autenticado():
 # Recupera a execução incompleta do usuário antes de montar o menu/páginas.
 # Se o Supabase não estiver preparado, o módulo registra aviso e mantém o portal operacional.
 inicializar_recuperacao()
-# Mantém todas as sessões consultando o mesmo estado central. O valor retornado
-# pelo componente muda em intervalos de 10s e causa rerun normal do Streamlit.
+# Monitor compartilhado em fragmento: atualiza somente este bloco da sidebar.
+# Não provoca rerun integral e, portanto, não interrompe cálculos, uploads,
+# formulários nem execuções que estejam em andamento nesta sessão.
 try:
-    _PORTAL_SYNC_REFRESH(interval_ms=10000, key="sin_portal_global_refresh", default=0)
+    with st.sidebar:
+        renderizar_monitor_sincronizacao_global()
 except Exception as exc_sync:
+    # O monitor é informativo; uma falha de consulta não interrompe o portal.
     st.session_state["sin_portal_global_refresh_erro"] = str(exc_sync)
 
 
