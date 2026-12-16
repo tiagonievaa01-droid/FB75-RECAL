@@ -13,7 +13,6 @@ from decimal import Decimal, ROUND_HALF_UP
 import xml.etree.ElementTree as ET
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 from instrucoes_uso import renderizar_botao_instrucoes
 from tratamento_divergencias import (
     renderizar_resumo_operacional, renderizar_painel_tratamento,
@@ -34,13 +33,9 @@ from recuperacao_execucao import (
     contexto_execucao, salvar_contexto_execucao, botao_retomar_etapa, salvar_estado_interativo,
 )
 
-# Componente leve que provoca uma atualização da sessão a cada 10 segundos.
-# Isso atualiza os rótulos/cadeados do menu nas sessões abertas, após mudanças
-# de qualquer usuário, sem colocar credenciais ou dados do Supabase no navegador.
-_PORTAL_SYNC_REFRESH = components.declare_component(
-    "sin_portal_global_refresh",
-    path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "portal_sync_component"),
-)
+# Os componentes customizados são registrados uma única vez no contexto
+# principal do app e reutilizados pelas páginas multipágina.
+from componentes_portal import PORTAL_SYNC_REFRESH as _PORTAL_SYNC_REFRESH
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
 # Isso evita conflitos com cópias de auth_supabase.py em outros diretórios do ambiente.

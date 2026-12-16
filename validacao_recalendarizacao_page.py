@@ -1,7 +1,6 @@
 from pathlib import Path
 import streamlit as st
 from instrucoes_uso import renderizar_botao_instrucoes
-import streamlit.components.v1 as components
 from auth_supabase import renderizar_controle_usuario_sidebar, verificar_autenticacao
 from tema_sin import (
     aplicar_tema_sin,
@@ -12,10 +11,7 @@ from tema_sin import (
 from fluxo_sequencial import exigir_etapa, confirmar_recalendarizacao, invalidar_fluxo_desde, etapa_concluida
 from recuperacao_execucao import iniciar_etapa, renderizar_aviso_recuperacao
 
-_COMPONENTE_RECAL = components.declare_component(
-    "sin_recalendarizacao_compartilhada",
-    path=str(Path(__file__).resolve().parent / "recalendarizacao_component"),
-)
+from componentes_portal import RECALENDARIZACAO_COMPARTILHADA as _COMPONENTE_RECAL
 
 try:
     st.set_page_config(
