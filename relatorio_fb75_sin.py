@@ -1564,6 +1564,32 @@ def renderizar_central_relatorios_fb75(
                                    mime="application/vnd.ms-excel.sheet.macroEnabled.12",
                                    key=f"fb75_download_xlsm_atualizado_{assinatura_fechamento}",
                                    use_container_width=True)
+                # A atualização do XLSM só chega aqui após auditoria documental 100%
+                # (log de sucesso + conferência exata dos documentos/contas/valores na FBL3N).
+                try:
+                    datas_periodo = re.findall(r"(\d{2}/\d{2}/\d{4})", str(periodo_execucao or ""))
+                    if len(datas_periodo) >= 2:
+                        data_inicio_hist = datetime.strptime(datas_periodo[0], "%d/%m/%Y").date()
+                        data_fim_hist = datetime.strptime(datas_periodo[1], "%d/%m/%Y").date()
+                        from historico_central import sincronizar_snapshot_xlsm, registrar_evento_etapa
+                        token_auditoria = assinatura_fechamento
+                        sincronizar_snapshot_xlsm(
+                            xlsm_bytes=resultado_xlsm["bytes"], data_inicio=data_inicio_hist, data_fim=data_fim_hist,
+                            run_token=token_auditoria, usuario=user_now, nome_arquivo=resultado_xlsm["nome"],
+                            etapa="fb75_auditoria", evento="snapshot_pos_fb75_auditoria",
+                        )
+                        registrar_evento_etapa(
+                            etapa="fb75_auditoria", evento="baixa_manual_confirmada",
+                            status="baixa_manual_confirmada", data_inicio=data_inicio_hist, data_fim=data_fim_hist,
+                            run_token=token_auditoria, usuario=user_now, arquivo_nome=resultado_xlsm["nome"],
+                            detalhe="Créditos manuais atualizados somente após log de sucesso e conferência exata na FBL3N.",
+                            dados={"credito_manual": int(cont.get("credito_manual", 0) or 0),
+                                   "credito_internacional": int(cont.get("credito_internacional", 0) or 0),
+                                   "baixa_automatica_preservadas": int(cont.get("baixa_automatica_preservadas", 0) or 0),
+                                   "alteradas": int(cont.get("alteradas", 0) or 0)},
+                        )
+                except Exception as exc_historico:
+                    st.caption(f"Histórico central da auditoria FB75 não atualizado: {exc_historico}")
         else:
             st.warning("A atualização do XLSM está bloqueada até que todos os documentos tenham SUCESSO e correspondência exata na FBL3N.")
 

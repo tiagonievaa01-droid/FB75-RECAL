@@ -877,6 +877,24 @@ def callback_registrar_historico_montagem(
             "arquivo_nome": registro.get("arquivo_nome"),
             "mensagem": "Relatório Semanal registrado no histórico permanente.",
         }
+        # A camada central é best-effort e independente do motor de montagem.
+        # Se o SQL ainda não tiver sido aplicado, o relatório semanal continua salvo
+        # no histórico legado e a operação não é interrompida.
+        try:
+            from historico_central import sincronizar_snapshot_xlsm
+            resumo_central = sincronizar_snapshot_xlsm(
+                xlsm_bytes=arquivo,
+                data_inicio=dt.date.fromisoformat(data_inicio_iso),
+                data_fim=dt.date.fromisoformat(data_fim_iso),
+                run_token=run_token,
+                usuario=str(st.session_state.get("usuario_logado", "")),
+                nome_arquivo=str(registro.get("arquivo_nome") or "Relatorio_Semanal_Consolidado.xlsm"),
+                etapa="montar_dados",
+                evento="montagem_concluida_snapshot",
+            )
+            st.session_state["montagem_historico_central_status"] = {"ok": True, "resumo": resumo_central}
+        except Exception as exc_central:
+            st.session_state["montagem_historico_central_status"] = {"ok": False, "mensagem": str(exc_central)}
     except Exception as exc:
         st.session_state[status_key] = {
             "ok": False,

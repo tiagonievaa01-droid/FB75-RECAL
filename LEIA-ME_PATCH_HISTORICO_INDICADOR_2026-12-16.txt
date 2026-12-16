@@ -1,0 +1,92 @@
+S.I.N. PORTAL CAR — PATCH DE HISTÓRICO CENTRAL E INDICADOR SEMANAL
+Data: 16/12/2026
+
+1. CONTEÚDO DO PATCH
+
+Arquivos existentes que devem ser substituídos na raiz do projeto:
+- app.py
+- fluxo_sequencial.py
+- historico_relatorio_semanal.py
+- fb75_page.py
+- relatorio_fb75_sin.py
+- Validacao_SAP_X_ADQ.py
+- pages/2_Conciliacao_Multi_Base.py
+- pages/3_Validacao_Baixa_FBL3N_FBL5N.py
+
+Novos arquivos:
+- historico_central.py
+- indicador_semanal.py
+- supabase/historico_central.sql
+
+O ZIP contém somente esses arquivos e este manual. O ZIP de checkpoint original não é alterado.
+
+2. ANTES DE PUBLICAR
+
+A) Faça uma cópia/branch do projeto atual.
+B) Extraia o conteúdo deste patch sobre a pasta FB75-RECAL-main, mantendo a estrutura de pastas.
+C) No Supabase SQL Editor, execute uma única vez o arquivo:
+   supabase/historico_central.sql
+D) Confirme que a aplicação já utiliza uma credencial privada do Supabase no servidor:
+   SUPABASE_SERVICE_ROLE_KEY ou [supabase].service_role_key.
+   Não publique essa chave no GitHub nem no código.
+E) Faça commit/push e aguarde o deploy normal do Streamlit.
+
+Não é necessário alterar requirements.txt. O patch utiliza dependências já listadas no projeto.
+
+3. O QUE ESTA VERSÃO ENTREGA
+
+- Histórico central por transação e por etapa, independente dos motores de conciliação.
+- Chave de transação composta para identificar cargas repetidas e evitar duplicidades.
+- Preservação de status já confirmados: uma carga posterior com STATUS Creditar não reabre automaticamente uma transação que já estava confirmada no histórico central.
+- Recorte estrito por data de venda no período selecionado. Linhas de semanas diferentes presentes no mesmo XLSM não são atribuídas ao período consultado.
+- Registro best-effort dos resultados da Montagem, Equals, FBL5N, validação prévia FB75, auditoria FB75 pós-SAP, Check das Baixas, Recalendarização e SAP x ADQ.
+- Nova página Indicador Semanal, com consulta sem upload, filtros, KPIs, cobertura de baixas, gráficos e abas de consulta.
+- Recalendarização e Validação SAP x ADQ passam a compartilhar a mesma condição de acesso: ao menos uma baixa confirmada no período ativo. A regra sequencial das demais etapas permanece inalterada.
+- Dados pessoais minimizados no novo histórico central: CPF/CNPJ e nome do cliente não são copiados para o payload analítico; cartão é mascarado, mantendo apenas os quatro últimos dígitos. O XLSM original e o armazenamento legado não são modificados por este patch.
+
+4. ROTEIRO DE TESTE COM O ARQUIVO SEMANA 2
+
+Arquivo de referência utilizado no teste local:
+Relatorio_Semanal_Consolidado_Semana2.xlsm
+
+A leitura identificou 841 linhas no arquivo completo. No recorte de 07/12/2026 a 13/12/2026:
+- 459 registros no período;
+- 228 com STATUS Baixa Automática;
+- 229 com STATUS Crédito Manual;
+- 1 com STATUS Crédito Internacional;
+- 1 com STATUS Estorno Total;
+- 458 baixas confirmadas (Baixa Automática + Crédito Manual + Crédito Internacional).
+
+O indicador de fechamento considera 458 vendas elegíveis, excluindo o estorno, com 100% de cobertura confirmada para o recorte do arquivo testado.
+
+Após aplicar o SQL e publicar o patch:
+1. Entre no portal com usuário autenticado.
+2. Abra GESTÃO E FECHAMENTO > Indicador Semanal.
+3. Selecione Dezembro/2026 > Semana 2.
+4. Confirme que os dados aparecem sem upload adicional.
+5. Confira o recorte 07/12/2026 a 13/12/2026 e os KPIs acima.
+6. Verifique que Recalendarização e Validação SAP x ADQ aparecem liberadas juntas para o período que possui baixas confirmadas.
+7. Verifique que as outras etapas continuam obedecendo à cadeia sequencial original.
+
+5. LIMITES DE HOMOLOGAÇÃO
+
+- O código passou por compilação Python e testes locais de leitura, recorte semanal, unicidade de chaves, sanitização do payload e condição conjunta dos cadeados.
+- Não foi possível iniciar o Streamlit neste ambiente de preparação porque a dependência streamlit não está instalada aqui.
+- Não há conexão/credenciais do Supabase nem ambiente SAP nesta sessão. Portanto, o SQL ainda precisa ser aplicado e o teste real deve ocorrer no deploy do portal.
+- A execução real do SAP, o upload ao SharePoint e a persistência Supabase não foram simulados nem declarados como homologados.
+
+6. XLSM COM UMA ÚNICA ABA
+
+O XLSM de origem não foi modificado. A análise identificou 15 abas, 13 ocultas, além de VBA, pivôs, segmentações, conexões e modelo de dados. Existem referências de codenames das abas no projeto VBA.
+
+O portal lê explicitamente a aba Dados_Adquirentes e não depende das demais abas para o Indicador Semanal. Excluir fisicamente as abas do arquivo mestre pode quebrar macros/relatórios do Excel. A criação de uma cópia de distribuição com somente Dados_Adquirentes deve ser tratada separadamente, depois de definir se essa cópia poderá perder as macros/VBA e os recursos de pivô/modelo de dados.
+
+7. APROVAÇÕES SEMANAL E MENSAL
+
+O fluxo de assinatura PDF ainda não está ativado neste patch. A autenticação atual identifica os usuários pelo e-mail de login, e o código não contém um vínculo validado entre os quatro nomes/cargos aprovadores e os e-mails reais. Para ativar as assinaturas com controle de acesso, é necessário cadastrar os e-mails de login correspondentes a:
+- Contas a Receber — Tiago Nieva;
+- Contas a Receber — Vitor Noronha;
+- Supervisora Contas a Receber — Andressa Porto;
+- Gerente Financeiro — Fernanda Sousa.
+
+A aprovação da Fernanda será configurada como fechamento mensal separado, após a consolidação das semanas do mês. Não será incluída no circuito semanal.

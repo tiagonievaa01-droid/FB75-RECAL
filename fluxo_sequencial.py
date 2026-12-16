@@ -147,10 +147,105 @@ def registrar_etapa(etapa: str, concluida: bool, detalhe: str = "", token: str |
         st.rerun()
 
 
+def _parse_data_periodo(valor: Any):
+    import datetime as dt
+    texto = str(valor or "").strip()
+    if not texto:
+        return None
+    for formato in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return dt.datetime.strptime(texto[:10], formato).date()
+        except Exception:
+            pass
+    return None
+
+
+def _periodo_selecionado() -> tuple[Any, Any] | None:
+    """Obtém o período ativo sem solicitar novos dados ao operador."""
+    try:
+        from recuperacao_execucao import contexto_execucao
+        contexto = contexto_execucao() or {}
+    except Exception:
+        contexto = {}
+    resultado_baixa = st.session_state.get("validacao_baixa_auto_ultimo_resultado") or {}
+    candidatos = [
+        (contexto.get("portal_periodo_ativo_inicio"), contexto.get("portal_periodo_ativo_fim")),
+        (resultado_baixa.get("data_ini"), resultado_baixa.get("data_fim")),
+        (contexto.get("check_baixas_periodo_inicio"), contexto.get("check_baixas_periodo_fim")),
+        (contexto.get("periodo_inicio"), contexto.get("periodo_fim")),
+        (contexto.get("fb75_periodo_inicio"), contexto.get("fb75_periodo_fim")),
+        (st.session_state.get("fb75_periodo_inicio"), st.session_state.get("fb75_periodo_fim")),
+    ]
+    periodos_check = contexto.get("check_baixas_periodos") or {}
+    if isinstance(periodos_check, dict):
+        ordenados = sorted(
+            [v for v in periodos_check.values() if isinstance(v, dict)],
+            key=lambda v: str(v.get("data_ref") or v.get("periodo_inicio") or ""),
+            reverse=True,
+        )
+        if ordenados:
+            candidatos.append((ordenados[0].get("periodo_inicio"), ordenados[0].get("periodo_fim")))
+    for inicio_bruto, fim_bruto in candidatos:
+        inicio = _parse_data_periodo(inicio_bruto)
+        fim = _parse_data_periodo(fim_bruto)
+        if inicio and fim and fim >= inicio:
+            return inicio, fim
+    return None
+
+
+def _xlsm_tem_baixa_confirmada_local(xlsm_bytes: Any, inicio, fim) -> bool:
+    if not isinstance(xlsm_bytes, (bytes, bytearray)) or not xlsm_bytes:
+        return False
+    try:
+        from historico_central import _ler_xml_planilha, _date_iso, _normalizar_texto
+        registros = _ler_xml_planilha(bytes(xlsm_bytes), "Dados_Adquirentes")
+        status_confirmados = {"BAIXAAUTOMATICA", "CREDITOMANUAL", "CREDITOINTERNACIONAL"}
+        for linha in registros:
+            status = _normalizar_texto(linha.get("STATUS", ""))
+            data = _date_iso(linha.get("TRANSACAO", linha.get("DATA VENDA", "")))
+            if status in status_confirmados and data:
+                data_obj = _parse_data_periodo(data)
+                if data_obj and inicio <= data_obj <= fim:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def _ha_baixa_confirmada_no_periodo() -> bool:
+    periodo = _periodo_selecionado()
+    if not periodo:
+        return False
+    inicio, fim = periodo
+    # Resultado FBL5N e XLSM atualizado após auditoria FB75 são fontes locais
+    # verificáveis. A validação prévia FB75, isoladamente, não é evidência de baixa.
+    resultado_baixa = st.session_state.get("validacao_baixa_auto_ultimo_resultado") or {}
+    if _xlsm_tem_baixa_confirmada_local(resultado_baixa.get("xlsm_final"), inicio, fim):
+        return True
+    resultado_fb75 = st.session_state.get("fb75_xlsm_atualizado_resultado") or {}
+    if _xlsm_tem_baixa_confirmada_local(resultado_fb75.get("bytes"), inicio, fim):
+        return True
+    resultado_montagem = st.session_state.get("montagem_dados_ultimo_resultado") or {}
+    if _xlsm_tem_baixa_confirmada_local(resultado_montagem.get("xlsm_out"), inicio, fim):
+        return True
+    try:
+        from historico_central import periodo_tem_baixa_confirmada
+        return periodo_tem_baixa_confirmada(inicio, fim)
+    except Exception:
+        # O histórico central pode ainda não estar implantado no Supabase.
+        return False
+
+
 def etapa_liberada(etapa: str) -> bool:
     nomes = [nome for nome, _ in ETAPAS_FLUXO]
     if etapa not in nomes:
         return False
+    # Recalendarização e SAP x ADQ têm uma condição de liberação conjunta:
+    # basta uma venda da semana com baixa comprovada no XLSM pós-FBL5N ou no
+    # resultado pós-auditoria FB75 (log + FBL3N). As demais etapas mantêm a
+    # cadeia sequencial original sem qualquer alteração.
+    if etapa in {"recalendarizacao", "validacao_sap_adq"}:
+        return _ha_baixa_confirmada_no_periodo()
     indice = nomes.index(etapa)
     estado = _estado()
     return all(bool(estado.get(nome, {}).get("concluida")) for nome in nomes[:indice])
@@ -159,6 +254,9 @@ def etapa_liberada(etapa: str) -> bool:
 def titulo_menu_fluxo(etapa: str, titulo: str) -> str:
     """Exibe concluído, liberado ou cadeado no menu conforme o fluxo atual."""
     registro = _estado().get(etapa, {})
+    if etapa in {"recalendarizacao", "validacao_sap_adq"}:
+        # O acesso dessas telas depende do período ativo, não de um check anterior.
+        return titulo if etapa_liberada(etapa) else f"🔒 {titulo}"
     if bool(registro.get("concluida")):
         return f"✅ {titulo}"
     return titulo if etapa_liberada(etapa) else f"🔒 {titulo}"
@@ -175,6 +273,11 @@ def exigir_etapa(etapa: str) -> None:
         rotulo for nome, rotulo in ETAPAS_FLUXO[:indice]
         if not bool(estado.get(nome, {}).get("concluida"))
     ]
+    if etapa in {"recalendarizacao", "validacao_sap_adq"}:
+        st.warning("🔒 Esta página e a Validação SAP x ADQ são liberadas em conjunto quando houver ao menos uma baixa confirmada no período selecionado.")
+        st.info("Confirmações aceitas: Baixa Automática registrada no XLSM pós-FBL5N ou Crédito Manual/Internacional após auditoria do log e conferência exata na FBL3N.")
+        st.caption("Validação prévia FB75, justificativas e downloads do VBScript não contam como baixa confirmada.")
+        st.stop()
     st.warning("🔒 Esta página está bloqueada. Conclua a etapa anterior com 100% de conciliação e sem divergências pendentes para liberar o próximo passo.")
     st.info("Etapa(s) que ainda precisa(m) ser concluída(s): " + " → ".join(pendentes))
     st.caption("O bloqueio impede uploads, reprocessamentos e downloads desta etapa até a conclusão do fluxo anterior.")
@@ -182,10 +285,22 @@ def exigir_etapa(etapa: str) -> None:
 
 
 def confirmar_recalendarizacao() -> None:
-    """Marca o módulo HTML como concluído após confirmação explícita do operador."""
+    """Marca a etapa e registra o evento histórico após confirmação explícita."""
+    token = gerar_token_execucao("recalendarizacao-confirmada", len(st.session_state))
     registrar_etapa(
-        "recalendarizacao",
-        True,
+        "recalendarizacao", True,
         detalhe="Conclusão confirmada pelo operador no módulo de recalendarização.",
-        token=gerar_token_execucao("recalendarizacao-confirmada", len(st.session_state)),
+        token=token,
     )
+    periodo = _periodo_selecionado()
+    if periodo:
+        try:
+            from historico_central import registrar_evento_etapa
+            registrar_evento_etapa(
+                etapa="recalendarizacao", evento="recalendarizacao_confirmada",
+                status="confirmada_pelo_operador", data_inicio=periodo[0], data_fim=periodo[1],
+                run_token=token, usuario=str(st.session_state.get("usuario_logado", "")),
+                detalhe="Conclusão da recalendarização confirmada explicitamente pelo operador.",
+            )
+        except Exception as exc:
+            st.session_state["historico_central_erro_recalendarizacao"] = str(exc)

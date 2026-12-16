@@ -2649,6 +2649,8 @@ def pagina_montar_dados_adquirentes():
         "data_ref": data_ref_semana.isoformat(),
         "periodo_inicio": periodo_inicio.isoformat(),
         "periodo_fim": periodo_fim.isoformat(),
+        "portal_periodo_ativo_inicio": periodo_inicio.isoformat(),
+        "portal_periodo_ativo_fim": periodo_fim.isoformat(),
         "semana_ref": int(semana_ref),
     })
     st.caption(
@@ -3953,9 +3955,25 @@ def pagina_montar_dados_adquirentes():
             ),
             token=resultado_montagem.get("run_token"),
         )
+        if montagem_100 and resultado_montagem.get("xlsm_out"):
+            _token_snapshot = str(resultado_montagem.get("run_token") or "")
+            if st.session_state.get("montagem_central_snapshot_token") != _token_snapshot:
+                try:
+                    from historico_central import sincronizar_snapshot_xlsm
+                    sincronizar_snapshot_xlsm(
+                        xlsm_bytes=resultado_montagem["xlsm_out"],
+                        data_inicio=periodo_inicio_hist, data_fim=periodo_fim_hist,
+                        run_token=_token_snapshot,
+                        usuario=str(st.session_state.get("usuario_logado", "")),
+                        nome_arquivo=nome_relatorio_semana,
+                        etapa="montar_dados", evento="montagem_concluida_snapshot",
+                    )
+                    st.session_state["montagem_central_snapshot_token"] = _token_snapshot
+                except Exception as exc_historico:
+                    st.session_state["montagem_central_snapshot_erro"] = str(exc_historico)
         if montagem_100:
             st.success("✅ Etapa 1 concluída. Validação Equals está liberada no menu.")
-        else:
+        if not montagem_100:
             st.warning("🔒 A próxima página permanece bloqueada até zerar todos os IDs 800921 e reprocessar com zero divergências.")
 
     if not st.session_state.get("montagem_dados_ultimo_resultado"):
@@ -4292,7 +4310,11 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
         "data_inicial": data_inicial.isoformat(),
         "data_final": data_final.isoformat(),
     }
-    salvar_contexto_execucao({"periodos_validacao_baixa": periodos_baixa_salvos})
+    salvar_contexto_execucao({
+        "periodos_validacao_baixa": periodos_baixa_salvos,
+        "portal_periodo_ativo_inicio": data_inicial.isoformat(),
+        "portal_periodo_ativo_fim": data_final.isoformat(),
+    })
     assinatura_periodo_atual = (data_inicial.isoformat(), data_final.isoformat())
     assinatura_periodo_anterior = st.session_state.get("validacao_baixa_auto_period_signature")
     st.session_state["validacao_baixa_auto_period_signature"] = assinatura_periodo_atual
@@ -4967,6 +4989,29 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
             ),
             token=resultado_e2.get("run_token"),
         )
+        try:
+            from historico_central import registrar_evento_etapa, sincronizar_snapshot_xlsm
+            _usuario_hist = str(st.session_state.get("usuario_logado", ""))
+            _token_hist = str(resultado_e2.get("run_token") or "")
+            _arquivo_hist = "Relatorio_Semanal_Baixa_Automatica_FBL5N.xlsm"
+            _evento_status = "baixa_automatica_confirmada" if len(encontrados) > 0 else "nenhuma_baixa_confirmada"
+            sincronizar_snapshot_xlsm(
+                xlsm_bytes=resultado_e2.get("xlsm_final") or b"",
+                data_inicio=data_inicial, data_fim=data_final, run_token=_token_hist,
+                usuario=_usuario_hist, nome_arquivo=_arquivo_hist,
+                etapa="validacao_baixa_automatica", evento="snapshot_pos_fbl5n",
+            )
+            registrar_evento_etapa(
+                etapa="validacao_baixa_automatica", evento="resultado_validacao_fbl5n",
+                status=_evento_status, data_inicio=data_inicial, data_fim=data_final,
+                run_token=_token_hist, usuario=_usuario_hist, arquivo_nome=_arquivo_hist,
+                detalhe=(f"{len(encontrados)} venda(s) com baixa automática identificada(s) e valor total validado com tolerância zero."),
+                dados={"baixas_confirmadas": len(encontrados), "grupos_fbl5n": len(grupos_fbl),
+                       "grupos_conciliados": len(chaves_fbl_utilizadas), "divergencias_abertas": qtd_divergencias_abertas,
+                       "cobertura_percentual": round(cobertura_fbl, 2), "baixa_100": bool(baixa_100)},
+            )
+        except Exception as exc_historico:
+            st.caption(f"Histórico central FBL5N não atualizado nesta execução: {exc_historico}")
         if baixa_100:
             st.success("✅ Validação de Baixa Automática concluída com 100% de correspondência FBL5N. Lançamento FB75 está liberado.")
         else:
@@ -5069,8 +5114,15 @@ pag_validacao_sap_adq = st.Page(
     "Validacao_SAP_X_ADQ.py",
     title=titulo_menu_fluxo("validacao_sap_adq", "Validação SAP x ADQ"),
 )
+pag_indicador_semanal = st.Page(
+    "indicador_semanal.py",
+    title="Indicador Semanal",
+)
 
 menus_portal = {
+    "GESTÃO E FECHAMENTO": [
+        pag_indicador_semanal,
+    ],
     "Conciliação e Recalendarização de Cartão": [
         pag_principal,
         pag_validacao_equals,
@@ -5097,6 +5149,7 @@ paginas_modulares = {
     pag_provisao_tarifas,
     pag_validacao_recalendarizacao,
     pag_validacao_sap_adq,
+    pag_indicador_semanal,
 }
 if nav not in paginas_modulares:
     aplicar_tema_sin()

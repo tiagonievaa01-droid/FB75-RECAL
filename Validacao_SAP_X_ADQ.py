@@ -2768,6 +2768,31 @@ def render_pagina_validacao_sap_adq():
                 detalhe=("FBL3N, FBL5N e adquirentes conciliados sem divergências." if resultado.get("tudo_100_porcento") else f"{len(resultado.get('divergencias', []))} divergência(s) identificada(s)."),
                 token=resultado.get("_workflow_run_token"),
             )
+            try:
+                from historico_central import registrar_evento_etapa
+                import datetime as _dt_hist
+                _datas_hist = []
+                for _item_hist in itens_adq:
+                    _valor_data = str(_item_hist.get("data_venda") or "").strip()
+                    for _fmt_data in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
+                        try:
+                            _datas_hist.append(_dt_hist.datetime.strptime(_valor_data[:10], _fmt_data).date())
+                            break
+                        except Exception:
+                            pass
+                if _datas_hist:
+                    _inicio_hist, _fim_hist = min(_datas_hist), max(_datas_hist)
+                    registrar_evento_etapa(
+                        etapa="validacao_sap_adq", evento="resultado_validacao_sap_adq",
+                        status=("conciliado_100" if resultado.get("tudo_100_porcento") and not resultado.get("divergencias") else "com_divergencias"),
+                        data_inicio=_inicio_hist, data_fim=_fim_hist,
+                        run_token=str(resultado.get("_workflow_run_token") or ""),
+                        usuario=str(st.session_state.get("usuario_logado", "")),
+                        detalhe="Resultado da validação SAP x ADQ registrado sem alterar o motor de conciliação.",
+                        dados={"totais": resultado.get("totais", {}), "divergencias": len(resultado.get("divergencias", []))},
+                    )
+            except Exception as exc_historico:
+                st.caption(f"Histórico central SAP x ADQ não atualizado: {exc_historico}")
             st.session_state["vsxadq_stats_status"] = stats_status
             st.session_state["vsxadq_arquivos_info"] = {
                 "FBL3N": f_fbl3n.name,

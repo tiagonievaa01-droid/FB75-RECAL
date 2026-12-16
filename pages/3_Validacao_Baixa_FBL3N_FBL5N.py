@@ -2747,6 +2747,8 @@ def render_pagina_validacao_baixa():
         contexto.get("check_baixas_data_ref") != data_ref.isoformat()
         or contexto.get("check_baixas_periodo_inicio") != periodo_inicio_txt
         or contexto.get("check_baixas_periodos") != periodos_historicos
+        or contexto.get("portal_periodo_ativo_inicio") != periodo_inicio_txt
+        or contexto.get("portal_periodo_ativo_fim") != periodo_fim_txt
     ):
         salvar_contexto_execucao({
             "check_baixas_data_ref": data_ref.isoformat(),
@@ -2754,6 +2756,8 @@ def render_pagina_validacao_baixa():
             "check_baixas_periodo_fim": periodo_fim_txt,
             "check_baixas_semana_ref": int(semana_ref),
             "check_baixas_periodos": periodos_historicos,
+            "portal_periodo_ativo_inicio": periodo_inicio_txt,
+            "portal_periodo_ativo_fim": periodo_fim_txt,
         })
 
     # Limpeza isolada: ativa upload manual apenas nesta página, sem apagar fontes anteriores.
@@ -3209,6 +3213,18 @@ def render_pagina_validacao_baixa():
                 detalhe=f"Check das Baixas SAP {periodo_label} concluído sem divergências.",
                 token=resultado.get("_workflow_run_token") or periodo_key,
             )
+            try:
+                from historico_central import registrar_evento_etapa
+                registrar_evento_etapa(
+                    etapa="validacao_sap", evento="check_baixas_sap_concluido", status="conciliado_100",
+                    data_inicio=periodo_inicio, data_fim=periodo_fim,
+                    run_token=str(resultado.get("_workflow_run_token") or periodo_key),
+                    usuario=str(st.session_state.get("usuario_logado", "")),
+                    detalhe=f"Check das Baixas SAP {periodo_label} concluído sem divergências.",
+                    dados={"totais": resultado.get("totais", {}), "divergencias": 0},
+                )
+            except Exception as exc_historico:
+                st.caption(f"Histórico central Check SAP não atualizado: {exc_historico}")
             st.success("✅ Validação SAP concluída em 100%. A próxima etapa — Recalendarização — está liberada.")
             st.markdown("### Relatórios do Check das Baixas SAP")
             if st.button("📊 Gerar Relatório (PDF + XLSX)", type="primary", key=f"check_baixas_gerar_relatorio_{periodo_key}"):
@@ -3231,6 +3247,18 @@ def render_pagina_validacao_baixa():
                     st.download_button("📊 Baixar relatório Excel (.xlsx)", data=xlsx_bytes, file_name=f"Check_Baixas_SAP_{periodo_inicio:%Y_%m}_Semana_{semana_ref}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key=f"check_baixas_dl_xlsx_{periodo_key}", use_container_width=True)
         else:
             registrar_etapa("validacao_sap", False, f"Check das Baixas SAP {periodo_label} possui divergências.", token=resultado.get("_workflow_run_token") or periodo_key)
+            try:
+                from historico_central import registrar_evento_etapa
+                registrar_evento_etapa(
+                    etapa="validacao_sap", evento="check_baixas_sap_concluido", status="com_divergencias",
+                    data_inicio=periodo_inicio, data_fim=periodo_fim,
+                    run_token=str(resultado.get("_workflow_run_token") or periodo_key),
+                    usuario=str(st.session_state.get("usuario_logado", "")),
+                    detalhe=f"Check das Baixas SAP {periodo_label} concluído com divergências.",
+                    dados={"totais": resultado.get("totais", {}), "divergencias": len(resultado.get("divergencias", []))},
+                )
+            except Exception as exc_historico:
+                st.caption(f"Histórico central Check SAP não atualizado: {exc_historico}")
             st.warning("🔒 Recalendarização permanece bloqueada até alcançar 100% de conciliação e zero divergências.")
 
     elif pode_validar and resultado_historico_carregado:

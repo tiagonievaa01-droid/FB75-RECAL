@@ -1975,6 +1975,25 @@ def render_pagina_conciliacao_multibase():
             detalhe=detalhe_fluxo_equals,
             token=token_fluxo_equals,
         )
+        try:
+            from historico_central import registrar_evento_etapa, _date_iso
+            data_inicio_equals = _date_iso(dados_montagem.get("periodo_inicio") or contexto_montagem.get("periodo_inicio"))
+            data_fim_equals = _date_iso(dados_montagem.get("periodo_fim") or contexto_montagem.get("periodo_fim"))
+            if data_inicio_equals and data_fim_equals:
+                registrar_evento_etapa(
+                    etapa="validacao_equals", evento="resultado_validacao_equals",
+                    status=("conciliado_100" if equals_100 else "liberado_com_ressalvas" if liberar_com_justificativas else "com_divergencias"),
+                    data_inicio=__import__("datetime").date.fromisoformat(data_inicio_equals),
+                    data_fim=__import__("datetime").date.fromisoformat(data_fim_equals),
+                    run_token=str(token_fluxo_equals or ""),
+                    usuario=str(st.session_state.get("usuario_logado", "")),
+                    detalhe=detalhe_fluxo_equals,
+                    dados={"total_equals": total_eq, "conciliados": len(conciliados_rows),
+                           "divergencias_originais": qtd_div_original, "divergencias_ativas": qtd_div_ativas,
+                           "justificadas": len(ids_justificados_resultado)},
+                )
+        except Exception as exc_historico:
+            st.caption(f"Histórico central Equals não atualizado nesta execução: {exc_historico}")
         if equals_100:
             st.success("✅ Validação Equals concluída em 100%. Validação de Baixa Automática está liberada.")
         elif liberar_com_justificativas:

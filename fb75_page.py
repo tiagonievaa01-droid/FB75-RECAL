@@ -1457,7 +1457,12 @@ else:
     periodo_fb75_auditoria = f"{rotulo_semana} — {data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}"
     st.caption(f"Período aplicado: **{periodo_fb75_auditoria}**. A data de previsão de pagamento continua sendo usada para a atribuição das parcelas no SAP.")
     try:
-        salvar_contexto_execucao({"fb75_periodo_inicio": data_inicial.isoformat(), "fb75_periodo_fim": data_final.isoformat()})
+        salvar_contexto_execucao({
+            "fb75_periodo_inicio": data_inicial.isoformat(),
+            "fb75_periodo_fim": data_final.isoformat(),
+            "portal_periodo_ativo_inicio": data_inicial.isoformat(),
+            "portal_periodo_ativo_fim": data_final.isoformat(),
+        })
     except Exception:
         pass
 
@@ -1750,6 +1755,18 @@ else:
         detalhe=(f"{len(df_ok)} venda(s) conciliada(s) exatamente no período {data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}." if fb75_100 else f"{len(df_div)} divergência(s) em {len(df_ok) + len(df_div)} venda(s) avaliadas. A liberação exige 100% e zero divergências."),
         token=fb75_token,
     )
+    try:
+        from historico_central import registrar_evento_etapa
+        registrar_evento_etapa(
+            etapa="fb75", evento="validacao_pre_lancamento_fb75",
+            status="validado_para_execucao" if fb75_100 else "com_divergencias",
+            data_inicio=data_inicial, data_fim=data_final, run_token=str(fb75_token or ""),
+            usuario=str(st.session_state.get("usuario_logado", "")),
+            detalhe="Validação prévia do lote FB75. Este evento não representa comprovação de lançamento SAP.",
+            dados={"vendas_conciliadas": len(df_ok), "divergencias": len(df_div), "fb75_100": bool(fb75_100)},
+        )
+    except Exception as exc_historico:
+        st.caption(f"Histórico central FB75 não atualizado nesta execução: {exc_historico}")
     if fb75_100:
         st.success("✅ Lançamento SAP (FB75) validado em 100%. O robô VBScript está liberado.")
     else:
