@@ -118,7 +118,7 @@ h3{margin:22px 0 8px}
 <div class="howto"><ol><li>FBL3N na conta indicada, partidas em aberto, layout RECALEND.</li><li><b>Copiar documentos</b> → no filtro Nº doc., seleção múltipla → "Importar da área de transferência".</li><li>Selecionar todas as linhas → Modificação em massa → Texto = <b>Copiar texto</b>.</li><li>Marcar <b>Feito</b>.</li></ol></div>
 <div class="scroll"><table id="tT"></table></div>
 <h3>4b · Clientes (FBL5N): Texto em massa</h3>
-<div class="howto"><ol><li>FBL5N no cliente indicado, partidas em aberto.</li><li><b>Copiar documentos</b> → filtro Nº documento, seleção múltipla → "Importar da área de transferência".</li><li>Selecionar todas → Modificação em massa → Texto = <b>Copiar texto</b>. Só o Texto muda; a Atribuição fica como está.</li><li>Marcar <b>Feito</b>.</li></ol></div>
+<div class="howto"><ol><li>FBL5N com todas as contas clientes (123321, 123323, 123324 e 123326), partidas em aberto. Os documentos são consolidados por adquirente, independentemente da bandeira.</li><li><b>Copiar documentos</b> → filtro Nº documento, seleção múltipla → "Importar da área de transferência".</li><li>Selecionar todas as partidas do grupo → Modificação em massa → Texto = <b>Copiar texto</b>. O novo texto será STONE, GETNET ou PAGARME para todas as contas do grupo. Só o Texto muda; a Atribuição fica como está.</li><li>Marcar <b>Feito</b>.</li></ol></div>
 <div class="scroll"><table id="tC"></table></div>
 <h3>4c · Razão: Atribuição em massa</h3>
 <div class="howto"><ol><li>Filtro Nº doc. com <b>Copiar documentos</b> do grupo e filtro <b>Itm</b> = valor do grupo.</li><li>Selecionar todas → Modificação em massa → Atribuição = <b>Copiar atribuição</b>.</li><li>Marcar <b>Feito</b>. Todas as linhas do grupo vencem no mesmo dia.</li></ol></div>
@@ -281,11 +281,39 @@ function build5N(rows, S){
       out.manual.push({...l, motivo: !aut6 ? 'sem autorização' : adqs.length ? 'adquirente ambígua' : (S && S.byAut.size ? 'autorização não está nos arquivos da Equals' : 'sem arquivos da Equals')});
     } else out.ok++; // já tem adquirente e não há como contestar
   }
-  const g = new Map();
-  for (const l of out.alterar){ const k = l.conta+'|'+l.adq; if (!g.has(k)) g.set(k, {conta:l.conta, adq:l.adq, docs:[], linhas:0, valor:0}); const x = g.get(k); x.docs.push(l.doc); x.linhas++; x.valor += l.valor; }
-  out.grupos = [...g.values()].map(x => ({...x, docs:[...new Set(x.docs)].sort(), valor:r2(x.valor)}));
+  out.grupos = agruparClientesPorAdquirente(out.alterar);
   out.total = lines.length; out.datas = [...new Set(lines.filter(l => !ADQS.includes(clean(l.texto).toUpperCase().replace(/\./g,''))).map(l => l.ddoc && ymd(l.ddoc)).filter(Boolean))].sort();
   return out;
+}
+
+// Agrupa as partidas FBL5N por adquirente, reunindo todas as contas de bandeira.
+// Assim, cada adquirente gera uma única operação de texto em massa (STONE,
+ // GETNET ou PAGARME), sem separar o trabalho por conta cliente.
+function agruparClientesPorAdquirente(linhas){
+  const grupos = new Map();
+  for (const l of linhas){
+    const adq = clean(l.adq).toUpperCase();
+    if (!adq) continue;
+    if (!grupos.has(adq)) grupos.set(adq, {contas:new Set(), adq, docs:new Set(), linhas:0, valor:0});
+    const g = grupos.get(adq);
+    g.contas.add(String(l.conta || '').trim());
+    if (l.doc) g.docs.add(String(l.doc).trim());
+    g.linhas++;
+    g.valor += Number(l.valor || 0);
+  }
+  return [...grupos.values()]
+    .map(g => {
+      const contas = [...g.contas].filter(Boolean).sort();
+      return {
+        conta:contas.join(', '),
+        contas,
+        adq:g.adq,
+        docs:[...g.docs].sort(),
+        linhas:g.linhas,
+        valor:r2(g.valor)
+      };
+    })
+    .sort((a,b) => ADQS.indexOf(a.adq) - ADQS.indexOf(b.adq));
 }
 
 function groups(results){
@@ -455,7 +483,7 @@ function recalc(){
   const P = st.lote === 'todos' ? st.P : st.P.filter(d => d.dt === st.lote);
   st.R = matchAll(P, st.S); st.G = groups(st.R);
   const r5 = build5N(st.sapRows, st.S);
-  if (st.lote !== 'todos'){ r5.alterar = r5.alterar.filter(l => ymd(l.dv) === st.lote); const g = new Map(); for (const l of r5.alterar){ const k = l.conta+'|'+l.adq; if (!g.has(k)) g.set(k,{conta:l.conta, adq:l.adq, docs:[], linhas:0, valor:0}); const x = g.get(k); x.docs.push(l.doc); x.linhas++; x.valor += l.valor; } r5.grupos = [...g.values()].map(x => ({...x, docs:[...new Set(x.docs)].sort(), valor: Math.round(x.valor*100)/100})); }
+  if (st.lote !== 'todos'){ r5.alterar = r5.alterar.filter(l => ymd(l.dv) === st.lote); r5.grupos = agruparClientesPorAdquirente(r5.alterar); }
   st.r5 = r5;
   const auto = st.R.filter(r => r.status === 'auto'), man = st.R.filter(r => r.status !== 'auto');
   const lin = a => a.reduce((s,r) => s + r.lines.length, 0), val = a => a.reduce((s,r) => s + r.tot, 0);
@@ -478,7 +506,7 @@ $('salvar').addEventListener('click', async () => {
     resumo:{vendas:auto.length, linhas:linhas.length, valor: Math.round(auto.reduce((s,r) => s + r.tot, 0)*100)/100, manual: st.R.length - auto.length},
     T: st.G.T.map((t,i) => ({g:'T'+(i+1), conta:t.conta, adq:t.adq, docs:t.docs, linhas:t.linhas, valor:t.valor})),
     A: st.G.A.map((a,i) => ({g:'A'+(i+1), conta:a.conta, itm:a.itm, atrib:a.atrib, docs:a.docs, valor:a.valor})),
-    C: (st.r5?.grupos || []).map((t,i) => ({g:'C'+(i+1), conta:t.conta, adq:t.adq, docs:t.docs, linhas:t.linhas, valor:t.valor})),
+    C: (st.r5?.grupos || []).map((t,i) => ({g:'C'+(i+1), conta:t.conta, contas:t.contas || [t.conta], adq:t.adq, docs:t.docs, linhas:t.linhas, valor:t.valor})),
     manual5: (st.r5?.manual || []).slice(0, 500).map(l => ({conta:l.conta, doc:l.doc, aut:l.aut, valor:l.valor, texto:l.texto, motivo:l.motivo})),
     manual: st.R.filter(r => r.status !== 'auto').map(r => ({conta:r.conta, doc:r.doc, data:r.dtBR, ref:r.refRaw, linhas:r.lines.length, valor:r.tot, motivo:r.status, cand:r.cands.slice(0,3)})),
     avisos: st.R.filter(r => r.obs).map(r => ({conta:r.conta, doc:r.doc, data:r.dtBR, ref:r.refRaw, linhas:r.lines.length, valor:r.tot, obs:r.obs})),
@@ -532,7 +560,7 @@ function renderLote(){
   $('tT').innerHTML = '<tr><th>Feito</th><th>Conta</th><th>Novo Texto</th><th class="num">Vendas</th><th class="num">Linhas</th><th class="num">Valor R$</th><th></th></tr>' +
     (c.T || []).map(t => `<tr id="row-${esc(t.g)}" class="${cls(t)}">${ck(t)}<td>${esc(t.conta)}</td><td><b>${esc(t.adq)}</b></td><td class="num">${t.docs.length}</td><td class="num">${esc(t.linhas)}</td><td class="num">${brl(t.valor)}</td>
     <td class="ac"><div class="row"><button class="sm ghost" data-act="docs" data-id="${esc(t.g)}">Copiar documentos</button><button class="sm" data-act="val" data-id="${esc(t.g)}">Copiar texto</button></div></td></tr>`).join('');
-  $('tC').innerHTML = (c.C || []).length ? '<tr><th>Feito</th><th>Cliente</th><th>Novo Texto</th><th class="num">Partidas</th><th class="num">Valor R$</th><th></th></tr>' +
+  $('tC').innerHTML = (c.C || []).length ? '<tr><th>Feito</th><th>Contas clientes</th><th>Novo Texto</th><th class="num">Partidas</th><th class="num">Valor R$</th><th></th></tr>' +
     c.C.map(t => `<tr id="row-${esc(t.g)}" class="${cls(t)}">${ck(t)}<td>${esc(t.conta)}</td><td><b>${esc(t.adq)}</b></td><td class="num">${esc(t.linhas)}</td><td class="num">${brl(t.valor)}</td>
     <td class="ac"><div class="row"><button class="sm ghost" data-act="docs" data-id="${esc(t.g)}">Copiar documentos</button><button class="sm" data-act="val" data-id="${esc(t.g)}">Copiar texto</button></div></td></tr>`).join('') : '<tr><td>Nenhuma partida de cliente para ajustar neste lote.</td></tr>';
   const m5 = c.manual5 || [];
@@ -624,7 +652,11 @@ setupDrop('d5', 'f5', async files => {
       }
     }
     res.reaplicar = [...reap.values()].map(r => ({...r, docs:[...r.docs].sort()})).sort((a,b) => a.tipo.localeCompare(b.tipo) || a.conta.localeCompare(b.conta) || a.itm.localeCompare(b.itm) || a.val.localeCompare(b.val));
-    const linhasDoGrupo = x => x.g[0] === 'A' ? st.linhas.filter(l => l.c === x.conta && l.i === x.itm && l.a === x.atrib && x.docs.includes(l.d)) : st.linhas.filter(l => l.c === x.conta && l.t === x.adq && (x.g[0] === 'C' ? l.k === '5N' : l.k !== '5N'));
+    const linhasDoGrupo = x => x.g[0] === 'A'
+      ? st.linhas.filter(l => l.c === x.conta && l.i === x.itm && l.a === x.atrib && x.docs.includes(l.d))
+      : x.g[0] === 'C'
+        ? st.linhas.filter(l => (x.contas || [x.conta]).includes(l.c) && l.t === x.adq && l.k === '5N')
+        : st.linhas.filter(l => l.c === x.conta && l.t === x.adq && l.k !== '5N');
     const confirmados = ordem().filter(x => { if (st.feito.has(x.g)) return false; const ls = linhasDoGrupo(x); return ls.length && ls.every(l => okSet.has(l.d + '|' + l.i)); });
     for (const x of confirmados) await marcar(x.g, true, 'conferência');
     const certificado = res.diferentes === 0 && res.naoAlteradas === 0 && res.faltando === 0;
