@@ -1,0 +1,75 @@
+S.I.N. PORTAL CAR — CORREÇÃO DO FECHAMENTO SEMANAL
+Data: 17/12/2026
+Baseline: FB75-RECAL-main (18).zip
+
+OBJETIVO
+Corrigir as travas e a validação integral da semana, sem alterar os motores de conciliação já homologados.
+
+ARQUIVOS DO PATCH
+1. app.py
+2. fluxo_sequencial.py
+3. fb75_page.py
+4. pages/3_Validacao_Baixa_FBL3N_FBL5N.py
+
+INSTALAÇÃO
+1. Faça backup do repositório/branch atualmente publicado.
+2. Extraia este ZIP na raiz do projeto, preservando os caminhos.
+3. Substitua somente os quatro arquivos listados acima.
+4. Não substitua outros módulos, HTMLs, componentes ou arquivos de configuração.
+5. Não execute SQL adicional: este patch não exige alteração de esquema do Supabase.
+6. Faça commit/push e aguarde o Streamlit Cloud concluir a publicação.
+
+ALTERAÇÕES
+A) FLUXO E TRAVAS
+- Recalendarização e Validação SAP x ADQ deixam de participar da cadeia de cadeados.
+- Quando concluídas, continuam exibindo o check verde no menu.
+- O fechamento da semana considera as etapas sequenciais: Montar Relatório Semanal, Validação Equals, FBL5N, FB75 e Check das Baixas SAP.
+- Uma semana com as cinco etapas concluídas permanece aberta para consulta/revisão.
+- Uma semana nova/incompleta continua respeitando a sequência.
+
+B) CHECK DAS BAIXAS SAP
+- A trava é verificada depois que o usuário seleciona o período.
+- Consultar ou trocar o período não grava automaticamente uma etapa pendente nem apaga conclusões históricas.
+- A regra sequencial continua sendo aplicada ao período selecionado.
+
+C) FB75 — COBERTURA DA SEMANA
+- A cobertura não considera somente a fila residual Creditar.
+- Soma vendas elegíveis que já estão com Baixa Automática, Crédito Manual ou Crédito Internacional, mais os novos registros reconciliados na FB75.
+- Cancelamentos/estornos não entram como vendas pendentes.
+- STATUS vazio/desconhecido, datas fora do período/sem data, divergências e valores não cobertos impedem 100%.
+- A liberação exige cobertura de quantidade e valor exata, sem divergências.
+
+D) FBL5N — STATUS E RECONHECIMENTO INCREMENTAL
+- A leitura do XLSM preserva a linha física real da planilha, mesmo quando existem linhas XML vazias.
+- A gravação de STATUS no XLSM insere/substitui as células na ordem correta do XML e preserva estilos/células vizinhas.
+- A gravação final é relida e verificada antes de liberar a etapa.
+- Grupos FBL5N que correspondem exatamente a vendas já marcadas como Baixa Automática são reconhecidos como baixas anteriores, consumidos uma única vez e não têm seu STATUS reescrito.
+- Novas linhas originalmente Creditar que conciliam exatamente recebem Baixa Automática.
+- Linhas sem correspondência permanecem Creditar; demais status permanecem intactos.
+
+TESTES LOCAIS EXECUTADOS
+- Compilação dos módulos Python do projeto: aprovada.
+- Teste do fluxo sequencial (semana nova, sequência, semana fechada e páginas sem trava): aprovado.
+- Teste FB75 de cobertura 459 já tratadas + 88 novas conciliadas = 547/547 e 100% por quantidade e valor: aprovado.
+- Teste FB75 com venda pendente/desconhecida: bloqueio de 100% preservado.
+- Teste de gravação do STATUS em linhas físicas XLSM com linha vazia intermediária: aprovado; STATUS de Crédito Manual preservado.
+- Teste de reconhecimento de Baixa Automática já existente, sem dupla utilização e com tolerância zero (R$ 0,01 rejeitado): aprovado.
+
+HOMOLOGAÇÃO
+Os testes acima são locais/sintéticos. A publicação e a homologação real ainda devem ser feitas no Streamlit, Supabase e SAP com os arquivos do período. Não considerar o patch homologado em produção até concluir os testes descritos abaixo.
+
+ROTEIRO DE HOMOLOGAÇÃO
+1. Semana 2 (07/12/2026–13/12/2026): consultar o XLSM atualizado e confirmar preservação de Baixa Automática, Crédito Manual, Crédito Internacional e Creditar.
+2. FBL5N: carregar o extrato do período completo e verificar que as baixas automáticas já registradas no XLSM são reconhecidas, sem reescrita do status.
+3. Conferir que novas linhas Creditar com correspondência exata recebem Baixa Automática no XLSM baixado.
+4. FB75: conferir a cobertura consolidada da semana, somando status tratados anteriormente e lançamentos novos conciliados; só liberar a 100% por quantidade e valor, sem divergências.
+5. Check das Baixas SAP: abrir a Semana 2 e verificar que não é bloqueada quando as etapas anteriores estão concluídas; trocar para uma semana nova/incompleta e confirmar que a sequência continua bloqueando conforme esperado.
+6. Confirmar que Recalendarização e Validação SAP x ADQ abrem sem cadeado e exibem check verde somente quando seus próprios resultados estiverem concluídos.
+7. Repetir a consulta da Semana 2 em duas sessões/usuários e confirmar estado compartilhado.
+
+PRESERVAÇÃO
+- Não altera o gerador VBScript/SAP.
+- Não altera o HTML da Recalendarização.
+- Não altera as regras de conciliação Equals, FBL5N, FB75 ou SAP x ADQ fora dos pontos descritos.
+- Não altera SQL, secrets ou esquema Supabase.
+- Não substitui os módulos da integração de evidências FBL5N/Supabase/SharePoint; esse assunto permanece pausado.

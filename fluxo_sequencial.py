@@ -23,6 +23,16 @@ ETAPAS_FLUXO = [
 ]
 
 _CHAVE_ESTADO = "sin_portal_car_fluxo_sequencial"
+# Etapas que compõem o fechamento sequencial. Quando todas estão concluídas,
+# a semana fica permanentemente consultável, sem reabrir cadeados ao navegar.
+_ETAPAS_FECHAMENTO_SEMANAL = (
+    "montar_dados",
+    "validacao_equals",
+    "validacao_baixa_automatica",
+    "fb75",
+    "validacao_sap",
+)
+_ETAPAS_SEM_TRAVA = {"recalendarizacao", "validacao_sap_adq"}
 _RESULTADOS_POR_ETAPA = {
     "montar_dados": ["montagem_dados_ultimo_resultado", "mb_ultimo_resultado", "validacao_baixa_auto_ultimo_resultado", "fb75_ultimo_resultado", "vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
     "validacao_equals": ["validacao_baixa_auto_ultimo_resultado", "fb75_ultimo_resultado", "vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
@@ -314,22 +324,37 @@ def etapa_concluida(etapa: str) -> bool:
     return bool(registro.get("concluida")) if isinstance(registro, dict) else False
 
 
+def _semana_com_fechamento_concluido(estados_globais: dict[str, dict[str, Any]]) -> bool:
+    """Identifica semana já fechada nas cinco etapas sequenciais obrigatórias."""
+    return all(
+        bool((estados_globais.get(nome) or {}).get("concluida"))
+        for nome in _ETAPAS_FECHAMENTO_SEMANAL
+    )
+
+
 def etapa_liberada(etapa: str) -> bool:
     nomes = [nome for nome, _ in ETAPAS_FLUXO]
     if etapa not in nomes:
         return False
+    # Estas duas páginas são de consulta/tratamento complementar e nunca entram
+    # na cadeia de cadeados. Seu check verde continua condicionado à conclusão.
+    if etapa in _ETAPAS_SEM_TRAVA:
+        return True
     indice = nomes.index(etapa)
     if indice == 0:
         return True
     estados_globais, disponivel = _estado_compartilhado()
-    # Falha fechada: sem leitura central não pode haver liberação individual
-    # baseada apenas em st.session_state. Todos os usuários recebem o mesmo resultado.
+    # Falha fechada: sem leitura central não pode haver liberação individual.
     if not disponivel:
         return False
-    if etapa in {"recalendarizacao", "validacao_sap_adq"}:
-        check_sap_ok = bool(estados_globais.get("validacao_sap", {}).get("concluida"))
-        return check_sap_ok or _ha_baixa_confirmada_no_periodo()
-    return all(bool(estados_globais.get(nome, {}).get("concluida", False)) for nome in nomes[:indice])
+    # Semana totalmente fechada permanece aberta para consulta/revisão em todas
+    # as etapas; selecionar uma semana sem fechamento volta a aplicar a sequência.
+    if _semana_com_fechamento_concluido(estados_globais):
+        return True
+    return all(
+        bool((estados_globais.get(nome) or {}).get("concluida", False))
+        for nome in nomes[:indice]
+    )
 
 def titulo_menu_fluxo(etapa: str, titulo: str) -> str:
     """Exibe concluído, liberado ou cadeado no menu conforme o fluxo atual."""

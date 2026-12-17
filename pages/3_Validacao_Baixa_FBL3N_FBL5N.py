@@ -2655,7 +2655,9 @@ def _assinatura_arquivos_check(periodo_inicio: str, periodo_fim: str, fbl3n, fbl
 
 
 def render_pagina_validacao_baixa():
-    exigir_etapa("validacao_sap")
+    # A trava é aplicada depois de o usuário escolher o período. Isso permite
+    # consultar uma semana histórica concluída mesmo que a semana ativa atual
+    # ainda esteja em andamento.
     contexto = contexto_execucao()
     try:
         data_ref_salva = datetime.date.fromisoformat(str(contexto.get("check_baixas_data_ref") or contexto.get("data_ref") or "")[:10])
@@ -2801,6 +2803,22 @@ def render_pagina_validacao_baixa():
             "portal_periodo_ativo_fim": periodo_fim_txt,
         })
 
+    # Mudou o período? Limpa apenas os resultados locais de outra semana,
+    # sem alterar o status histórico salvo no Supabase.
+    periodo_anterior = st.session_state.get("check_baixas_sap_period_key")
+    if periodo_anterior != periodo_key:
+        for key in (
+            "vb_ultimo_resultado", "vb_stats_status", "vb_arquivos_info",
+            "check_baixas_sap_resultado_periodo", "check_baixas_sap_assinatura",
+            "check_baixas_sap_historico", "check_baixas_sap_relatorio_pdf", "check_baixas_sap_relatorio_xlsx",
+        ):
+            st.session_state.pop(key, None)
+        st.session_state["check_baixas_sap_period_key"] = periodo_key
+
+    # Gate após a seleção do período: semanas fechadas permanecem consultáveis;
+    # semanas novas/incompletas continuam respeitando a sequência obrigatória.
+    exigir_etapa("validacao_sap")
+
     # Limpeza isolada: ativa upload manual apenas nesta página, sem apagar fontes anteriores.
     manual_mode = bool(st.session_state.get("validacao_sap_manual_mode", contexto.get("validacao_sap_manual_mode", False)))
     upload_generation = int(st.session_state.get("validacao_sap_upload_generation", contexto.get("validacao_sap_upload_generation", 0)) or 0)
@@ -2840,18 +2858,6 @@ def render_pagina_validacao_baixa():
                     "validacao_sap_upload_generation": upload_generation + 1,
                 })
                 st.rerun()
-
-    # Mudou o período? Não mostrar o resultado de outra semana; carregar o histórico específico.
-    periodo_anterior = st.session_state.get("check_baixas_sap_period_key")
-    if periodo_anterior != periodo_key:
-        for key in (
-            "vb_ultimo_resultado", "vb_stats_status", "vb_arquivos_info",
-            "check_baixas_sap_resultado_periodo", "check_baixas_sap_assinatura",
-            "check_baixas_sap_historico", "check_baixas_sap_relatorio_pdf", "check_baixas_sap_relatorio_xlsx",
-        ):
-            st.session_state.pop(key, None)
-        st.session_state["check_baixas_sap_period_key"] = periodo_key
-        registrar_etapa("validacao_sap", False, f"Período alterado para {periodo_label}; aguardando a validação correspondente.", token=periodo_key)
 
     pacote_auto = {"arquivos": {"FBL3N": [], "FBL5N": [], "GetNet": [], "Stone": [], "Pagar.me": []}, "erro": "", "validacao_concluida": False, "validacao_token": "", "resultado_historico": None}
     if not manual_mode:

@@ -403,6 +403,122 @@ def carregar_aba_com_cabecalho(arquivo, nome_aba: str) -> pd.DataFrame:
     return df_dados
 
 
+def calcular_cobertura_semanal_fb75(
+    df_periodo: pd.DataFrame,
+    df_ok: pd.DataFrame,
+    df_div: pd.DataFrame,
+    data_inicio: date,
+    data_fim: date,
+    apenas_confirmadas: bool = True,
+) -> dict:
+    """Soma vendas já baixadas/creditadas e a fila Creditar validada na FB75.
+
+    A cobertura é semanal, não apenas da fila residual Creditar. Status vazios
+    ou desconhecidos não são tratados como concluídos e impedem 100%.
+    """
+    if df_periodo is None or df_periodo.empty:
+        return {
+            "total_vendas": 0, "tratadas_antes_fb75": 0, "creditar_elegiveis": 0,
+            "novas_conciliadas_fb75": 0, "divergencias_fb75": 0,
+            "nao_classificadas": 0, "vendas_cobertas": 0,
+            "valor_total_centavos": 0, "valor_coberto_centavos": 0,
+            "cobertura_percentual": 0.0, "cobertura_valor_percentual": 0.0,
+            "concluida": False,
+        }
+
+    col_status = next((c for c in df_periodo.columns if normalizar_chave_coluna(c) == "STATUS"), None)
+    col_data = next((c for c in df_periodo.columns if normalizar_chave_coluna(c) in {"TRANSACAO", "DATA DA VENDA", "DATA VENDA"}), None)
+    col_valor = next((c for c in df_periodo.columns if normalizar_chave_coluna(c) in {"VALOR", "VALOR BRUTO", "VALOR DA VENDA"}), None)
+    col_status_trans = next((c for c in df_periodo.columns if normalizar_chave_coluna(c) == "STATUS TRANSACAO"), None)
+    if not col_status or not col_data or not col_valor:
+        return {
+            "total_vendas": 0, "tratadas_antes_fb75": 0, "creditar_elegiveis": 0,
+            "novas_conciliadas_fb75": 0, "divergencias_fb75": len(df_div) if df_div is not None else 0,
+            "nao_classificadas": len(df_periodo), "vendas_cobertas": 0,
+            "valor_total_centavos": 0, "valor_coberto_centavos": 0,
+            "cobertura_percentual": 0.0, "cobertura_valor_percentual": 0.0,
+            "concluida": False,
+        }
+
+    status_tratados = {"BAIXAAUTOMATICA", "CREDITOMANUAL", "CREDITOINTERNACIONAL"}
+    status_excluidos = {"CANCELADA", "CANCELADO", "ESTORNO", "ESTORNOPARCIAL", "ESTORNOTOTAL"}
+    qtd_tratadas = 0
+    qtd_creditar = 0
+    qtd_nao_classificadas = 0
+    valor_tratado = 0
+    valor_creditar = 0
+    valor_nao_classificado = 0
+
+    for _, row in df_periodo.iterrows():
+        status = re.sub(r"[^A-Z0-9]", "", normalizar_chave_coluna(row.get(col_status, "")))
+        status_trans = normalizar_chave_coluna(row.get(col_status_trans, "")) if col_status_trans else ""
+        if apenas_confirmadas and col_status_trans and status_trans != "CONFIRMADA":
+            continue
+        if status in status_excluidos:
+            continue
+
+        data_venda = converter_data_segura(row.get(col_data))
+        data_valida = pd.notna(data_venda) and data_inicio <= data_venda.date() <= data_fim
+        valor_centavos = valor_em_centavos(row.get(col_valor))
+
+        # Nenhuma venda sem data confiável dentro da semana pode entrar como
+        # tratada ou como elegível. Ela permanece no denominador e bloqueia 100%.
+        if not data_valida:
+            qtd_nao_classificadas += 1
+            valor_nao_classificado += valor_centavos
+        elif status in status_tratados:
+            qtd_tratadas += 1
+            valor_tratado += valor_centavos
+        elif status == "CREDITAR":
+            qtd_creditar += 1
+            valor_creditar += valor_centavos
+        else:
+            # STATUS em branco/desconhecido nunca pode desaparecer do denominador.
+            qtd_nao_classificadas += 1
+            valor_nao_classificado += valor_centavos
+
+    novas_conciliadas = len(df_ok) if df_ok is not None else 0
+    divergencias = len(df_div) if df_div is not None else 0
+    avaliadas_creditar = novas_conciliadas + divergencias
+    creditars_nao_avaliadas = max(0, qtd_creditar - avaliadas_creditar)
+    pendentes = qtd_nao_classificadas + divergencias + creditars_nao_avaliadas
+
+    valor_ok = 0
+    if df_ok is not None and not df_ok.empty and "valor_total_num" in df_ok.columns:
+        valor_ok = sum(valor_em_centavos(v) for v in df_ok["valor_total_num"].tolist())
+
+    total_vendas = qtd_tratadas + qtd_creditar + qtd_nao_classificadas
+    vendas_cobertas = qtd_tratadas + novas_conciliadas
+    valor_total = valor_tratado + valor_creditar + valor_nao_classificado
+    valor_coberto = valor_tratado + valor_ok
+    cobertura = (100.0 * vendas_cobertas / total_vendas) if total_vendas else 0.0
+    cobertura_valor = (100.0 * valor_coberto / valor_total) if valor_total else 0.0
+    concluida = bool(
+        total_vendas > 0
+        and pendentes == 0
+        and avaliadas_creditar == qtd_creditar
+        and divergencias == 0
+        and novas_conciliadas == qtd_creditar
+        and vendas_cobertas == total_vendas
+        and valor_coberto == valor_total
+    )
+
+    return {
+        "total_vendas": total_vendas,
+        "tratadas_antes_fb75": qtd_tratadas,
+        "creditar_elegiveis": qtd_creditar,
+        "novas_conciliadas_fb75": novas_conciliadas,
+        "divergencias_fb75": divergencias,
+        "nao_classificadas": qtd_nao_classificadas,
+        "vendas_cobertas": vendas_cobertas,
+        "valor_total_centavos": valor_total,
+        "valor_coberto_centavos": valor_coberto,
+        "cobertura_percentual": round(cobertura, 4),
+        "cobertura_valor_percentual": round(cobertura_valor, 4),
+        "concluida": concluida,
+    }
+
+
 def carregar_csv_inteligente(arquivo_csv) -> pd.DataFrame:
     """Lê CSV detectando automaticamente codificação (UTF-8 / Latin-1) e separador (; ou ,)."""
     raw_bytes = arquivo_csv.getvalue()
@@ -1729,12 +1845,16 @@ else:
 
     df_ok = pd.DataFrame(lote_conciliado)
     df_div = pd.DataFrame(lote_divergente)
+    cobertura_semana_fb75 = calcular_cobertura_semanal_fb75(
+        df_adq_periodo, df_ok, df_div, data_inicial, data_final,
+        apenas_confirmadas=apenas_confirmadas,
+    )
+    fb75_100 = bool(cobertura_semana_fb75.get("concluida"))
     fb75_token = gerar_token_execucao(
         arquivo_xlsm.getvalue(), arquivo_csv.getvalue(), aba_selecionada,
         empresa, filtro_status, apenas_confirmadas, modo_acao, mapa_contas,
         data_inicial.isoformat(), data_final.isoformat(), obter_correcoes("fb75"),
     )
-    fb75_100 = len(df_ok) > 0 and df_div.empty
     try:
         token_salvo = st.session_state.get("fb75_historico_ultimo_token")
         if token_salvo != fb75_token:
@@ -1752,7 +1872,16 @@ else:
         st.warning(f"Não foi possível salvar o histórico FB75 no Supabase: {exc}. A validação atual continua disponível nesta sessão.")
     registrar_etapa(
         "fb75", fb75_100,
-        detalhe=(f"{len(df_ok)} venda(s) conciliada(s) exatamente no período {data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}." if fb75_100 else f"{len(df_div)} divergência(s) em {len(df_ok) + len(df_div)} venda(s) avaliadas. A liberação exige 100% e zero divergências."),
+        detalhe=(
+            f"Semana 100% coberta: {cobertura_semana_fb75['tratadas_antes_fb75']} venda(s) já baixadas/creditadas "
+            f"+ {cobertura_semana_fb75['novas_conciliadas_fb75']} nova(s) conciliada(s) na FB75; "
+            f"cobertura financeira {cobertura_semana_fb75['cobertura_valor_percentual']:.2f}%."
+            if fb75_100 else
+            f"Semana pendente: {cobertura_semana_fb75['tratadas_antes_fb75']} venda(s) já tratadas, "
+            f"{cobertura_semana_fb75['creditar_elegiveis']} elegível(is) para FB75, "
+            f"{cobertura_semana_fb75['divergencias_fb75']} divergência(s) e "
+            f"{cobertura_semana_fb75['nao_classificadas']} status não classificado(s)."
+        ),
         token=fb75_token,
     )
     try:
@@ -1762,8 +1891,19 @@ else:
             status="validado_para_execucao" if fb75_100 else "com_divergencias",
             data_inicio=data_inicial, data_fim=data_final, run_token=str(fb75_token or ""),
             usuario=str(st.session_state.get("usuario_logado", "")),
-            detalhe="Validação prévia do lote FB75. Este evento não representa comprovação de lançamento SAP.",
-            dados={"vendas_conciliadas": len(df_ok), "divergencias": len(df_div), "fb75_100": bool(fb75_100)},
+            detalhe=(
+                "Validação prévia do lote FB75. Este evento não representa comprovação de lançamento SAP. "
+                f"Cobertura semanal: {cobertura_semana_fb75['vendas_cobertas']}/{cobertura_semana_fb75['total_vendas']} vendas."
+            ),
+            dados={
+                "vendas_conciliadas": len(df_ok), "divergencias": len(df_div), "fb75_100": bool(fb75_100),
+                "total_semana": cobertura_semana_fb75["total_vendas"],
+                "tratadas_antes_fb75": cobertura_semana_fb75["tratadas_antes_fb75"],
+                "novas_conciliadas_fb75": cobertura_semana_fb75["novas_conciliadas_fb75"],
+                "nao_classificadas": cobertura_semana_fb75["nao_classificadas"],
+                "cobertura_percentual": cobertura_semana_fb75["cobertura_percentual"],
+                "cobertura_valor_percentual": cobertura_semana_fb75["cobertura_valor_percentual"],
+            },
         )
     except Exception as exc_historico:
         st.caption(f"Histórico central FB75 não atualizado nesta execução: {exc_historico}")
@@ -1772,9 +1912,31 @@ else:
     else:
         st.warning("🔒 Robô SAP bloqueado. É necessário atingir 100% de correspondência e zero divergências; justificativas não substituem a conciliação real.")
 
+    st.markdown("### Cobertura total da semana")
+    st.caption(
+        "O percentual considera as vendas já baixadas automaticamente, os créditos manuais/internacionais "
+        "e a fila Creditar conciliada nesta execução. Estornos são excluídos; STATUS vazio ou desconhecido não conta como concluído."
+    )
+    c_sem1, c_sem2, c_sem3, c_sem4 = st.columns(4)
+    c_sem1.metric("Vendas consideradas na semana", cobertura_semana_fb75["total_vendas"])
+    c_sem2.metric("Já baixadas/creditadas", cobertura_semana_fb75["tratadas_antes_fb75"])
+    c_sem3.metric("Novas conciliadas na FB75", cobertura_semana_fb75["novas_conciliadas_fb75"])
+    c_sem4.metric("Cobertura semanal", f"{cobertura_semana_fb75['cobertura_percentual']:.2f}%")
+    st.caption(
+        f"Cobertura financeira: {cobertura_semana_fb75['cobertura_valor_percentual']:.2f}% • "
+        f"STATUS não classificados: {cobertura_semana_fb75['nao_classificadas']} • "
+        f"Divergências FB75: {cobertura_semana_fb75['divergencias_fb75']}"
+    )
+
     total_avaliados = len(df_ok) + len(df_div)
     if total_avaliados == 0:
-        st.info(f"Nenhuma linha com STATUS = '{filtro_status}' foi encontrada no período escolhido ({data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}).")
+        if fb75_100:
+            st.success(
+                "✅ Semana 100% coberta. Todas as vendas elegíveis já estão como Baixa Automática, "
+                "Crédito Manual ou Crédito Internacional. Não há novas vendas Creditar para gerar outro robô FB75."
+            )
+        else:
+            st.info(f"Nenhuma linha com STATUS = '{filtro_status}' foi encontrada no período escolhido ({data_inicial:%d/%m/%Y} a {data_final:%d/%m/%Y}). A semana não será considerada concluída porque existem registros sem classificação ou sem comprovação.")
     else:
         soma_ok = float(df_ok["valor_total_num"].sum()) if not df_ok.empty else 0.0
         total_linhas_sap = int(df_ok["qtd_parcelas"].sum()) if not df_ok.empty else 0
