@@ -1,0 +1,82 @@
+S.I.N. PORTAL CAR — EVIDÊNCIAS FBL5N COM SHAREPOINT
+Data: 17/12/2026
+
+OBJETIVO
+Habilitar envio de evidências FBL5N ao SharePoint usando a conta Microsoft individual
+que corresponde ao usuário autenticado no Portal CAR. Não exige Application permissions
+nem Files.ReadWrite.All; utiliza as permissões Delegated Files.ReadWrite e User.Read
+já configuradas no Microsoft Entra.
+
+ARQUIVOS DO PACOTE
+- app.py: inclui tratamento do callback OAuth no root e seção FBL5N.
+- evidencias_fbl5n.py: upload de imagens e histórico, usando token delegado.
+- sharepoint_oauth_delegado.py: autenticação MSAL Authorization Code (confidential web app), com validação de state e nonce pela MSAL e token cache criptografado.
+- requirements.txt: adiciona msal e cryptography.
+- supabase/portal_car_sharepoint_oauth.sql: cria as duas tabelas privadas de autenticação.
+- .streamlit/secrets.toml.example: exemplo sem credenciais reais.
+
+CONFIGURAÇÃO STREAMLIT SECRETS
+O código reconhece a seção [sharepoint] já configurada pelo usuário:
+- tenant_id
+- client_id
+- client_secret (VALUE, não Secret ID)
+- redirect_uri = https://sin-concilia.streamlit.app/
+- folder_share_url = link da pasta Financeiro fornecido pelo usuário
+
+Não é necessário reenviar ou colar o Client Secret. Não altere nem remova as configurações
+existentes do Supabase. A chave privada do Supabase deve continuar apenas nos Secrets do
+Streamlit, pois o servidor usa-a para ler/gravar o estado OAuth e o token cache criptografado.
+
+INSTALAÇÃO SEGURA
+1. Faça backup/branch do projeto.
+2. Execute uma única vez supabase/portal_car_sharepoint_oauth.sql no SQL Editor do Supabase,
+   usando Run normal. O script habilita RLS e concede acesso somente ao role service_role.
+3. Extraia o pacote na raiz do repositório, preservando pastas.
+4. Substitua app.py, evidencias_fbl5n.py e requirements.txt.
+5. Adicione sharepoint_oauth_delegado.py, a pasta/SQL de referência e o exemplo Secrets.
+6. Não comite secrets.toml nem qualquer segredo.
+7. Faça commit/push e aguarde o Streamlit instalar msal e cryptography.
+
+COMO CONECTAR CADA USUÁRIO
+1. Usuário entra no Portal CAR com seu e-mail individual.
+2. Após uma validação FBL5N, na seção “Evidência SAP e auditoria — FBL5N”, clica em
+   “Conectar minha conta Microsoft 365”.
+3. Clica em “Continuar para Microsoft 365”, seleciona a mesma conta usada no Portal CAR
+   e aceita o consentimento que for apresentado.
+4. A Microsoft retorna ao endereço root do Streamlit. O callback é processado antes do
+   roteamento de páginas. Se o Streamlit perder a sessão local durante o redirect, o usuário
+   pode precisar entrar novamente no Portal CAR; a autorização Microsoft fica persistida.
+5. A conexão é individual por usuário. Tiago, Vitor, Mayla, Andressa e Fernanda conectam
+   cada conta separadamente quando forem utilizar envio ao SharePoint.
+
+PASTA DE DESTINO
+Dentro da pasta Financeiro compartilhada, o código cria:
+DD-MM-AAAA_usuario/ Semana_DD-MM-AAAA_a_DD-MM-AAAA/
+As imagens são enviadas diretamente ao SharePoint. O Supabase armazena o cache MSAL
+criptografado e os metadados de auditoria no evento portal_car_eventos; não armazena o PNG/JPG.
+
+SEGURANÇA E LIMITES
+- OAuth 2.0 Authorization Code para aplicação Web confidencial, usando MSAL oficial. A MSAL valida state/nonce no retorno do fluxo.
+- Tokens são mantidos em token cache MSAL serializado e criptografado com AES-GCM no Supabase.
+- O cache é vinculado ao usuário do Portal CAR; a conta Microsoft autenticada precisa ter o
+  mesmo e-mail. Isso impede envio em nome de outra conta.
+- O Client Secret não é enviado ao navegador nem persistido no GitHub.
+- Não se usa client_credentials, Files.ReadWrite.All, Sites.ReadWrite.All ou admin consent.
+- A conta Microsoft conectada precisa ter permissão de edição na pasta de destino. O código usa o link de compartilhamento fornecido para resolver essa pasta e somente envia arquivos para o caminho configurado.
+- Se a política corporativa impedir consentimento do usuário para Files.ReadWrite, o Entra
+  poderá exigir aprovação administrativa; não tente contornar a política.
+- Ao trocar o Client Secret, os token caches criptografados por chave derivada do segredo
+  antigo não poderão ser descriptografados; os usuários deverão reconectar suas contas.
+- A falha do SharePoint não altera o motor FBL5N nem os status do XLSM.
+
+HOMOLOGAÇÃO
+Testar primeiro com Tiago:
+1. Conectar a conta Microsoft no bloco de evidências.
+2. Confirmar mensagem “Microsoft 365 conectado”.
+3. Anexar captura de teste da FBL5N do período correto.
+4. Clicar em “Registrar evidência e salvar no SharePoint”.
+5. Confirmar o arquivo na pasta com data/usuário/período e o evento no histórico.
+Depois repetir com Vitor em sessão própria e confirmar que o histórico é visível para ambos.
+
+O teste de autenticação e upload real depende do deploy Streamlit e da política/permissões
+reais da pasta Microsoft 365; não pode ser homologado apenas por testes locais.

@@ -38,6 +38,7 @@ from recuperacao_execucao import (
 from componentes_portal import RECALENDARIZACAO_COMPARTILHADA as _RECALENDARIZACAO_COMPARTILHADA
 from sincronizacao_global import renderizar_monitor_sincronizacao_global
 from montagem_incremental import resumir_base_semana, separar_diferenca_incremental
+from evidencias_fbl5n import renderizar_evidencias_fbl5n
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
 # Isso evita conflitos com cópias de auth_supabase.py em outros diretórios do ambiente.
@@ -54,6 +55,15 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+# Callback OAuth Microsoft: processar no root antes do roteamento e da autenticação
+# local. O estado e o token cache ficam no Supabase, não dependem da Session State.
+try:
+    from sharepoint_oauth_delegado import processar_retorno_oauth_microsoft
+    processar_retorno_oauth_microsoft()
+except Exception as exc_oauth_callback:
+    # A integração SharePoint é complementar; uma falha OAuth não interrompe o portal CAR.
+    st.warning(f"Não foi possível processar o retorno da autenticação Microsoft: {exc_oauth_callback}")
 
 # ==============================================================================
 # IDENTIDADE VISUAL OFICIAL — BRANDBOOK S.I.N. IMPLANT SYSTEM (UNIFICADA)
@@ -5510,6 +5520,19 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
             if st.button("🔄 Reprocessar validação com os mesmos arquivos", key="validacao_baixa_auto_reprocessar", use_container_width=True):
                 st.session_state["validacao_baixa_automatica_force_reprocess"] = True
                 st.rerun()
+
+        # Evidência visual SAP FBL5N: camada de auditoria independente do motor.
+        # O envio é habilitado após a validação e a atualização do XLSM.
+        try:
+            renderizar_evidencias_fbl5n(
+                resultado=resultado_e2,
+                data_inicio=data_inicial,
+                data_fim=data_final,
+                email_usuario=str(st.session_state.get("usuario_logado", "")),
+                validacao_100=bool(baixa_100),
+            )
+        except Exception as exc_evidencia:
+            st.warning(f"A área de evidências FBL5N não pôde ser carregada: {exc_evidencia}")
 
     renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática (FBL5N)")
 
