@@ -5785,9 +5785,6 @@ pag_indicador_semanal = st.Page(
 )
 
 menus_portal = {
-    "GESTÃO E FECHAMENTO": [
-        pag_indicador_semanal,
-    ],
     "Conciliação e Recalendarização de Cartão": [
         pag_principal,
         pag_validacao_equals,
@@ -5796,6 +5793,7 @@ menus_portal = {
         pag_validacao_sap,
         pag_validacao_recalendarizacao,
         pag_validacao_sap_adq,
+        pag_indicador_semanal,
     ],
     "CONCILIAÇÃO RECEBÍVEIS": [
         pag_baixa_recebimento,

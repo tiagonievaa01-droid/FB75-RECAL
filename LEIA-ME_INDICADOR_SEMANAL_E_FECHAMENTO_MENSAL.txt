@@ -1,0 +1,68 @@
+S.I.N. PORTAL CAR - INDICADOR SEMANAL E FECHAMENTO MENSAL
+Data: 17/12/2026
+
+OBJETIVO
+Atualizar o Indicador Semanal com layout executivo, gráficos solicitados, relatório PDF de uma página e fluxo de aprovação semanal e mensal. Preservar os motores existentes de conciliação e o fluxo global.
+
+ARQUIVOS DO PATCH
+SUBSTITUIR:
+- app.py
+- fb75_page.py
+- fluxo_sequencial.py
+- indicador_semanal.py
+- pages/3_Validacao_Baixa_FBL3N_FBL5N.py
+- requirements.txt
+
+ADICIONAR:
+- fechamento_aprovacoes.py
+- supabase/indicador_fechamento_aprovacoes.sql
+
+INSTALAÇÃO
+1. Faça backup ou crie uma branch do repositório atual.
+2. No Supabase, abra SQL Editor > New Query.
+3. Abra o arquivo supabase/indicador_fechamento_aprovacoes.sql, copie todo o conteúdo e execute uma vez com Run normal.
+4. Confirme que foram criadas as tabelas portal_car_fechamentos e portal_car_fechamento_assinaturas e o bucket privado portal-car-fechamentos.
+5. Extraia o ZIP na raiz do repositório, preservando os caminhos e substituindo somente os arquivos listados.
+6. Faça commit/push e aguarde o Streamlit Cloud publicar a versão.
+7. Confira se o Streamlit Secrets mantém a URL do Supabase e a chave privada de servidor (SUPABASE_SERVICE_ROLE_KEY ou [supabase].service_role_key). Não coloque chaves privadas no GitHub.
+
+ALTERAÇÕES VISUAIS
+- Cinco cartões executivos no topo: Valor Total, Quantidade de Vendas, Maior Ticket, Menor Ticket e Linhas Totais.
+- Controle de Fechamento Semanal mantém os cinco indicadores atuais, no mesmo padrão de cartões.
+- Bloco de filtros com o título Indicadores (Filtro).
+- Vendas por dia em barras verticais, com rótulos de valor, eixo Y oculto e maior dia em laranja.
+- Vendas por adquirente em rosca: Stone verde escuro, Pagar.me verde claro e GetNet bordô.
+- Vendas por bandeira em gráfico combinado: valor em colunas e participação percentual em linha tracejada.
+- Comparativo Baixas SAP x Vendas Adquirentes, com filtros por semana e bandeira, exibindo quantidades e valores por adquirente.
+- Gráfico de localidade não é exibido.
+- Menu Indicador Semanal posicionado imediatamente após Validação SAP x ADQ.
+
+DADOS E HISTÓRICO
+- O comparativo SAP x adquirentes utiliza o detalhamento persistido nos snapshots do Check das Baixas SAP ou nos eventos do histórico central.
+- Para períodos antigos sem detalhamento persistido por adquirente/bandeira, o painel informa a ausência e não estima nem inventa valores.
+- Novos Checks passam a registrar resumo_adq_bandeira e resumo_bandeiras no histórico central.
+
+APROVAÇÕES
+Fechamento semanal:
+1. Tiago Nieva - tiago.nieva@sinimplantsystem.com
+2. Vitor Noronha - vitor.noronha@sinimplantsystem.com
+3. Andressa Porto - andressa.porto@sinimplantsystem.com
+
+Fechamento mensal:
+- Fernanda Sousa - fernanda.sousa@sinimplantsystem.com
+
+Mayla Rizzetto permanece como usuária de consulta, sem etapa de assinatura.
+
+O PDF é congelado por versão e vinculado ao hash SHA-256. Mudanças nos dados geram nova versão; as assinaturas anteriores permanecem associadas à versão antiga. O SQL permite a assinatura somente na ordem correta e para o e-mail cadastrado. Trata-se de aprovação eletrônica interna, não assinatura digital qualificada ICP-Brasil.
+
+CRITÉRIOS PARA ASSINAR
+- O fechamento semanal exige os cinco indicadores de cobertura sem pendência (100%) e as sete etapas registradas como concluídas.
+- Se houver divergências na Validação SAP x ADQ, o PDF pode ser consultado/baixado, mas as assinaturas ficam indisponíveis até regularização.
+- A aprovação mensal só fica disponível quando todas as semanas esperadas do mês possuem histórico e aprovação semanal final de Andressa.
+- A Fernanda assina somente o consolidado mensal, não os relatórios semanais.
+
+OBSERVAÇÕES DE SEGURANÇA E HOMOLOGAÇÃO
+- Não execute novamente SQLs de sincronização global ou de histórico já aplicados.
+- Não substitua Recalendarizacao_SIN.html, componentes_portal.py, sincronizacao_global.py, montagem_incremental.py ou módulos dos motores SAP.
+- A compilação Python, os testes de figuras e a geração/renderização dos PDFs foram executados localmente. A conexão real com Supabase, o deploy Streamlit e as assinaturas reais precisam ser homologados após publicação.
+- O PDF compacto é A4 retrato, uma página por tipo de fechamento.

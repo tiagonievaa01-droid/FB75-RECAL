@@ -3268,7 +3268,7 @@ def render_pagina_validacao_baixa():
                     run_token=str(resultado.get("_workflow_run_token") or periodo_key),
                     usuario=str(st.session_state.get("usuario_logado", "")),
                     detalhe=f"Check das Baixas SAP {periodo_label} concluído sem divergências.",
-                    dados={"totais": resultado.get("totais", {}), "divergencias": 0},
+                    dados={"totais": resultado.get("totais", {}), "divergencias": 0, "resumo_adq_bandeira": resultado.get("resumo_adq_bandeira", []), "resumo_bandeiras": resultado.get("resumo_bandeiras", [])},
                 )
             except Exception as exc_historico:
                 st.caption(f"Histórico central Check SAP não atualizado: {exc_historico}")
@@ -3302,7 +3302,7 @@ def render_pagina_validacao_baixa():
                     run_token=str(resultado.get("_workflow_run_token") or periodo_key),
                     usuario=str(st.session_state.get("usuario_logado", "")),
                     detalhe=f"Check das Baixas SAP {periodo_label} concluído com divergências.",
-                    dados={"totais": resultado.get("totais", {}), "divergencias": len(resultado.get("divergencias", []))},
+                    dados={"totais": resultado.get("totais", {}), "divergencias": len(resultado.get("divergencias", [])), "resumo_adq_bandeira": resultado.get("resumo_adq_bandeira", []), "resumo_bandeiras": resultado.get("resumo_bandeiras", [])},
                 )
             except Exception as exc_historico:
                 st.caption(f"Histórico central Check SAP não atualizado: {exc_historico}")
