@@ -1,0 +1,66 @@
+PATCH — REGRA DE PREFIXOS DO ID CLIENTE SAP
+Base: FB75-RECAL-main (17).zip
+Data: 17/12/2026
+
+ARQUIVO A SUBSTITUIR
+- app.py (raiz do projeto)
+
+REGRAS IMPLEMENTADAS
+1. Prefixos 1, 2 e 8: clientes nacionais válidos.
+2. Prefixo 3: cliente internacional válido. A regra já existente de classificar
+   como "Crédito Internacional" após a confirmação do lançamento FB75 foi mantida.
+3. Prefixos 4, 5, 6 e 7: não podem ser atribuídos como ID Cliente válido; a coluna
+   SAP recebe 800921 para acionar alerta e revisão.
+4. Prefixos diferentes das classes aprovadas (1, 2, 3 e 8) também são tratados
+   preventivamente como não classificados e enviados para 800921.
+5. Cliente identificado como "SIN", "Sistema de Implante Nacional" ou variações
+   institucionais, sem CPF/CNPJ correspondente localizado na Base ID SAP:
+   SAP = 800921, mesmo se houver uma correspondência por nome/e-mail.
+6. Se o CPF/CNPJ exato for encontrado e o ID retornado tiver prefixo permitido,
+   o ID válido é preservado.
+
+PROTEÇÕES
+- Na existência de duplicidade de CPF/nome/e-mail na Base ID SAP, uma entrada
+  com prefixo permitido tem preferência sobre uma entrada com prefixo inválido.
+- O editor de correção de 800921 não aceita IDs com prefixos não permitidos.
+- O gravador do XLSM também normaliza IDs inválidos já existentes em Dados_Adquirentes.
+  Apenas a coluna N (SAP) é alterada para 800921; STATUS, fórmulas, macros,
+  demais colunas e abas permanecem intactos.
+- A regra SIN sem CPF/CNPJ também é aplicada às linhas existentes do XLSM.
+- A página lista as linhas 800921 do período para revisão e mantém a trava atual
+  enquanto houver alertas no período.
+- Regras especiais que já atribuem 800921 (filiais/terminais) foram preservadas.
+- Nenhum arquivo do gerador VBScript, Equals, FBL5N, FB75, Recalendarização ou
+  das demais páginas foi alterado.
+
+INSTALAÇÃO
+1. Faça backup da versão atual.
+2. Extraia este ZIP.
+3. Substitua somente o app.py na raiz do projeto.
+4. Faça commit/push e publique no Streamlit.
+5. Teste a montagem de uma semana em cópia/homologação com a Base ID SAP e
+   os relatórios oficiais do período.
+6. Confira a lista de 800921 antes de liberar a próxima etapa.
+
+SQL
+- Não é necessário executar SQL adicional.
+
+TESTES LOCAIS REALIZADOS
+- Compilação dos 25 arquivos Python do projeto: sem erros.
+- IDs de prefixo 1/2/8 permanecem válidos.
+- ID de prefixo 3 permanece válido como internacional.
+- Prefixos 4/5/6/7 são convertidos em 800921.
+- Cliente SIN sem CPF/CNPJ correspondente resulta em 800921, mesmo que haja
+  correspondência por nome/e-mail; CPF/CNPJ exato válido continua sendo aceito.
+- Duplicidade de cadastro: ID permitido tem preferência sobre ID inválido.
+- A Base ID SAP usada para correção manual não oferece IDs com prefixos inválidos.
+- XLSM sintético: IDs antigos com prefixos inválidos e cliente SIN sem documento
+  foram convertidos apenas na coluna SAP; os status Baixa Automática, Crédito
+  Manual, Crédito Internacional e Creditar permaneceram inalterados.
+- Linhas 800921 do XLSM foram recuperadas para a lista de alertas.
+
+LIMITAÇÃO DA HOMOLOGAÇÃO
+Os testes foram locais, com dados sintéticos e um XLSM de teste. O ZIP recebido
+nesta conversa contém o código do portal, não a Base ID SAP real nem os XLSM
+das Semanas 1 e 2. A validação final deve ser feita no Streamlit com as fontes
+reais antes de considerar o ajuste homologado.

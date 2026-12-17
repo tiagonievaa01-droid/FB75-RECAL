@@ -911,6 +911,72 @@ def resumir_status_relatorio_periodo(xlsm_bytes: bytes, inicio: datetime.date, f
     return {"quantidade_registros": qtd, "valor_total": round(valor_total, 2), "status": contagens}
 
 
+# Regras corporativas de classificação do ID Cliente SAP.
+# 1/2/8 = cliente nacional; 3 = cliente internacional;
+# 4/5/6/7 (e prefixos não reconhecidos) devem ser tratados como alerta 800921.
+SAP_PREFIXOS_NACIONAIS = frozenset({"1", "2", "8"})
+SAP_PREFIXO_INTERNACIONAL = "3"
+SAP_PREFIXOS_NAO_PERMITIDOS = frozenset({"4", "5", "6", "7"})
+
+
+def classificar_id_cliente_sap(valor) -> str:
+    """Classifica o ID Cliente SAP conforme a regra corporativa de prefixos."""
+    id_cliente = parse_int_safe(valor, 0)
+    if id_cliente <= 0:
+        return "SEM_ID"
+    if id_cliente == 800921:
+        return "ALERTA_800921"
+    prefixo = str(abs(id_cliente))[0]
+    if prefixo in SAP_PREFIXOS_NACIONAIS:
+        return "CLIENTE_NACIONAL"
+    if prefixo == SAP_PREFIXO_INTERNACIONAL:
+        return "CLIENTE_INTERNACIONAL"
+    if prefixo in SAP_PREFIXOS_NAO_PERMITIDOS:
+        return "PREFIXO_NAO_PERMITIDO"
+    return "PREFIXO_NAO_CLASSIFICADO"
+
+
+def _id_cliente_sap_eh_valido(valor) -> bool:
+    return classificar_id_cliente_sap(valor) in {
+        "CLIENTE_NACIONAL",
+        "CLIENTE_INTERNACIONAL",
+    }
+
+
+def _indexar_sap_priorizando_id_valido(indice: dict, chave: str, info: tuple) -> None:
+    """Prefere um ID válido se houver CPF/nome/e-mail duplicado na Base ID SAP."""
+    if not chave:
+        return
+    atual = indice.get(chave)
+    if atual is None or (
+        not _id_cliente_sap_eh_valido(atual[0])
+        and _id_cliente_sap_eh_valido(info[0])
+    ):
+        indice[chave] = info
+
+
+def _converter_info_sap_em_alerta(info: tuple, metodo: str):
+    """Converte IDs fora dos prefixos permitidos em 800921, preservando cadastro."""
+    try:
+        id_original = parse_int_safe(info[0], 0)
+    except Exception:
+        id_original = 0
+    classificacao = classificar_id_cliente_sap(id_original)
+    if classificacao in {"CLIENTE_NACIONAL", "CLIENTE_INTERNACIONAL"}:
+        return info, metodo
+    if id_original == 800921:
+        return (800921, *tuple(info[1:5])), "ALERTA_800921"
+    prefixo = str(abs(id_original))[0] if id_original > 0 else "NAO_IDENTIFICADO"
+    info_alerta = (
+        800921,
+        safe_str(info[1]) or "CLIENTE PARA REVISÃO",
+        safe_str(info[2]),
+        safe_str(info[3]) or "-",
+        safe_str(info[4]) or "-",
+    )
+    return info_alerta, f"ALERTA_800921_PREFIXO_{prefixo}"
+
+
 @st.cache_data(show_spinner=False)
 def build_sap_index(sap_bytes: bytes):
     df_sap = read_sap_dataframe(sap_bytes)
@@ -933,14 +999,12 @@ def build_sap_index(sap_bytes: bytes):
             safe_str(r.get("Local")) or "-",
             UF_MAP.get(safe_str(r.get("Rg")).upper(), "-"),
         )
-        if dp and dp not in s_doc:
-            s_doc[dp] = info
-        if nn and nn not in s_nom:
-            s_nom[nn] = info
-        if len(nn) >= 12 and nn[:35] not in s_n35:
-            s_n35[nn[:35]] = info
-        if "@" in em and em not in s_em:
-            s_em[em] = info
+        _indexar_sap_priorizando_id_valido(s_doc, dp, info)
+        _indexar_sap_priorizando_id_valido(s_nom, nn, info)
+        if len(nn) >= 12:
+            _indexar_sap_priorizando_id_valido(s_n35, nn[:35], info)
+        if "@" in em:
+            _indexar_sap_priorizando_id_valido(s_em, em, info)
     return s_doc, s_nom, s_n35, s_em
 
 
@@ -953,7 +1017,8 @@ def build_sap_lookup_by_id(sap_bytes: bytes) -> dict:
         return lookup
     for _, row in df_sap.iterrows():
         cliente = parse_int_safe(row.get("Cliente"), 0)
-        if cliente <= 0:
+        if not _id_cliente_sap_eh_valido(cliente):
+            # IDs 4/5/6/7 não podem ser aplicados manualmente como clientes válidos.
             continue
         cpf_cnpj = clean_digits(row.get("CPF/CNPJ")) or clean_digits(row.get("CNPJ"))
         doc_pad = cpf_cnpj.zfill(11) if 0 < len(cpf_cnpj) <= 11 else (cpf_cnpj.zfill(14) if 11 < len(cpf_cnpj) <= 14 else cpf_cnpj)
@@ -987,25 +1052,111 @@ def gerar_alertas_id_800921(df_novos: pd.DataFrame) -> list[dict]:
             "Bandeira": safe_str(row.get("BANDEIRA")),
             "Valor": round(abs(parse_brl_float(row.get("VALOR"))), 2),
             "ID_Atribuido": 800921,
+            "Motivo": safe_str(row.get("DESCRIÇÃO")) or "ID SAP 800921 para revisão.",
         })
     return alertas
+
+
+def listar_linhas_sap_800921_xlsm(
+    xlsm_bytes: bytes,
+    periodo_inicio=None,
+    periodo_fim=None,
+) -> pd.DataFrame:
+    """Retorna as linhas do período que permaneceram com SAP 800921 para revisão."""
+    try:
+        df = fast_read_excel_xml(
+            xlsm_bytes,
+            sheet_name="Dados_Adquirentes",
+            sheet_idx=1,
+            header_row=4,
+        )
+    except Exception:
+        return pd.DataFrame()
+    if df is None or df.empty or "SAP" not in df.columns:
+        return pd.DataFrame()
+
+    ids = df["SAP"].map(lambda v: parse_int_safe(v, 0))
+    saida = df.loc[ids.eq(800921)].copy()
+    if saida.empty:
+        return saida
+
+    if periodo_inicio is not None and periodo_fim is not None and "TRANSACAO" in saida.columns:
+        def _dentro_periodo(valor):
+            data_br = format_date_br(valor, "")
+            if not data_br:
+                return True  # Data inválida permanece visível para revisão.
+            try:
+                data_obj = datetime.datetime.strptime(data_br, "%d/%m/%Y").date()
+                return periodo_inicio <= data_obj <= periodo_fim
+            except Exception:
+                return True
+        saida = saida.loc[saida["TRANSACAO"].map(_dentro_periodo)].copy()
+
+    colunas = [
+        c for c in [
+            "TRANSACAO", "ADQUIRENTE", "PEDIDOS", "NOME CLIENTE",
+            "CPF/CNPJ", "SAP", "STATUS", "VALOR", "BANDEIRA",
+            "PARCELAS", "DESCRIÇÃO",
+        ] if c in saida.columns
+    ]
+    return saida[colunas].reset_index(drop=True)
+
+
+def _nome_identifica_sin_sistema_implante(nome) -> bool:
+    """Reconhece o cliente institucional SIN quando o documento não foi localizado."""
+    nome_norm = norm_text(nome)
+    if not nome_norm:
+        return False
+    aliases = {
+        "SIN",
+        "S I N",
+        "SISTEMA DE IMPLANTE NACIONAL",
+        "SIN SISTEMA DE IMPLANTE NACIONAL",
+    }
+    return (
+        nome_norm in aliases
+        or "SISTEMA DE IMPLANTE NACIONAL" in nome_norm
+        or (nome_norm.startswith("SIN ") and "IMPLANTE" in nome_norm)
+    )
 
 
 def resolve_sap_id(sap_index, doc="", nome="", email=""):
     s_doc, s_nom, s_n35, s_em = sap_index
     dc = clean_digits(doc)
     dp = dc.zfill(11) if 0 < len(dc) <= 11 else (dc.zfill(14) if 11 < len(dc) <= 14 else dc)
+
+    def _validar_resultado(info, metodo):
+        return _converter_info_sap_em_alerta(info, metodo)
+
     if dp and dp in s_doc:
-        return s_doc[dp], "CPF/CNPJ Exato"
+        return _validar_resultado(s_doc[dp], "CPF/CNPJ Exato")
     nn = norm_text(nome)
+    # Regra SIN: se o cliente é identificado como SIN, mas CPF/CNPJ não
+    # localizou uma correspondência exata na Base ID SAP, nunca assumir
+    # um cliente pela semelhança do nome ou e-mail. Disparar 800921.
+    if _nome_identifica_sin_sistema_implante(nome):
+        return (
+            800921,
+            safe_str(nome) or "SIN - SISTEMA DE IMPLANTE NACIONAL",
+            dp,
+            "-",
+            "-",
+        ), "ALERTA_800921_SIN_SEM_DOCUMENTO"
     if nn and nn in s_nom:
-        return s_nom[nn], "Nome Exato"
+        return _validar_resultado(s_nom[nn], "Nome Exato")
     if len(nn) >= 12 and nn[:35] in s_n35:
-        return s_n35[nn[:35]], "Nome SAP (35 chars)"
+        return _validar_resultado(s_n35[nn[:35]], "Nome SAP (35 chars)")
     em = safe_str(email).upper()
     if "@" in em and em in s_em:
-        return s_em[em], "E-mail"
-    return (800921, safe_str(nome) or "CLIENTE NÃO LOCALIZADO", dp, "-", "-"), "ALERTA_800921"
+        return _validar_resultado(s_em[em], "E-mail")
+    return (
+        800921,
+        safe_str(nome) or "CLIENTE NÃO LOCALIZADO",
+        dp,
+        "-",
+        "-",
+    ), "ALERTA_800921_SEM_CORRESPONDENCIA"
+
 
 
 def index_controlpay(cp_bytes: bytes):
@@ -2298,6 +2449,43 @@ def update_xlsm_dados_adquirentes(
                 return v_el.text or ""
             return ""
 
+        # Normaliza IDs antigos no próprio XLSM: qualquer prefixo não permitido
+        # (incluindo 4/5/6/7) vira 800921. Somente a coluna N (SAP) é alterada;
+        # STATUS, fórmulas, macros e as demais colunas permanecem intactas.
+        for row_el in list(sheet_data):
+            r_num = parse_int_safe(row_el.attrib.get("r"), 0)
+            if r_num <= 4:
+                continue
+            sap_cell = None
+            nome_cliente_existente = ""
+            documento_existente = ""
+            for c_el in list(row_el):
+                ref = c_el.attrib.get("r", "")
+                c_letters = "".join(ch for ch in ref if ch.isalpha())
+                if c_letters == "L":
+                    nome_cliente_existente = read_cell_text(c_el)
+                elif c_letters == "M":
+                    documento_existente = read_cell_text(c_el)
+                elif c_letters == "N":
+                    sap_cell = c_el
+            if sap_cell is None:
+                continue
+            sap_original = parse_int_safe(read_cell_text(sap_cell), 0)
+            if sap_original == 800921:
+                continue
+            prefixo_invalido = sap_original > 0 and not _id_cliente_sap_eh_valido(sap_original)
+            sin_sem_documento = (
+                _nome_identifica_sin_sistema_implante(nome_cliente_existente)
+                and clean_digits(documento_existente) in ("", "0")
+            )
+            if prefixo_invalido or sin_sem_documento:
+                nova_c = make_inline_cell(f"N{r_num}", 800921)
+                if sap_cell.attrib.get("s"):
+                    nova_c.attrib["s"] = sap_cell.attrib["s"]
+                pos = list(row_el).index(sap_cell)
+                row_el.remove(sap_cell)
+                row_el.insert(pos, nova_c)
+
         if overwrite_status_map is not None or status_match_keys is not None or status_match_rows is not None:
             for row_el in list(sheet_data):
                 r_num = parse_int_safe(row_el.attrib.get("r"), 0)
@@ -2397,6 +2585,27 @@ def update_xlsm_dados_adquirentes(
                     row_el.append(new_c)
 
         if df_novos is not None and not df_novos.empty:
+            df_novos = df_novos.copy()
+            if "SAP" in df_novos.columns:
+                for idx_novo, valor_sap_novo in df_novos["SAP"].items():
+                    id_novo = parse_int_safe(valor_sap_novo, 0)
+                    nome_novo = safe_str(df_novos.at[idx_novo, "NOME CLIENTE"]) if "NOME CLIENTE" in df_novos.columns else ""
+                    doc_novo = clean_digits(df_novos.at[idx_novo, "CPF/CNPJ"]) if "CPF/CNPJ" in df_novos.columns else ""
+                    sin_sem_documento = (
+                        _nome_identifica_sin_sistema_implante(nome_novo)
+                        and doc_novo in ("", "0")
+                    )
+                    prefixo_invalido = id_novo > 0 and id_novo != 800921 and not _id_cliente_sap_eh_valido(id_novo)
+                    if prefixo_invalido or sin_sem_documento:
+                        df_novos.at[idx_novo, "SAP"] = 800921
+                        desc = safe_str(df_novos.at[idx_novo, "DESCRIÇÃO"]) if "DESCRIÇÃO" in df_novos.columns else ""
+                        if prefixo_invalido:
+                            prefixo = str(abs(id_novo))[0]
+                            nota = f"ID SAP original com prefixo {prefixo} não permitido; convertido para 800921 para revisão."
+                        else:
+                            nota = "SIN sem CPF/CNPJ localizado na Base ID SAP; convertido para 800921 para revisão."
+                        if "DESCRIÇÃO" in df_novos.columns and nota not in desc:
+                            df_novos.at[idx_novo, "DESCRIÇÃO"] = " — ".join(x for x in [desc, nota] if x and x != "-")
             existing_rows = [parse_int_safe(r.attrib.get("r"), 0) for r in sheet_data]
             old_last_row = max(existing_rows) if existing_rows else 4
             next_r = old_last_row + 1 if existing_rows else 5
@@ -2529,8 +2738,11 @@ def build_registro(
         sap_doc = safe_str(doc_val)
         cidade = override_cidade or "Bauru"
         estado = override_estado or "São Paulo"
+        origem_resolucao_sap = "ID_SAP_800921_FORCADO_POR_REGRA_ESPECIAL"
     else:
-        (sap_id, sap_nome, sap_doc, cidade, estado), _ = resolve_sap_id(sap_idx, doc_val, nom_val, em_val)
+        (sap_id, sap_nome, sap_doc, cidade, estado), origem_resolucao_sap = resolve_sap_id(
+            sap_idx, doc_val, nom_val, em_val
+        )
 
     br_norm = norm_brand(bandeira)
     acq_norm = norm_adquirente(adquirente)
@@ -2566,7 +2778,15 @@ def build_registro(
     if is_cancelada:
         partes_desc.append("ESTORNO / TRANSAÇÃO CANCELADA")
     if sap_id == 800921 and not force_sap_800921:
-        partes_desc.append("NÃO LOCALIZADO BASE SAP (800921)")
+        if origem_resolucao_sap.startswith("ALERTA_800921_PREFIXO_"):
+            prefixo_invalido = origem_resolucao_sap.rsplit("_", 1)[-1]
+            partes_desc.append(
+                f"ID SAP ORIGINAL COM PREFIXO {prefixo_invalido} NÃO PERMITIDO — REVISAR (800921)"
+            )
+        elif origem_resolucao_sap == "ALERTA_800921_SIN_SEM_DOCUMENTO":
+            partes_desc.append("SIN — CPF/CNPJ NÃO LOCALIZADO NA BASE ID SAP — REVISAR (800921)")
+        else:
+            partes_desc.append("NÃO LOCALIZADO BASE SAP (800921)")
     desc_final = " — ".join(partes_desc) if partes_desc else "-"
 
     alerta = None
@@ -2582,6 +2802,15 @@ def build_registro(
             "Bandeira": br_norm,
             "Valor": valor_final,
             "ID_Atribuido": 800921,
+            "Motivo": (
+                f"ID SAP localizado na Base com prefixo não permitido ({origem_resolucao_sap.rsplit('_', 1)[-1]})."
+                if origem_resolucao_sap.startswith("ALERTA_800921_PREFIXO_")
+                else (
+                    "Cliente identificado como SIN, mas CPF/CNPJ não localizado na Base ID SAP."
+                    if origem_resolucao_sap == "ALERTA_800921_SIN_SEM_DOCUMENTO"
+                    else "Cliente não localizado com correspondência válida na Base ID SAP."
+                )
+            ),
         }
 
     reg = {
@@ -3793,6 +4022,11 @@ def pagina_montar_dados_adquirentes():
                 xlsm_out = update_xlsm_dados_adquirentes(
                     f_xlsm.getvalue(), df_novos=df_novos, ocultar_outras_abas=True
                 )
+                # Verifica o XLSM completo, inclusive linhas de semanas anteriores,
+                # para que IDs antigos 4/5/6/7 convertidos em 800921 também acionem alerta.
+                df_alertas_sap_planilha = listar_linhas_sap_800921_xlsm(
+                    xlsm_out, periodo_inicio=periodo_inicio, periodo_fim=periodo_fim
+                )
 
                 qtd_conf = int((df_novos["STATUS TRANSACAO"] == "Confirmada").sum()) if not df_novos.empty else 0
                 qtd_canc = int((df_novos["STATUS TRANSACAO"] == "Cancelada").sum()) if not df_novos.empty else 0
@@ -3803,6 +4037,7 @@ def pagina_montar_dados_adquirentes():
                     "xlsm_out": xlsm_out,
                     "df_novos": df_novos.copy(),
                     "alertas_800921": list(alertas_800921),
+                    "df_alertas_sap_planilha": df_alertas_sap_planilha.copy(),
                     "divergencias_batimento": list(divergencias_batimento),
                     "avisos_status_pagarme": list(avisos_status_pagarme),
                     "qtd_conf": qtd_conf,
@@ -3845,7 +4080,12 @@ def pagina_montar_dados_adquirentes():
         m1.metric("Confirmadas / Aprovadas", f"{resultado_montagem['qtd_conf']}")
         m2.metric("Canceladas (Estornos)", f"{resultado_montagem['qtd_canc']}", delta=f"R$ {resultado_montagem['val_canc']:,.2f}" if resultado_montagem['qtd_canc'] else None, delta_color="off")
         m3.metric("Valor Bruto (Aprovadas)", f"R$ {resultado_montagem['val_conf']:,.2f}")
-        m4.metric("Alertas ID 800921", f"{len(resultado_montagem['alertas_800921'])}")
+        df_alertas_metric = resultado_montagem.get("df_alertas_sap_planilha", pd.DataFrame())
+        qtd_alertas_planilha = max(
+            len(df_alertas_metric) if df_alertas_metric is not None else 0,
+            len(resultado_montagem.get("alertas_800921", [])),
+        )
+        m4.metric("Alertas ID 800921", f"{qtd_alertas_planilha}")
 
         if resultado_montagem.get("modo_incremental"):
             resumo_inc_ui = resultado_montagem.get("resumo_incremental", {})
@@ -3984,6 +4224,7 @@ def pagina_montar_dados_adquirentes():
                     "Cliente / Extrato": alerta["Cliente_Extrato"],
                     "Valor": alerta["Valor"],
                     "ID_Atribuido": 800921,
+                    "Motivo": alerta.get("Motivo", ""),
                     "ID SAP Correto": "",
                 })
                 indices_editor.append(idx_df)
@@ -3993,7 +4234,7 @@ def pagina_montar_dados_adquirentes():
                 use_container_width=True,
                 hide_index=True,
                 num_rows="fixed",
-                disabled=["Plataforma", "Adquirente", "Autorização", "NSU", "Cliente / Extrato", "Valor", "ID_Atribuido"],
+                disabled=["Plataforma", "Adquirente", "Autorização", "NSU", "Cliente / Extrato", "Valor", "ID_Atribuido", "Motivo"],
                 column_config={
                     "ID SAP Correto": st.column_config.TextColumn(
                         "ID SAP Correto",
@@ -4064,6 +4305,11 @@ def pagina_montar_dados_adquirentes():
                         resultado_montagem["df_novos"] = df_atualizado
                         resultado_montagem["xlsm_out"] = novo_xlsm
                         resultado_montagem["alertas_800921"] = gerar_alertas_id_800921(df_atualizado)
+                        resultado_montagem["df_alertas_sap_planilha"] = listar_linhas_sap_800921_xlsm(
+                            novo_xlsm,
+                            periodo_inicio=datetime.date.fromisoformat(resultado_montagem.get("periodo_inicio", periodo_inicio.isoformat())),
+                            periodo_fim=datetime.date.fromisoformat(resultado_montagem.get("periodo_fim", periodo_fim.isoformat())),
+                        )
                         resultado_montagem["run_token"] = gerar_token_execucao(
                             resultado_montagem.get("run_token", ""),
                             sorted((idx, info[0]) for idx, info in correcoes_ids.items()),
@@ -4084,7 +4330,20 @@ def pagina_montar_dados_adquirentes():
             if len(gerar_alertas_id_800921(resultado_montagem.get("df_novos", pd.DataFrame()))) > 0:
                 st.caption("Repita o preenchimento e o reprocessamento quantas vezes forem necessárias até zerar os IDs 800921.")
         else:
-            st.success("Todos os registros possuem ID SAP definido. Nenhuma linha permanece com 800921.")
+            df_alertas_sap_planilha = resultado_montagem.get("df_alertas_sap_planilha", pd.DataFrame())
+            if df_alertas_sap_planilha is not None and not df_alertas_sap_planilha.empty:
+                st.warning(
+                    f"O XLSM contém {len(df_alertas_sap_planilha)} registro(s) com SAP 800921 no período. "
+                    "Isso inclui linhas anteriores que foram normalizadas de IDs com prefixos não permitidos. "
+                    "Confira a Base ID SAP antes de liberar a próxima etapa."
+                )
+            else:
+                st.success("Todos os registros possuem ID SAP definido. Nenhuma linha permanece com 800921.")
+
+        df_alertas_sap_planilha = resultado_montagem.get("df_alertas_sap_planilha", pd.DataFrame())
+        if df_alertas_sap_planilha is not None and not df_alertas_sap_planilha.empty:
+            st.markdown("#### Registros do XLSM que exigem revisão do ID SAP")
+            st.dataframe(df_alertas_sap_planilha, use_container_width=True, hide_index=True)
 
         token_entrada_atual = token_entrada_montagem()
         arquivos_atuais_processados = bool(
@@ -4094,7 +4353,17 @@ def pagina_montar_dados_adquirentes():
         )
 
         df_novos_final = resultado_montagem.get("df_novos", pd.DataFrame())
-        qtd_ids_800921_final = len(gerar_alertas_id_800921(df_novos_final))
+        df_alertas_sap_planilha_final = resultado_montagem.get("df_alertas_sap_planilha", pd.DataFrame())
+        if df_alertas_sap_planilha_final is None or df_alertas_sap_planilha_final.empty:
+            df_alertas_sap_planilha_final = listar_linhas_sap_800921_xlsm(
+                resultado_montagem.get("xlsm_out", b""),
+                periodo_inicio=datetime.date.fromisoformat(resultado_montagem.get("periodo_inicio", periodo_inicio.isoformat())),
+                periodo_fim=datetime.date.fromisoformat(resultado_montagem.get("periodo_fim", periodo_fim.isoformat())),
+            )
+        qtd_ids_800921_final = max(
+            len(df_alertas_sap_planilha_final) if df_alertas_sap_planilha_final is not None else 0,
+            len(gerar_alertas_id_800921(df_novos_final)),
+        )
         # Para liberar a etapa seguinte, não basta justificar: a execução original
         # precisa ter zero divergências e zero IDs provisórios 800921.
         qtd_divergencias_abertas = len(resultado_montagem.get("divergencias_batimento", []))
