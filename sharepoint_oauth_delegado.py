@@ -9,7 +9,6 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
-import html
 import json
 import os
 from typing import Any
@@ -380,12 +379,17 @@ def renderizar_conexao_sharepoint(email_portal: str) -> bool:
             st.error(str(exc))
     auth_url = st.session_state.get("sp_oauth_url_" + suffix)
     if auth_url:
-        safe_url = html.escape(str(auth_url), quote=True)
-        st.markdown(
-            '<a href="' + safe_url + '" target="_self" rel="noopener noreferrer" '
-            'style="display:inline-block;background:#00629D;color:#fff;padding:0.65rem 1rem;'
-            'border-radius:7px;text-decoration:none;font-weight:600;">Continuar para Microsoft 365</a>',
-            unsafe_allow_html=True,
+        # Microsoft Entra bloqueia formulários de autenticação interativos em iframes.
+        # st.link_button abre a URL em uma nova aba de nível superior e não força rerun
+        # da sessão atual do Streamlit durante o início do OAuth.
+        st.link_button(
+            "Continuar para Microsoft 365 (abre nova aba)",
+            str(auth_url),
+            key="sp_oauth_continuar_" + suffix,
+            use_container_width=False,
         )
-        st.caption("Entre com o mesmo e-mail utilizado no Portal CAR. A Microsoft retornará ao portal após a autorização.")
+        st.caption(
+            "A autenticação Microsoft será aberta em uma nova aba. Entre com o mesmo "
+            "e-mail utilizado no Portal CAR. Após autorizar, a Microsoft retornará ao portal."
+        )
     return False

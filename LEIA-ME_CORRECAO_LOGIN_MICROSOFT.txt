@@ -1,0 +1,11 @@
+CORREÇÃO DO LOGIN MICROSOFT — S.I.N. PORTAL CAR
+
+Causa identificada:
+O link de autorização era renderizado com target=_self. O login interativo do Microsoft Entra não pode ser exibido dentro de iframe.
+
+Correção:
+Substituir o arquivo sharepoint_oauth_delegado.py da raiz do projeto pelo arquivo deste pacote. O botão utiliza st.link_button, que abre a autorização numa nova aba sem forçar rerun da sessão atual.
+
+Não alterar redirect URI, permissões, SQL ou Client Secret. Manter os Secrets atuais do Streamlit.
+
+Depois do commit/push, aguardar o deploy e testar a conexão. O usuário deve autorizar a mesma conta corporativa usada no Portal CAR. Não enviar o Client Secret ao GitHub ou por mensagem.
