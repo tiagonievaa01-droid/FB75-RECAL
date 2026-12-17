@@ -1,0 +1,49 @@
+PATCH — CONTINUAÇÃO INCREMENTAL DO RELATÓRIO SEMANAL
+Data: 16/12/2026
+
+OBJETIVO
+Permitir uma nova execução para uma semana já processada, preservando o XLSM existente e acrescentando somente transações ainda ausentes, identificadas após os motores oficiais de conciliação.
+
+ARQUIVOS DO PATCH
+1. app.py — substituir o app.py atual.
+2. montagem_incremental.py — adicionar na raiz, ao lado de app.py.
+
+BASE DE CÓDIGO
+Este app.py parte da versão que já contém a sincronização global sem interromper processos e o registro central dos componentes. Não substituir por app.py de backup anterior.
+
+INSTALAÇÃO
+1. Faça uma cópia de segurança do projeto no GitHub.
+2. Extraia o ZIP na raiz do repositório (mesma pasta do app.py).
+3. Substitua somente app.py.
+4. Adicione montagem_incremental.py na raiz.
+5. Não coloque os arquivos dentro de uma pasta adicional FB75-RECAL-main.
+6. Faça commit/push e aguarde o Streamlit publicar.
+7. Não execute SQL; este patch não cria nem altera tabelas do Supabase.
+
+COMO USAR
+1. Na página Montar Dados Adquirentes, selecione a mesma data de referência da semana já processada.
+2. Carregue o XLSM mais recente que contém a aba Dados_Adquirentes e os status já atualizados.
+3. Carregue os relatórios oficiais de Stone, GetNet e Pagar.me Filiais, além da Base ID SAP e dos arquivos auxiliares exigidos pelo fluxo normal.
+4. Confira o resumo de registros existentes, baixas/status tratados e linhas pendentes.
+5. Clique em “Continuar semana — processar somente a diferença”.
+6. O motor atual do portal executa os cruzamentos normalmente. Depois dele, o módulo incremental compara as candidatas com o XLSM por adquirente, data, valor exato em centavos, parcelas, bandeira, autorização/NSU e compatibilidade do final do cartão.
+7. Somente candidatas novas e identificadas com segurança são anexadas. Linhas anteriores e seus status não são modificados.
+8. Baixe o XLSM resultante e utilize-o nas etapas seguintes, como no fluxo normal.
+
+PROTEÇÕES
+- Status tratados reconhecidos: Baixa Automática, Crédito Manual e Crédito Internacional.
+- Uma linha já existente em Creditar não é duplicada; permanece Creditar para as etapas seguintes.
+- Outros status existentes não são sobrescritos. Se uma candidata corresponder a um registro com status não reconhecido, ela fica em revisão.
+- Correspondências ambíguas, linhas sem chave transacional completa e duplicidades entre candidatas não são anexadas e bloqueiam a conclusão automática.
+- Se a coluna SEMANAS divergir do período selecionado, o botão incremental fica bloqueado para evitar misturar semanas.
+- A conferência de completude continua usando o universo integral dos relatórios oficiais e o resultado do motor existente, antes da remoção das vendas já presentes no XLSM.
+- O motor de conciliação, a Validação Equals, FBL5N, FB75/VBScript, Check das Baixas, HTML de Recalendarização e regras SAP não foram alterados por este patch.
+
+ANÁLISE DOS ARQUIVOS ANEXADOS PARA TESTE
+- XLSM Semana 2: 459 linhas de 07/12/2026 a 10/12/2026, todas com status tratado: 229 Crédito Manual, 229 Baixa Automática e 1 Crédito Internacional.
+- Relatórios oficiais anexados: 417 linhas aprovadas Stone, 92 GetNet e 39 Pagar.me Filiais (548 linhas brutas elegíveis nos arquivos enviados).
+- Na comparação transacional independente dos arquivos, 459 correspondem às linhas existentes e 89 ficam como candidatas novas: 73 Stone, 9 GetNet e 7 Pagar.me; 87 em 11/12 e 2 em 12/12. Não foram identificadas vendas novas em 13/12 nesses arquivos.
+- Esse total bruto de 548 não deve ser forçado no portal. O resultado efetivo será calculado pelos motores de conciliação já existentes. Se o motor retornar 547 ou outra quantidade, a diferença aparecerá na conferência de completude/divergências e não será tratada artificialmente como conciliada.
+
+HOMOLOGAÇÃO
+Testes locais realizados: compilação dos módulos; leitura do XLSM e relatórios oficiais; identificação das 459 linhas tratadas; comparação de candidatas; cenário de Creditar já existente; duplicidade entre fontes; e correspondência ambígua. O teste real dos motores no Streamlit/Supabase deve ser realizado após o deploy.

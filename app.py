@@ -37,6 +37,7 @@ from recuperacao_execucao import (
 # principal. O monitor global usa st.fragment para não interromper processos.
 from componentes_portal import RECALENDARIZACAO_COMPARTILHADA as _RECALENDARIZACAO_COMPARTILHADA
 from sincronizacao_global import renderizar_monitor_sincronizacao_global
+from montagem_incremental import resumir_base_semana, separar_diferenca_incremental
 
 # Garante que o módulo de autenticação carregado seja o arquivo ao lado deste app.py.
 # Isso evita conflitos com cópias de auth_supabase.py em outros diretórios do ambiente.
@@ -2751,6 +2752,53 @@ def pagina_montar_dados_adquirentes():
     )
     pagarme_token_inputs = [(tipo, fp.getvalue()) for fp, tipo in f_pagarme]
 
+    # Prévia de continuidade: lê o XLSM existente sem modificar seu conteúdo.
+    # A comparação transacional completa ocorrerá somente depois do motor oficial.
+    df_base_montagem_preview = pd.DataFrame()
+    resumo_base_montagem = {
+        "qtd_periodo": 0, "qtd_tratadas": 0, "qtd_pendentes": 0,
+        "qtd_outros_status": 0, "status": {}, "por_dia": [],
+        "dias_com_venda": [], "dias_faltantes": [], "conflitos_semana": 0,
+    }
+    erro_leitura_base_montagem = ""
+    if f_xlsm:
+        try:
+            df_base_montagem_preview = fast_read_excel_xml(
+                f_xlsm.getvalue(), sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
+            )
+            resumo_base_montagem = resumir_base_semana(
+                df_base_montagem_preview, periodo_inicio, periodo_fim, int(semana_ref)
+            )
+        except Exception as exc_base_preview:
+            erro_leitura_base_montagem = str(exc_base_preview)
+
+    with st.container(border=True):
+        st.markdown("#### Continuação incremental da semana")
+        st.caption(
+            "Use esta opção quando a semana já teve uma execução. O portal cruza novamente os relatórios oficiais, "
+            "preserva as vendas já existentes no XLSM e acrescenta somente transações que ainda não constam na planilha. "
+            "A identificação é por adquirente, data, valor exato em centavos, parcelas, bandeira e autorização/NSU — nunca apenas pela data."
+        )
+        if erro_leitura_base_montagem:
+            st.error(f"Não foi possível ler a aba Dados_Adquirentes do XLSM: {erro_leitura_base_montagem}")
+        elif f_xlsm:
+            b1, b2, b3, b4 = st.columns(4)
+            b1.metric("Registros no período", resumo_base_montagem["qtd_periodo"])
+            b2.metric("Já tratados", resumo_base_montagem["qtd_tratadas"])
+            b3.metric("Creditar / pendentes", resumo_base_montagem["qtd_pendentes"])
+            b4.metric("Outros status", resumo_base_montagem["qtd_outros_status"])
+            if resumo_base_montagem["por_dia"]:
+                st.dataframe(pd.DataFrame(resumo_base_montagem["por_dia"]), use_container_width=True, hide_index=True)
+            if resumo_base_montagem["dias_faltantes"]:
+                st.caption("Dias sem linhas na base XLSM (não significa, por si só, que houve venda): " + ", ".join(resumo_base_montagem["dias_faltantes"]))
+            if resumo_base_montagem["conflitos_semana"]:
+                st.warning(
+                    f"{resumo_base_montagem['conflitos_semana']} linha(s) têm data dentro do período, mas o campo SEMANAS não corresponde à Semana {semana_ref}. "
+                    "A identificação transacional será mantida e o status original não será alterado."
+                )
+        else:
+            st.info("Carregue o XLSM semanal para visualizar o histórico existente e habilitar a continuação incremental.")
+
     def token_entrada_montagem() -> str:
         if not (f_xlsm and f_sap):
             return ""
@@ -2772,8 +2820,35 @@ def pagina_montar_dados_adquirentes():
         st.session_state["montagem_base_sap_bytes"] = f_sap.getvalue()
         st.session_state["montagem_base_sap_nome"] = f_sap.name
 
-    if st.button("Processar Bases e Gerar .XLSM", type="primary") or botao_retomar_etapa("montar_dados") or consumir_reprocessamento("montar_dados"):
-        iniciar_etapa("montar_dados", "Montagem e cruzamento das bases semanais iniciado.")
+    c_processar_completo, c_processar_diferenca = st.columns(2, gap="medium")
+    with c_processar_completo:
+        btn_processar_montagem_completa = st.button(
+            "Processar Bases e Gerar .XLSM", type="primary", key="montagem_processar_completo"
+        )
+    with c_processar_diferenca:
+        btn_processar_montagem_incremental = st.button(
+            "Continuar semana — processar somente a diferença",
+            type="secondary",
+            key="montagem_processar_somente_diferenca",
+            disabled=(
+                not bool(f_xlsm)
+                or resumo_base_montagem.get("qtd_periodo", 0) <= 0
+                or bool(erro_leitura_base_montagem)
+                or resumo_base_montagem.get("conflitos_semana", 0) > 0
+            ),
+            help="Recruza os arquivos oficiais e acrescenta somente as transações ainda ausentes no XLSM. As linhas existentes e seus status permanecem intactos.",
+        )
+    btn_retomar_montagem = botao_retomar_etapa("montar_dados")
+    btn_reprocessar_montagem = consumir_reprocessamento("montar_dados")
+    modo_incremental_execucao = bool(btn_processar_montagem_incremental)
+
+    if btn_processar_montagem_completa or btn_processar_montagem_incremental or btn_retomar_montagem or btn_reprocessar_montagem:
+        iniciar_etapa(
+            "montar_dados",
+            "Continuação incremental da semana iniciada; as linhas já existentes serão preservadas."
+            if modo_incremental_execucao else
+            "Montagem e cruzamento das bases semanais iniciado."
+        )
         if not (f_xlsm and f_sap):
             st.error("Envie a Planilha de Relatório Semanal (.xlsm) e a Base ID SAP (.xlsx ou .csv).")
         else:
@@ -3632,6 +3707,50 @@ def pagina_montar_dados_adquirentes():
                     df_novos["MÊS"] = MESES_PT.get(periodo_inicio.month, "")
                     df_novos["SEMANAS"] = f"Semana {semana_ref}"
 
+                # A completude e as contagens oficiais acima consideram o universo
+                # integral reconciliado pelos motores existentes. Na continuação,
+                # somente filtramos o que já está no XLSM para não reprocessar vendas.
+                df_candidatas_completas = df_novos.copy()
+                resumo_incremental = {
+                    "qtd_candidatas": int(len(df_candidatas_completas)),
+                    "qtd_ja_tratadas": 0,
+                    "qtd_ja_pendentes": 0,
+                    "qtd_ja_existentes_outros": 0,
+                    "qtd_novas": int(len(df_candidatas_completas)),
+                    "qtd_ambiguas": 0,
+                    "qtd_sem_chave": 0,
+                    "qtd_duplicadas_entre_candidatas": 0,
+                    "qtd_total_representado": int(len(df_candidatas_completas)),
+                    "qtd_linhas_base_periodo": 0,
+                    "conflitos_status": 0,
+                    "requer_revisao": False,
+                    "dias_novas": [],
+                }
+                df_revisao_incremental = pd.DataFrame()
+                if modo_incremental_execucao:
+                    try:
+                        df_base_incremental = fast_read_excel_xml(
+                            f_xlsm.getvalue(), sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
+                        )
+                        resultado_incremental = separar_diferenca_incremental(
+                            df_candidatas_completas,
+                            df_base_incremental,
+                            periodo_inicio,
+                            periodo_fim,
+                            int(semana_ref),
+                        )
+                        df_novos = resultado_incremental["df_delta"]
+                        resumo_incremental = resultado_incremental["resumo"]
+                        df_revisao_incremental = resultado_incremental["df_revisao"]
+                        if resumo_incremental.get("requer_revisao"):
+                            completude_100 = False
+                    except Exception as exc_incremental:
+                        st.error(
+                            "A continuação incremental foi interrompida por segurança: não foi possível comparar "
+                            f"as transações com o XLSM existente. Nenhuma linha foi acrescentada. Detalhe: {exc_incremental}"
+                        )
+                        st.stop()
+
                 # Recupera correções de ID SAP confirmadas antes de uma eventual
                 # interrupção. A assinatura impede reaplicar IDs em outro conjunto de arquivos/período.
                 correcoes_ids_salvas = st.session_state.get("montagem_dados_correcoes_ids", {})
@@ -3701,6 +3820,11 @@ def pagina_montar_dados_adquirentes():
                     "qtd_xlsm_geradas": int(qtd_xlsm_geradas),
                     "fontes_oficiais_enviadas": bool(fontes_oficiais_enviadas),
                     "completude_100": bool(completude_100),
+                    "modo_incremental": bool(modo_incremental_execucao),
+                    "resumo_incremental": dict(resumo_incremental),
+                    "df_revisao_incremental": df_revisao_incremental.copy(),
+                    "qtd_base_tratadas": int(resumo_base_montagem.get("qtd_tratadas", 0)) if modo_incremental_execucao else 0,
+                    "qtd_base_pendentes": int(resumo_base_montagem.get("qtd_pendentes", 0)) if modo_incremental_execucao else 0,
                     "input_token": token_entrada_montagem(),
                     "run_token": token_entrada_montagem(),
                     "periodo_inicio": periodo_inicio.isoformat(),
@@ -3723,24 +3847,57 @@ def pagina_montar_dados_adquirentes():
         m3.metric("Valor Bruto (Aprovadas)", f"R$ {resultado_montagem['val_conf']:,.2f}")
         m4.metric("Alertas ID 800921", f"{len(resultado_montagem['alertas_800921'])}")
 
+        if resultado_montagem.get("modo_incremental"):
+            resumo_inc_ui = resultado_montagem.get("resumo_incremental", {})
+            st.markdown("#### Resultado da continuação incremental")
+            i1, i2, i3, i4 = st.columns(4)
+            i1.metric("Já tratados no XLSM", int(resultado_montagem.get("qtd_base_tratadas", 0)))
+            i2.metric("Candidatas já tratadas", int(resumo_inc_ui.get("qtd_ja_tratadas", 0)))
+            i3.metric("Novas linhas para adicionar", int(resumo_inc_ui.get("qtd_novas", 0)))
+            i4.metric("Já existentes / pendentes", int(resumo_inc_ui.get("qtd_ja_pendentes", 0)))
+            st.caption(
+                f"{resumo_inc_ui.get('qtd_candidatas', 0)} venda(s) reconciliada(s) pelos motores; "
+                f"{resumo_inc_ui.get('qtd_ambiguas', 0)} correspondência(s) ambígua(s), "
+                f"{resumo_inc_ui.get('qtd_sem_chave', 0)} linha(s) sem chave completa e "
+                f"{resumo_inc_ui.get('qtd_ja_existentes_outros', 0)} registro(s) existentes com outro status."
+            )
+            if resumo_inc_ui.get("dias_novas"):
+                st.markdown("**Distribuição das novas vendas por data**")
+                st.dataframe(pd.DataFrame(resumo_inc_ui["dias_novas"]), use_container_width=True, hide_index=True)
+            elif int(resumo_inc_ui.get("qtd_novas", 0)) == 0:
+                st.success("Nenhuma nova venda precisa ser acrescentada. As transações identificadas já constam no XLSM.")
+            df_revisao_inc_ui = resultado_montagem.get("df_revisao_incremental", pd.DataFrame())
+            if df_revisao_inc_ui is not None and not df_revisao_inc_ui.empty:
+                st.warning("Há transações que exigem revisão antes de considerar a continuação completa. Elas não foram duplicadas no XLSM.")
+                st.dataframe(df_revisao_inc_ui, use_container_width=True, hide_index=True)
+            if resumo_inc_ui.get("qtd_novas", 0) > 0:
+                st.success(
+                    f"Continuação concluída: {resumo_inc_ui.get('qtd_novas', 0)} nova(s) linha(s) serão acrescentadas. "
+                    "As linhas e os status já existentes no XLSM foram preservados."
+                )
+
         st.markdown("#### Conferência de completude dos relatórios oficiais")
+        coluna_incluidas_label = (
+            "Identificadas pelo cruzamento (universo)"
+            if resultado_montagem.get("modo_incremental") else "Incluídas no XLSM"
+        )
         df_completude = pd.DataFrame([
             {
                 "Relatório oficial": "Stone",
                 "Vendas elegíveis": resultado_montagem.get("qtd_stone_oficial", 0),
-                "Incluídas no XLSM": resultado_montagem.get("qtd_stone_geradas", 0),
+                coluna_incluidas_label: resultado_montagem.get("qtd_stone_geradas", 0),
                 "Diferença": resultado_montagem.get("qtd_stone_oficial", 0) - resultado_montagem.get("qtd_stone_geradas", 0),
             },
             {
                 "Relatório oficial": "GetNet",
                 "Vendas elegíveis": resultado_montagem.get("qtd_getnet_oficial", 0),
-                "Incluídas no XLSM": resultado_montagem.get("qtd_getnet_geradas", 0),
+                coluna_incluidas_label: resultado_montagem.get("qtd_getnet_geradas", 0),
                 "Diferença": resultado_montagem.get("qtd_getnet_oficial", 0) - resultado_montagem.get("qtd_getnet_geradas", 0),
             },
             {
                 "Relatório oficial": "Pagar.me Filiais",
                 "Vendas elegíveis": resultado_montagem.get("qtd_pagarme_filiais_oficial", 0),
-                "Incluídas no XLSM": resultado_montagem.get("qtd_pagarme_filiais_geradas", 0),
+                coluna_incluidas_label: resultado_montagem.get("qtd_pagarme_filiais_geradas", 0),
                 "Diferença": resultado_montagem.get("qtd_pagarme_filiais_oficial", 0) - resultado_montagem.get("qtd_pagarme_filiais_geradas", 0),
             },
         ])
@@ -3941,10 +4098,17 @@ def pagina_montar_dados_adquirentes():
         # Para liberar a etapa seguinte, não basta justificar: a execução original
         # precisa ter zero divergências e zero IDs provisórios 800921.
         qtd_divergencias_abertas = len(resultado_montagem.get("divergencias_batimento", []))
+        resumo_incremental_final = resultado_montagem.get("resumo_incremental", {}) or {}
+        total_periodo_no_xlsm_final = int(resumo_incremental_final.get("qtd_linhas_base_periodo", 0))
+        possui_linhas_validas_no_periodo = bool(
+            not df_novos_final.empty
+            or (resultado_montagem.get("modo_incremental") and total_periodo_no_xlsm_final > 0)
+        )
         montagem_100 = (
             bool(resultado_montagem.get("run_token"))
             and arquivos_atuais_processados
-            and not df_novos_final.empty
+            and possui_linhas_validas_no_periodo
+            and not bool(resumo_incremental_final.get("requer_revisao"))
             and qtd_ids_800921_final == 0
             and qtd_divergencias_abertas == 0
             and bool(resultado_montagem.get("completude_100", False))
@@ -3990,6 +4154,10 @@ def pagina_montar_dados_adquirentes():
             "montar_dados",
             montagem_100,
             detalhe=(
+                (
+                    f"Continuação incremental concluída: {resumo_incremental_final.get('qtd_novas', 0)} nova(s) venda(s) adicionada(s); "
+                    f"{resultado_montagem.get('qtd_base_tratadas', 0)} venda(s) tratada(s) preservadas no XLSM."
+                ) if montagem_100 and resultado_montagem.get("modo_incremental") else
                 "Montagem concluída sem IDs 800921 nem divergências pendentes."
                 if montagem_100 else
                 f"Pendente: {qtd_ids_800921_final} ID(s) 800921 e {qtd_divergencias_abertas} divergência(s) identificada(s) na execução."
@@ -4014,7 +4182,15 @@ def pagina_montar_dados_adquirentes():
                 except Exception as exc_historico:
                     st.session_state["montagem_central_snapshot_erro"] = str(exc_historico)
         if montagem_100:
-            st.success("✅ Etapa 1 concluída. Validação Equals está liberada no menu.")
+            if resultado_montagem.get("modo_incremental"):
+                st.success(
+                    "✅ Continuação da Semana "
+                    f"{semana_hist} concluída. O XLSM preserva {resumo_hist.get('quantidade_registros', 0)} registro(s) no período, "
+                    f"incluindo {resultado_montagem.get('qtd_base_tratadas', 0)} venda(s) já tratada(s) e "
+                    f"{resumo_incremental_final.get('qtd_novas', 0)} nova(s) linha(s) acrescentada(s). Validação Equals está liberada."
+                )
+            else:
+                st.success("✅ Etapa 1 concluída. Validação Equals está liberada no menu.")
         if not montagem_100:
             st.warning("🔒 A próxima página permanece bloqueada até zerar todos os IDs 800921 e reprocessar com zero divergências.")
 
