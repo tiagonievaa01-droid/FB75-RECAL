@@ -1,0 +1,26 @@
+S.I.N. PORTAL CAR — CORREÇÃO PONTUAL DO ERRO NA VALIDAÇÃO SAP x ADQ
+
+ARQUIVO A SUBSTITUIR
+- Validacao_SAP_X_ADQ.py
+
+LOCAL
+- Raiz do projeto, no mesmo nível de app.py.
+
+CORREÇÃO
+- Corrige a linha que enviava o argumento `disabled` indevidamente para dict.get().
+- Mantém a leitura da autorização e a normalização por _clean_auth().
+- Não altera regras de conciliação, cruzamento SAP x adquirentes, parametrização contábil ou gravações no Supabase.
+- Não altera os controles disabled dos campos de upload, nem o modo de consulta histórica.
+
+INSTALAÇÃO
+1. Faça backup do Validacao_SAP_X_ADQ.py atual.
+2. Extraia o ZIP mantendo a estrutura na raiz do repositório.
+3. Substitua somente Validacao_SAP_X_ADQ.py.
+4. Faça commit e push no GitHub.
+5. Aguarde o deploy do Streamlit e abra novamente Validação SAP x ADQ para testar.
+
+VALIDAÇÃO LOCAL
+- Sintaxe Python compilada com sucesso.
+- A chamada a dict.get() foi corrigida.
+- Nenhuma outra ocorrência de `disabled=` em chamada `.get()` permaneceu neste módulo.
+- O pacote completo foi comparado: somente Validacao_SAP_X_ADQ.py foi alterado.

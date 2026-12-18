@@ -2799,7 +2799,7 @@ def render_pagina_validacao_sap_adq():
             # para que várias correções da mesma linha sejam aplicadas em conjunto.
             for lista_origem in (itens_adq, itens_3n, itens_5n):
                 for item_origem in lista_origem:
-                    auth_base = _clean_auth(item_origem.get("auth", "", disabled=somente_consulta_sap_adq))
+                    auth_base = _clean_auth(item_origem.get("auth", ""))
                     item_origem["__id_correcao"] = f"SAP|{item_origem.get('bandeira', '')}|{auth_base}"
                     item_origem["__auth_correcao"] = auth_base
 
