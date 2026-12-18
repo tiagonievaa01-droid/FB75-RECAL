@@ -54,6 +54,54 @@ renderizar_cabecalho_sin(
     mostrar_stepper=False,
 )
 renderizar_aviso_recuperacao()
+
+# A Recalendarização só abre depois do fechamento no Check das Baixas. A seleção
+# local da semana é usada para não gravar a conclusão na semana global de outro operador.
+try:
+    import datetime as _dt_recal
+    from historico_relatorio_semanal import periodo_semanal_mes as _periodo_semana_recal, hoje_sao_paulo as _hoje_recal
+    _ref_recal = st.session_state.get("montagem_relatorio_semana_data_ref") or _hoje_recal()
+    if isinstance(_ref_recal, str):
+        _ref_recal = _dt_recal.date.fromisoformat(_ref_recal[:10])
+    _ini_recal, _fim_recal, _num_recal = _periodo_semana_recal(_ref_recal)
+    from fechamento_central import consultar_fechamento_semanal as _consultar_fechamento_recal, consultar_eventos_semana as _eventos_recal
+    _fechamento_recal = _consultar_fechamento_recal(_ini_recal, _fim_recal)
+    _eventos_semana_recal = _eventos_recal(_ini_recal, _fim_recal)
+    _recal_ja_concluida = next((
+        e for e in reversed(_eventos_semana_recal)
+        if e.get("etapa") == "recalendarizacao" and e.get("evento") == "recalendarizacao_confirmada"
+        and e.get("status") == "confirmada_pelo_operador"
+    ), None)
+except Exception as _exc_status_recal:
+    _fechamento_recal = None
+    _eventos_semana_recal = []
+    _recal_ja_concluida = None
+    st.warning(f"Não foi possível consultar o estado semanal da Recalendarização: {_exc_status_recal}")
+
+if not (_fechamento_recal and _fechamento_recal.get("status") == "fechamento_concluido"):
+    st.warning(
+        f"A Recalendarização da Semana {_num_recal if '_num_recal' in locals() else ''} está aguardando o Fechamento Semanal no Check das Baixas SAP. "
+        "Conclua primeiro o Check e registre o fechamento semanal."
+    )
+    st.page_link("pages/3_Validacao_Baixa_FBL3N_FBL5N.py", label="Ir ao Check das Baixas SAP", icon=":material/checklist:")
+    renderizar_rodape_sin("S.I.N. Implant System • Recalendarização aguardando fechamento semanal")
+    st.stop()
+
+if _recal_ja_concluida:
+    st.success(
+        f"Recalendarização da Semana {_num_recal} já confirmada por {_recal_ja_concluida.get('usuario') or 'usuário não identificado'} "
+        f"em {_recal_ja_concluida.get('criado_em') or 'data/hora não registrada'}."
+    )
+    st.info("Esta semana está concluída nesta etapa. O módulo permanece em modo de consulta histórica.")
+    if _eventos_semana_recal:
+        import pandas as _pd_recal
+        st.dataframe(_pd_recal.DataFrame([{
+            "Etapa": e.get("etapa"), "Evento": e.get("evento"), "Status": e.get("status"),
+            "Usuário": e.get("usuario"), "Data/hora": e.get("criado_em"), "Detalhe": e.get("detalhe"),
+        } for e in _eventos_semana_recal]), use_container_width=True, hide_index=True)
+    renderizar_rodape_sin("S.I.N. Implant System • Histórico da Recalendarização")
+    st.stop()
+
 if not etapa_concluida("recalendarizacao"):
     iniciar_etapa("recalendarizacao", "Módulo de recalendarização aberto; aguardando confirmação operacional.")
 renderizar_botao_instrucoes("recalendarizacao")

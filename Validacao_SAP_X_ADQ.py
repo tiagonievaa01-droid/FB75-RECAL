@@ -7,6 +7,7 @@ import inspect
 import zipfile
 import unicodedata
 import datetime
+import json
 from decimal import Decimal
 from xml.sax.saxutils import escape as xml_escape
 import xml.etree.ElementTree as ET
@@ -27,7 +28,7 @@ from tratamento_divergencias import (
     obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
 from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
-from recuperacao_execucao import registrar_upload, iniciar_etapa, renderizar_aviso_recuperacao, botao_retomar_etapa
+from recuperacao_execucao import registrar_upload, iniciar_etapa, renderizar_aviso_recuperacao, botao_retomar_etapa, salvar_artefato
 
 try:
     st.set_page_config(
@@ -2547,6 +2548,64 @@ def render_pagina_validacao_sap_adq():
         "Envie FBL3N, FBL5N e os extratos das adquirentes do mesmo período. Execute a validação, confira o resumo por bandeira e trate as autorizações divergentes antes de exportar o relatório."
     )
 
+    # A data da página é local: navegar pelo histórico não muda a semana ativa do portal.
+    from historico_relatorio_semanal import periodo_semanal_mes, hoje_sao_paulo
+    if not st.session_state.get("vsxadq_periodo_inicializado"):
+        data_inicial = hoje_sao_paulo()
+        try:
+            from historico_central import consultar_periodo_ativo_global
+            periodo_ativo = consultar_periodo_ativo_global() or {}
+            valor_ref = periodo_ativo.get("data_ref") or periodo_ativo.get("periodo_inicio")
+            if valor_ref:
+                data_inicial = datetime.date.fromisoformat(str(valor_ref)[:10])
+        except Exception:
+            pass
+        st.session_state["vsxadq_data_ref"] = data_inicial
+        st.session_state["vsxadq_periodo_inicializado"] = True
+    data_ref_sap_adq = st.date_input(
+        "Data de referência da semana / mês",
+        value=st.session_state.get("vsxadq_data_ref", hoje_sao_paulo()),
+        format="DD/MM/YYYY", key="vsxadq_data_ref",
+        help="Selecione qualquer dia da semana para registrar a validação no período correto. A seleção não altera a semana operacional global.",
+    )
+    periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref_sap_adq)
+    periodo_key = f"{periodo_inicio.isoformat()}_{periodo_fim.isoformat()}"
+    periodo_label = f"Semana {semana_ref} — {periodo_inicio:%d/%m/%Y} a {periodo_fim:%d/%m/%Y}"
+    st.caption(f"Período desta validação: **{periodo_label}**. Para o fechamento mensal, será considerado o mês de {data_ref_sap_adq:%m/%Y}.")
+
+    # A validação SAP x ADQ é a última etapa operacional. Ela só pode ser executada
+    # após o fechamento no Check SAP e a confirmação da Recalendarização.
+    from fechamento_central import consultar_eventos_semana as _consultar_eventos_semana_adq
+    eventos_semana_adq = _consultar_eventos_semana_adq(periodo_inicio, periodo_fim)
+    evento_fechamento_adq = next((
+        ev for ev in reversed(eventos_semana_adq)
+        if ev.get("etapa") == "validacao_sap" and ev.get("evento") == "fechamento_semanal_check"
+    ), None)
+    evento_recal_adq = next((
+        ev for ev in reversed(eventos_semana_adq)
+        if ev.get("etapa") == "recalendarizacao" and ev.get("evento") == "recalendarizacao_confirmada"
+    ), None)
+    evento_resultado_adq = next((
+        ev for ev in reversed(eventos_semana_adq)
+        if ev.get("etapa") == "validacao_sap_adq" and ev.get("evento") == "resultado_validacao_sap_adq"
+    ), None)
+    fechamento_ok_adq = bool(evento_fechamento_adq and evento_fechamento_adq.get("status") == "fechamento_concluido")
+    recal_ok_adq = bool(evento_recal_adq and evento_recal_adq.get("status") == "confirmada_pelo_operador")
+    somente_consulta_sap_adq = bool(
+        fechamento_ok_adq and recal_ok_adq and evento_resultado_adq
+        and evento_resultado_adq.get("status") == "conciliado_100"
+    )
+    if not fechamento_ok_adq:
+        st.warning("A Validação SAP x ADQ desta semana será liberada após o Fechamento Semanal no Check das Baixas SAP.")
+        st.page_link("pages/3_Validacao_Baixa_FBL3N_FBL5N.py", label="Ir ao Check das Baixas SAP", icon=":material/checklist:")
+        st.stop()
+    if not recal_ok_adq:
+        st.warning("O Fechamento Semanal está concluído. Antes da Validação SAP x ADQ, confirme a Recalendarização em 100%.")
+        st.page_link("validacao_recalendarizacao_page.py", label="Ir à Recalendarização", icon=":material/event-repeat:")
+        st.stop()
+    if somente_consulta_sap_adq:
+        st.success("✅ Esta semana já está conciliada em 100% no SAP x ADQ. A etapa está em modo somente consulta histórica.")
+
     with st.expander("📋 Regras de Parametrização Contábil e Filtro de Status", expanded=False):
         df_regras = pd.DataFrame([
             {
@@ -2596,12 +2655,12 @@ def render_pagina_validacao_sap_adq():
         f_fbl3n = registrar_upload("validacao_sap_adq", "vsxadq_fbl3n_file", st.file_uploader(
             "SAP FBL3N — contas 112026 MASTER | 112025 VISA | 112028 ELO | 112023 AMEX",
             type=["xlsx", "csv"],
-            key="vsxadq_fbl3n_file",
+            key="vsxadq_fbl3n_file", disabled=somente_consulta_sap_adq,
         ))
         f_fbl5n = registrar_upload("validacao_sap_adq", "vsxadq_fbl5n_file", st.file_uploader(
             "SAP FBL5N — clientes 123321 MASTER | 123324 VISA | 123326 ELO | 123323 AMEX",
             type=["xlsx", "csv"],
-            key="vsxadq_fbl5n_file",
+            key="vsxadq_fbl5n_file", disabled=somente_consulta_sap_adq,
         ))
 
     with adq_col:
@@ -2610,18 +2669,18 @@ def render_pagina_validacao_sap_adq():
         f_getnet = registrar_upload("validacao_sap_adq", "vsxadq_getnet_file", st.file_uploader(
             "Adquirente GetNet — relatório CARTÕES (.csv ou .xlsx)",
             type=["csv", "xlsx"],
-            key="vsxadq_getnet_file",
+            key="vsxadq_getnet_file", disabled=somente_consulta_sap_adq,
         ))
         f_stone = registrar_upload("validacao_sap_adq", "vsxadq_stone_file", st.file_uploader(
             "Adquirente Stone — relatório Report (.csv ou .xlsx)",
             type=["csv", "xlsx"],
-            key="vsxadq_stone_file",
+            key="vsxadq_stone_file", disabled=somente_consulta_sap_adq,
         ))
         f_pagarme = registrar_upload("validacao_sap_adq", "vsxadq_pagarme_files", st.file_uploader(
             "Adquirente Pagar.me — arquivos das filiais (.csv ou .xlsx)",
             type=["csv", "xlsx"],
             accept_multiple_files=True,
-            key="vsxadq_pagarme_files",
+            key="vsxadq_pagarme_files", disabled=somente_consulta_sap_adq,
         ), aceitar_multiplos=True)
 
     st.info(
@@ -2632,7 +2691,18 @@ def render_pagina_validacao_sap_adq():
         "Todos os uploads aceitam CSV ou XLSX."
     )
 
-    if st.button("Executar validação SAP x ADQ", type="primary", key="vsxadq_btn_validar", use_container_width=True) or botao_retomar_etapa("validacao_sap_adq") or consumir_reprocessamento("validacao_sap_adq"):
+    if (not somente_consulta_sap_adq) and (
+        st.button("Executar validação SAP x ADQ", type="primary", key="vsxadq_btn_validar", use_container_width=True)
+        or botao_retomar_etapa("validacao_sap_adq")
+        or consumir_reprocessamento("validacao_sap_adq")
+    ):
+        from recuperacao_execucao import salvar_contexto_execucao
+        salvar_contexto_execucao({
+            "vsxadq_data_ref": data_ref_sap_adq.isoformat(),
+            "vsxadq_periodo_inicio": periodo_inicio.isoformat(),
+            "vsxadq_periodo_fim": periodo_fim.isoformat(),
+            "vsxadq_semana_ref": int(semana_ref),
+        })
         iniciar_etapa("validacao_sap_adq", "Validação das bases SAP contra adquirentes iniciada.")
         if not f_fbl3n or not f_fbl5n:
             st.error("Envie os dois relatórios do SAP: **FBL3N** e **FBL5N**.")
@@ -2697,7 +2767,7 @@ def render_pagina_validacao_sap_adq():
             # para que várias correções da mesma linha sejam aplicadas em conjunto.
             for lista_origem in (itens_adq, itens_3n, itens_5n):
                 for item_origem in lista_origem:
-                    auth_base = _clean_auth(item_origem.get("auth", ""))
+                    auth_base = _clean_auth(item_origem.get("auth", "", disabled=somente_consulta_sap_adq))
                     item_origem["__id_correcao"] = f"SAP|{item_origem.get('bandeira', '')}|{auth_base}"
                     item_origem["__auth_correcao"] = auth_base
 
@@ -2759,38 +2829,35 @@ def render_pagina_validacao_sap_adq():
                 f_getnet.getvalue() if f_getnet else b"",
                 f_stone.getvalue() if f_stone else b"",
                 [fp.getvalue() for fp in (f_pagarme or [])],
-                correcoes_sap_adq,
+                correcoes_sap_adq, periodo_inicio.isoformat(), periodo_fim.isoformat(),
             )
+            resultado["_periodo_inicio"] = periodo_inicio.isoformat()
+            resultado["_periodo_fim"] = periodo_fim.isoformat()
+            st.session_state["vsxadq_resultado_period_key"] = periodo_key
             st.session_state["vsxadq_ultimo_resultado"] = resultado
             registrar_etapa(
                 "validacao_sap_adq",
                 bool(resultado.get("tudo_100_porcento")) and len(resultado.get("divergencias", [])) == 0,
                 detalhe=("FBL3N, FBL5N e adquirentes conciliados sem divergências." if resultado.get("tudo_100_porcento") else f"{len(resultado.get('divergencias', []))} divergência(s) identificada(s)."),
                 token=resultado.get("_workflow_run_token"),
+                periodo=(periodo_inicio, periodo_fim),
             )
             try:
                 from historico_central import registrar_evento_etapa
-                import datetime as _dt_hist
-                _datas_hist = []
-                for _item_hist in itens_adq:
-                    _valor_data = str(_item_hist.get("data_venda") or "").strip()
-                    for _fmt_data in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
-                        try:
-                            _datas_hist.append(_dt_hist.datetime.strptime(_valor_data[:10], _fmt_data).date())
-                            break
-                        except Exception:
-                            pass
-                if _datas_hist:
-                    _inicio_hist, _fim_hist = min(_datas_hist), max(_datas_hist)
-                    registrar_evento_etapa(
-                        etapa="validacao_sap_adq", evento="resultado_validacao_sap_adq",
-                        status=("conciliado_100" if resultado.get("tudo_100_porcento") and not resultado.get("divergencias") else "com_divergencias"),
-                        data_inicio=_inicio_hist, data_fim=_fim_hist,
-                        run_token=str(resultado.get("_workflow_run_token") or ""),
-                        usuario=str(st.session_state.get("usuario_logado", "")),
-                        detalhe="Resultado da validação SAP x ADQ registrado sem alterar o motor de conciliação.",
-                        dados={"totais": resultado.get("totais", {}), "divergencias": len(resultado.get("divergencias", []))},
-                    )
+                registrar_evento_etapa(
+                    etapa="validacao_sap_adq", evento="resultado_validacao_sap_adq",
+                    status=("conciliado_100" if resultado.get("tudo_100_porcento") and not resultado.get("divergencias") else "com_divergencias"),
+                    data_inicio=periodo_inicio, data_fim=periodo_fim,
+                    run_token=str(resultado.get("_workflow_run_token") or ""),
+                    usuario=str(st.session_state.get("usuario_logado", "")),
+                    detalhe=f"Resultado da validação SAP x ADQ registrado para {periodo_label}.",
+                    dados={
+                        "totais": resultado.get("totais", {}),
+                        "divergencias": len(resultado.get("divergencias", [])),
+                        "resumo_bandeiras": resultado.get("resumo_bandeiras", []),
+                        "resumo_adq_bandeira": resultado.get("resumo_adq_bandeira", []),
+                    },
+                )
             except Exception as exc_historico:
                 st.caption(f"Histórico central SAP x ADQ não atualizado: {exc_historico}")
             st.session_state["vsxadq_stats_status"] = stats_status
@@ -2801,9 +2868,24 @@ def render_pagina_validacao_sap_adq():
                 "Stone": f_stone.name if f_stone else "",
                 "Pagar.me": ", ".join(fp.name for fp in f_pagarme) if f_pagarme else "",
             }
+            snapshot_adq = {
+                "schema": 1,
+                "periodo_inicio": periodo_inicio.isoformat(),
+                "periodo_fim": periodo_fim.isoformat(),
+                "resultado": resultado,
+                "stats_status": stats_status,
+                "arquivos_info": st.session_state["vsxadq_arquivos_info"],
+            }
+            salvar_artefato(
+                "validacao_sap_adq",
+                f"resultado_validacao_sap_adq_{periodo_inicio.isoformat()}_{periodo_fim.isoformat()}",
+                f"Validacao_SAP_x_ADQ_{periodo_inicio:%Y_%m}_Semana_{semana_ref}.json",
+                json.dumps(snapshot_adq, ensure_ascii=False, default=str).encode("utf-8"),
+                "application/json",
+            )
 
     resultado = st.session_state.get("vsxadq_ultimo_resultado")
-    if resultado:
+    if resultado and st.session_state.get("vsxadq_resultado_period_key") == periodo_key:
         tot = resultado["totais"]
         stats_status = st.session_state.get("vsxadq_stats_status", {})
         arquivos_info = st.session_state.get("vsxadq_arquivos_info", {})
@@ -2866,6 +2948,26 @@ def render_pagina_validacao_sap_adq():
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
         pdf_bytes = _gerar_pdf_validacao(resultado, usuario_atual, arquivos_info)
         docx_bytes = _gerar_docx_validacao(resultado, usuario_atual, arquivos_info)
+        # Persiste os relatórios com chave do período para compor o dossiê mensal.
+        periodo_relatorio_inicio = str(resultado.get("_periodo_inicio") or periodo_inicio.isoformat())
+        periodo_relatorio_fim = str(resultado.get("_periodo_fim") or periodo_fim.isoformat())
+        marcador_relatorios = f"{periodo_relatorio_inicio}_{periodo_relatorio_fim}"
+        salvos_relatorios = st.session_state.setdefault("vsxadq_relatorios_salvos_periodos", set())
+        if marcador_relatorios not in salvos_relatorios:
+            try:
+                salvar_artefato(
+                    "validacao_sap_adq", f"validacao_sap_adq_pdf_{marcador_relatorios}",
+                    f"Validacao_SAP_x_ADQ_{periodo_relatorio_inicio}_a_{periodo_relatorio_fim}.pdf",
+                    pdf_bytes, "application/pdf",
+                )
+                salvar_artefato(
+                    "validacao_sap_adq", f"validacao_sap_adq_docx_{marcador_relatorios}",
+                    f"Validacao_SAP_x_ADQ_{periodo_relatorio_inicio}_a_{periodo_relatorio_fim}.docx",
+                    docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+                salvos_relatorios.add(marcador_relatorios)
+            except Exception as exc_salvar_relatorios:
+                st.caption(f"Relatórios gerados, mas não foi possível guardar cópia histórica: {exc_salvar_relatorios}")
 
         st.markdown("### 📤 Exportar Relatório de Validação SAP x ADQ (PDF e DOCX)")
         col_dl1, col_dl2 = st.columns(2)
@@ -3011,6 +3113,140 @@ def render_pagina_validacao_sap_adq():
             st.success("✅ Fluxo de validação concluído: SAP x ADQ conciliado em 100%, sem divergências.")
         else:
             st.warning("A validação SAP x ADQ ainda apresenta divergências. Corrija e execute novamente para concluir o fluxo.")
+    else:
+        try:
+            # A consulta histórica também aceita eventos legados que gravaram as
+            # datas de venda em vez dos limites canônicos da semana.
+            from fechamento_central import consultar_eventos_semana
+            eventos_periodo = consultar_eventos_semana(periodo_inicio, periodo_fim)
+            evento_adq = next((
+                ev for ev in reversed(eventos_periodo)
+                if ev.get("etapa") == "validacao_sap_adq" and ev.get("evento") == "resultado_validacao_sap_adq"
+            ), None)
+            if evento_adq:
+                dados_adq = evento_adq.get("dados") if isinstance(evento_adq.get("dados"), dict) else {}
+                st.markdown("### Consulta do histórico SAP x ADQ")
+                if evento_adq.get("status") == "conciliado_100":
+                    st.success("Resultado histórico localizado: 100% conciliado e sem divergências.")
+                else:
+                    st.warning(f"Resultado histórico localizado com {dados_adq.get('divergencias', 'divergência(s)')} divergência(s).")
+                totais_hist = dados_adq.get("totais") or {}
+                if totais_hist:
+                    h1, h2, h3 = st.columns(3)
+                    h1.metric("Total Adquirentes", _fmt_brl(totais_hist.get("val_adq", 0)))
+                    h2.metric("Total SAP", _fmt_brl(totais_hist.get("val_sap", 0)))
+                    h3.metric("Diferença SAP x ADQ", _fmt_brl(totais_hist.get("dif_sap_adq", 0)))
+                st.caption(
+                    f"Registrado por {evento_adq.get('usuario') or 'usuário não identificado'} • "
+                    f"{evento_adq.get('criado_em') or 'data/hora não informada'}"
+                )
+        except Exception as exc_hist_adq:
+            st.caption(f"Consulta histórica SAP x ADQ indisponível: {exc_hist_adq}")
+
+    # Fechamento mensal e liberação para assinatura final de Fernanda Sousa.
+    st.markdown("---")
+    st.markdown("## Fechar Mês")
+    st.caption(f"Mês de referência: **{data_ref_sap_adq:%m/%Y}**. O fechamento reúne os arquivos e evidências disponíveis de todas as semanas registradas no mês.")
+    try:
+        from fechamento_central import (
+            avaliar_fechamento_mensal, gerar_pacote_fechamento_mensal,
+            consultar_fechamento_mensal, baixar_pacote, assinar_fechamento_mensal,
+            EMAIL_FERNANDA,
+        )
+        avaliacao_mes = avaliar_fechamento_mensal(data_ref_sap_adq.year, data_ref_sap_adq.month)
+        if avaliacao_mes.get("periodos"):
+            linhas_mes = []
+            for item_mes in avaliacao_mes["periodos"]:
+                linhas_mes.append({
+                    "Semana": item_mes.get("semana_ref"),
+                    "Período": f"{item_mes.get('periodo_inicio')} a {item_mes.get('periodo_fim')}",
+                    "Fechamento semanal": "Concluído" if item_mes.get("fechamento_ok") else "Pendente",
+                    "Check SAP": "100%" if item_mes.get("check_ok") else "Pendente",
+                    "Recalendarização": "Concluída" if item_mes.get("recalendarizacao_ok") else "Pendente",
+                    "SAP x ADQ": "100%" if item_mes.get("adq_ok") else "Pendente",
+                    "Assinaturas semanais": "3/3" if item_mes.get("assinaturas_ok") else f"{len(item_mes.get('assinaturas', {}))}/3",
+                    "Situação": "Liberada" if item_mes.get("pronto") else "; ".join(item_mes.get("pendencias", [])),
+                })
+            st.dataframe(pd.DataFrame(linhas_mes), use_container_width=True, hide_index=True)
+        else:
+            st.info("Ainda não há semanas registradas no histórico central para este mês.")
+
+        fechamento_mes_atual = consultar_fechamento_mensal(data_ref_sap_adq.year, data_ref_sap_adq.month)
+        status_mes_atual = str((fechamento_mes_atual or {}).get("status") or "")
+        if status_mes_atual == "assinado":
+            st.success("✅ Fechamento mensal assinado por Fernanda Sousa.")
+        elif status_mes_atual == "aguardando_assinatura_fernanda":
+            st.info("Fechamento mensal concluído e aguardando assinatura final de Fernanda Sousa.")
+
+        pacote_sessao = st.session_state.get("vsxadq_pacote_fechamento_mes")
+        if not pacote_sessao and fechamento_mes_atual:
+            dados_mes = fechamento_mes_atual.get("dados") if isinstance(fechamento_mes_atual.get("dados"), dict) else {}
+            caminho_mes = str(dados_mes.get("storage_path") or "")
+            if caminho_mes:
+                try:
+                    conteudo_mes = baixar_pacote(caminho_mes)
+                    pacote_sessao = {
+                        "nome": dados_mes.get("arquivo_nome") or fechamento_mes_atual.get("arquivo_nome") or f"Dossie_Fechamento_{data_ref_sap_adq:%Y_%m}.zip",
+                        "bytes": conteudo_mes,
+                    }
+                    st.session_state["vsxadq_pacote_fechamento_mes"] = pacote_sessao
+                except Exception as exc_download_mes:
+                    st.warning(f"Dossiê mensal registrado, mas não foi possível baixar o ZIP agora: {exc_download_mes}")
+        if pacote_sessao:
+            st.download_button(
+                "📦 Baixar dossiê mensal de fechamento (.ZIP)",
+                data=pacote_sessao["bytes"], file_name=pacote_sessao["nome"],
+                mime="application/zip", key=f"vsxadq_dl_pacote_mes_{data_ref_sap_adq:%Y_%m}",
+                use_container_width=True,
+            )
+
+        pode_gerar_mes = bool(avaliacao_mes.get("pronto")) and status_mes_atual not in {
+            "assinado", "aguardando_assinatura_fernanda",
+        }
+        if st.button(
+            "🔒 Fechar Mês e liberar para assinatura final de Fernanda Sousa", key=f"vsxadq_fechar_mes_{data_ref_sap_adq:%Y_%m}",
+            type="primary", use_container_width=True, disabled=not pode_gerar_mes,
+            help="Disponível somente quando todas as semanas-calendário do mês estiverem encerradas, com Check SAP 100%, Recalendarização concluída, SAP x ADQ 100% e as três assinaturas semanais registradas.",
+        ):
+            try:
+                pacote_novo = gerar_pacote_fechamento_mensal(
+                    data_ref_sap_adq.year, data_ref_sap_adq.month,
+                    str(st.session_state.get("usuario_logado", "")),
+                )
+                st.session_state["vsxadq_pacote_fechamento_mes"] = {
+                    "nome": pacote_novo["nome"], "bytes": pacote_novo["bytes"],
+                }
+                st.success("Fechamento mensal registrado. O dossiê está disponível para a assinatura final de Fernanda Sousa.")
+                st.rerun()
+            except Exception as exc_fechar_mes:
+                st.error(f"Não foi possível fechar o mês: {exc_fechar_mes}")
+
+        usuario_atual_email = str(st.session_state.get("usuario_logado", "")).strip().lower()
+        if status_mes_atual == "aguardando_assinatura_fernanda" and usuario_atual_email == EMAIL_FERNANDA:
+            if st.button(
+                "✍️ Assinar fechamento mensal — Fernanda Sousa",
+                key=f"vsxadq_assinar_mes_{data_ref_sap_adq:%Y_%m}", type="primary", use_container_width=True,
+            ):
+                try:
+                    pacote_assinado = assinar_fechamento_mensal(
+                        data_ref_sap_adq.year, data_ref_sap_adq.month, usuario_atual_email,
+                    )
+                    st.session_state["vsxadq_pacote_fechamento_mes"] = {
+                        "nome": pacote_assinado["nome"], "bytes": pacote_assinado["bytes"],
+                    }
+                    st.success("Assinatura final de Fernanda Sousa registrada com usuário autenticado e data/hora.")
+                    st.rerun()
+                except Exception as exc_assinar:
+                    st.error(f"Não foi possível registrar a assinatura: {exc_assinar}")
+        elif status_mes_atual == "aguardando_assinatura_fernanda":
+            st.caption("A ação de assinatura final será exibida somente no login autenticado de Fernanda Sousa.")
+
+        if not avaliacao_mes.get("pronto"):
+            st.warning("O fechamento mensal ainda não está liberado. Conclua as pendências de cada semana mostradas na tabela acima.")
+        elif status_mes_atual != "assinado":
+            st.success("Todas as semanas do mês estão encerradas e com as três aprovações semanais. O fechamento mensal está liberado para Fernanda Sousa.")
+    except Exception as exc_fechamento_mes:
+        st.warning(f"O painel de fechamento mensal depende da disponibilidade do histórico central e do armazenamento privado: {exc_fechamento_mes}")
 
     renderizar_rodape_sin("S.I.N. Implant System • Recalendarização • Validação SAP x ADQ (FBL3N × FBL5N)")
 

@@ -2655,9 +2655,7 @@ def _assinatura_arquivos_check(periodo_inicio: str, periodo_fim: str, fbl3n, fbl
 
 
 def render_pagina_validacao_baixa():
-    # A trava é aplicada depois de o usuário escolher o período. Isso permite
-    # consultar uma semana histórica concluída mesmo que a semana ativa atual
-    # ainda esteja em andamento.
+    exigir_etapa("validacao_sap")
     contexto = contexto_execucao()
     try:
         data_ref_salva = datetime.date.fromisoformat(str(contexto.get("check_baixas_data_ref") or contexto.get("data_ref") or "")[:10])
@@ -2720,8 +2718,8 @@ def render_pagina_validacao_baixa():
         )
 
 
-    # O seletor começa sempre pelo período global, e não pelo contexto particular
-    # de quem entrou. A alteração manual do calendário passa a ser compartilhada.
+    # O seletor é inicializado pelo período operacional global, mas a navegação
+    # por semanas antigas permanece local e não altera o período compartilhado.
     _periodo_global_check = {}
     try:
         from historico_central import consultar_periodo_ativo_global
@@ -2739,85 +2737,96 @@ def render_pagina_validacao_baixa():
         except Exception:
             st.session_state["check_baixas_data_ref"] = data_ref_salva
         st.session_state["sin_check_periodo_global_inicializado"] = True
-    elif _data_ref_global_check_iso and _data_ref_global_check_iso != _data_ref_global_check_vista and _data_ref_local_check_iso == _data_ref_global_check_vista:
-        # Outra sessão alterou o período global. Atualiza esta interface sem
-        # sobrescrever uma seleção local que ainda esteja sendo publicada.
-        st.session_state["check_baixas_data_ref"] = datetime.date.fromisoformat(_data_ref_global_check_iso)
-
     # A regra semanal é a mesma da Montagem: semanas de segunda a domingo, com primeira semana parcial.
     data_ref = st.date_input(
         "Data de referência da validação",
         value=st.session_state.get("check_baixas_data_ref", data_ref_salva),
         format="DD/MM/YYYY",
         key="check_baixas_data_ref",
-        help="Escolha qualquer dia do mês desejado. O período selecionado será compartilhado com os demais usuários do portal.",
+        help="Escolha qualquer dia do mês desejado para consultar a semana correspondente. A consulta não altera o período operacional compartilhado.",
     )
     periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref)
-    try:
-        from historico_central import consultar_periodo_ativo_global, salvar_periodo_ativo_global
-        _periodo_global_check_atual = consultar_periodo_ativo_global() or {}
-        if (
-            str(_periodo_global_check_atual.get("data_ref") or "") != data_ref.isoformat()
-            or str(_periodo_global_check_atual.get("periodo_inicio") or "") != periodo_inicio.isoformat()
-            or str(_periodo_global_check_atual.get("periodo_fim") or "") != periodo_fim.isoformat()
-        ):
-            salvar_periodo_ativo_global(
-                data_ref=data_ref, data_inicio=periodo_inicio, data_fim=periodo_fim,
-                usuario=str(st.session_state.get("usuario_logado", "")),
-            )
-            st.session_state.pop("sin_portal_car_periodo_global_cache", None)
-            st.session_state.pop("sin_portal_car_fluxo_global_cache", None)
-    except Exception as exc_periodo_global:
-        st.caption(f"Período compartilhado ainda não sincronizado no Supabase: {exc_periodo_global}")
-    st.session_state["sin_check_periodo_global_seen"] = data_ref.isoformat()
     periodo_inicio_txt = periodo_inicio.isoformat()
     periodo_fim_txt = periodo_fim.isoformat()
     periodo_key = f"{periodo_inicio_txt}_{periodo_fim_txt}"
     periodo_label = f"Semana {semana_ref} — {periodo_inicio:%d/%m/%Y} a {periodo_fim:%d/%m/%Y}"
-    st.info(f"**Período selecionado:** {periodo_label}. O portal utiliza esse período para localizar o conjunto correto de arquivos e o histórico correspondente, sem descartar linhas dos relatórios SAP ou das adquirentes.")
+    st.info(f"**Período selecionado:** {periodo_label}. A consulta recupera o conjunto de arquivos e o histórico exatos desta semana sem alterar o período operacional ativo.")
 
-    # Persiste o período deste módulo em campos próprios, sem sobrescrever o período de origem da Montagem.
-    # Mantém um índice de todos os períodos já selecionados nesta execução para permitir histórico.
-    periodos_historicos = contexto.get("check_baixas_periodos", {})
-    periodos_historicos = dict(periodos_historicos) if isinstance(periodos_historicos, dict) else {}
-    periodos_historicos[periodo_key] = {
-        "data_ref": data_ref.isoformat(),
-        "periodo_inicio": periodo_inicio_txt,
-        "periodo_fim": periodo_fim_txt,
-        "semana_ref": int(semana_ref),
-    }
-    if (
-        contexto.get("check_baixas_data_ref") != data_ref.isoformat()
-        or contexto.get("check_baixas_periodo_inicio") != periodo_inicio_txt
-        or contexto.get("check_baixas_periodos") != periodos_historicos
-        or contexto.get("portal_periodo_ativo_inicio") != periodo_inicio_txt
-        or contexto.get("portal_periodo_ativo_fim") != periodo_fim_txt
-    ):
-        salvar_contexto_execucao({
-            "check_baixas_data_ref": data_ref.isoformat(),
-            "check_baixas_periodo_inicio": periodo_inicio_txt,
-            "check_baixas_periodo_fim": periodo_fim_txt,
-            "check_baixas_semana_ref": int(semana_ref),
-            "check_baixas_periodos": periodos_historicos,
-            "portal_periodo_ativo_inicio": periodo_inicio_txt,
-            "portal_periodo_ativo_fim": periodo_fim_txt,
-        })
+    # Fechamento semanal auditável: usuário e timestamp ficam no histórico central.
+    fechamento_atual = None
+    eventos_check = []
+    evento_check_ok = False
+    fechamento_ok = False
+    try:
+        from fechamento_central import consultar_fechamento_semanal, consultar_eventos_semana, registrar_fechamento_semanal
+        fechamento_atual = consultar_fechamento_semanal(periodo_inicio, periodo_fim)
+        eventos_check = consultar_eventos_semana(periodo_inicio, periodo_fim)
+        ultimo_evento_check = next((
+            ev for ev in reversed(eventos_check)
+            if ev.get("etapa") == "validacao_sap"
+            and ev.get("evento") == "check_baixas_sap_concluido"
+        ), None)
+        evento_check_ok = bool(ultimo_evento_check and ultimo_evento_check.get("status") == "conciliado_100")
+        fechamento_ok = bool(fechamento_atual and fechamento_atual.get("status") == "fechamento_concluido")
+        dados_fechamento_atual = fechamento_atual.get("dados") if fechamento_atual and isinstance(fechamento_atual.get("dados"), dict) else {}
+        with st.container(border=True):
+            st.markdown("#### Fechamento semanal")
+            if fechamento_ok:
+                st.success("✅ Fechamento Concluído")
+                st.caption(
+                    f"Registrado por **{dados_fechamento_atual.get('usuario_nome') or fechamento_atual.get('usuario') or 'usuário não identificado'}** "
+                    f"({dados_fechamento_atual.get('usuario_email') or fechamento_atual.get('usuario') or ''}) • "
+                    f"{fechamento_atual.get('criado_em') or dados_fechamento_atual.get('registrado_em') or 'data/hora não registrada'}"
+                )
+            else:
+                st.warning("Fechamento Pendente")
+                if fechamento_atual:
+                    st.caption(
+                        f"Última alteração: {dados_fechamento_atual.get('usuario_nome') or fechamento_atual.get('usuario') or 'usuário não identificado'} • "
+                        f"{fechamento_atual.get('criado_em') or dados_fechamento_atual.get('registrado_em') or 'data/hora não registrada'}"
+                    )
+            close_a, close_b = st.columns(2, gap="small")
+            with close_a:
+                if st.button(
+                    "✅ Fechamento Concluído", key=f"check_marcar_fechado_{periodo_key}",
+                    type="primary", use_container_width=True,
+                    disabled=(not bool(evento_check_ok)) or fechamento_ok,
+                    help="Disponível somente após o Check das Baixas SAP ser confirmado em 100% sem divergências e enquanto a semana ainda não estiver encerrada.",
+                ):
+                    registro = registrar_fechamento_semanal(
+                        data_inicio=periodo_inicio, data_fim=periodo_fim,
+                        concluido=True, usuario=str(st.session_state.get("usuario_logado", "")),
+                    )
+                    st.success(f"Fechamento gravado para {periodo_label}.")
+                    st.rerun()
+            with close_b:
+                if st.button(
+                    "⏳ Fechamento Pendente", key=f"check_marcar_pendente_{periodo_key}",
+                    use_container_width=True, disabled=fechamento_ok,
+                ):
+                    registrar_fechamento_semanal(
+                        data_inicio=periodo_inicio, data_fim=periodo_fim,
+                        concluido=False, usuario=str(st.session_state.get("usuario_logado", "")),
+                    )
+                    st.rerun()
+            if not evento_check_ok:
+                st.caption("Para marcar como concluído, primeiro recupere ou execute o Check das Baixas desta semana e confirme 100% sem divergências.")
+    except Exception as exc_fechamento:
+        st.warning(f"Não foi possível consultar/gravar o fechamento semanal no histórico central: {exc_fechamento}")
 
-    # Mudou o período? Limpa apenas os resultados locais de outra semana,
-    # sem alterar o status histórico salvo no Supabase.
-    periodo_anterior = st.session_state.get("check_baixas_sap_period_key")
-    if periodo_anterior != periodo_key:
-        for key in (
-            "vb_ultimo_resultado", "vb_stats_status", "vb_arquivos_info",
-            "check_baixas_sap_resultado_periodo", "check_baixas_sap_assinatura",
-            "check_baixas_sap_historico", "check_baixas_sap_relatorio_pdf", "check_baixas_sap_relatorio_xlsx",
-        ):
-            st.session_state.pop(key, None)
-        st.session_state["check_baixas_sap_period_key"] = periodo_key
-
-    # Gate após a seleção do período: semanas fechadas permanecem consultáveis;
-    # semanas novas/incompletas continuam respeitando a sequência obrigatória.
-    exigir_etapa("validacao_sap")
+    if fechamento_ok:
+        # Encerramento congela a semana para consulta; não permite reprocessar os arquivos do Check.
+        st.markdown("#### Histórico do fechamento")
+        eventos_historico_fechado = eventos_check or []
+        if eventos_historico_fechado:
+            st.dataframe(pd.DataFrame([{
+                "Etapa": ev.get("etapa"), "Evento": ev.get("evento"), "Status": ev.get("status"),
+                "Usuário": ev.get("usuario"), "Data/hora": ev.get("criado_em"), "Detalhe": ev.get("detalhe"),
+            } for ev in eventos_historico_fechado]), use_container_width=True, hide_index=True)
+        st.info("Esta semana está encerrada. O Check SAP permanece disponível somente para consulta; para corrigir ou reabrir, use o controle de fechamento e registre novamente a auditoria.")
+        st.page_link("indicador_semanal.py", label="Ver histórico integrado e aprovações semanais", icon=":material/insights:")
+        renderizar_rodape_sin("S.I.N. Implant System • Histórico do Check das Baixas SAP")
+        return
 
     # Limpeza isolada: ativa upload manual apenas nesta página, sem apagar fontes anteriores.
     manual_mode = bool(st.session_state.get("validacao_sap_manual_mode", contexto.get("validacao_sap_manual_mode", False)))
@@ -2839,7 +2848,11 @@ def render_pagina_validacao_baixa():
                     "validacao_sap_manual_mode": True,
                     "validacao_sap_upload_generation": upload_generation + 1,
                 })
-                registrar_etapa("validacao_sap", False, "Arquivos desta página foram limpos; aguardando nova validação do período selecionado.", token=periodo_key)
+                registrar_etapa(
+                    "validacao_sap", False,
+                    "Arquivos desta página foram limpos; aguardando nova validação do período selecionado.",
+                    token=periodo_key, periodo=(periodo_inicio, periodo_fim),
+                )
                 st.rerun()
     else:
         col_auto, _ = st.columns([2.5, 4.5])
@@ -2858,6 +2871,17 @@ def render_pagina_validacao_baixa():
                     "validacao_sap_upload_generation": upload_generation + 1,
                 })
                 st.rerun()
+
+    # Mudou o período? Não mostrar o resultado de outra semana; carregar o histórico específico.
+    periodo_anterior = st.session_state.get("check_baixas_sap_period_key")
+    if periodo_anterior != periodo_key:
+        for key in (
+            "vb_ultimo_resultado", "vb_stats_status", "vb_arquivos_info",
+            "check_baixas_sap_resultado_periodo", "check_baixas_sap_assinatura",
+            "check_baixas_sap_historico", "check_baixas_sap_relatorio_pdf", "check_baixas_sap_relatorio_xlsx",
+        ):
+            st.session_state.pop(key, None)
+        st.session_state["check_baixas_sap_period_key"] = periodo_key
 
     pacote_auto = {"arquivos": {"FBL3N": [], "FBL5N": [], "GetNet": [], "Stone": [], "Pagar.me": []}, "erro": "", "validacao_concluida": False, "validacao_token": "", "resultado_historico": None}
     if not manual_mode:
@@ -3160,6 +3184,14 @@ def render_pagina_validacao_baixa():
                     "workflow_token": resultado.get("_workflow_run_token", ""),
                     "validacao_concluida": bool(resultado.get("tudo_100_porcento")) and not resultado.get("divergencias"),
                 })
+                if manual_mode:
+                    registro_periodo_atual["upload_keys"] = [
+                        f"check_baixas_manual_fbl3n_{namespace}",
+                        f"check_baixas_manual_fbl5n_{namespace}",
+                        f"check_baixas_manual_getnet_{namespace}",
+                        f"check_baixas_manual_stone_{namespace}",
+                        f"check_baixas_manual_pagarme_{namespace}",
+                    ]
                 periodos_salvos_atual[periodo_key] = registro_periodo_atual
                 salvar_contexto_execucao({"check_baixas_periodos": periodos_salvos_atual})
                 snapshot = {
@@ -3177,6 +3209,7 @@ def render_pagina_validacao_baixa():
                     bool(resultado.get("tudo_100_porcento")) and len(resultado.get("divergencias", [])) == 0,
                     detalhe=(f"Check das Baixas SAP {periodo_label} concluído sem divergências." if resultado.get("tudo_100_porcento") else f"{len(resultado.get('divergencias', []))} divergência(s) identificada(s) no período {periodo_label}."),
                     token=resultado.get("_workflow_run_token"),
+                    periodo=(periodo_inicio, periodo_fim),
                 )
                 st.session_state["check_baixas_sap_relatorio_pdf"] = None
                 st.session_state["check_baixas_sap_relatorio_xlsx"] = None
@@ -3255,11 +3288,6 @@ def render_pagina_validacao_baixa():
 
         sap_100 = bool(resultado.get("tudo_100_porcento")) and len(resultado.get("divergencias", [])) == 0
         if sap_100:
-            registrar_etapa(
-                "validacao_sap", True,
-                detalhe=f"Check das Baixas SAP {periodo_label} concluído sem divergências.",
-                token=resultado.get("_workflow_run_token") or periodo_key,
-            )
             try:
                 from historico_central import registrar_evento_etapa
                 registrar_evento_etapa(
@@ -3268,7 +3296,7 @@ def render_pagina_validacao_baixa():
                     run_token=str(resultado.get("_workflow_run_token") or periodo_key),
                     usuario=str(st.session_state.get("usuario_logado", "")),
                     detalhe=f"Check das Baixas SAP {periodo_label} concluído sem divergências.",
-                    dados={"totais": resultado.get("totais", {}), "divergencias": 0, "resumo_adq_bandeira": resultado.get("resumo_adq_bandeira", []), "resumo_bandeiras": resultado.get("resumo_bandeiras", [])},
+                    dados={"totais": resultado.get("totais", {}), "divergencias": 0},
                 )
             except Exception as exc_historico:
                 st.caption(f"Histórico central Check SAP não atualizado: {exc_historico}")
@@ -3282,6 +3310,19 @@ def render_pagina_validacao_baixa():
                     xlsx_bytes = _gerar_xlsx_check_baixas(resultado, user_safe, periodo_texto)
                     st.session_state["check_baixas_sap_relatorio_pdf"] = pdf_bytes
                     st.session_state["check_baixas_sap_relatorio_xlsx"] = xlsx_bytes
+                    try:
+                        salvar_artefato(
+                            "validacao_sap", f"check_baixas_sap_pdf_{periodo_inicio_txt}_{periodo_fim_txt}",
+                            f"Check_Baixas_SAP_{periodo_inicio_txt}_a_{periodo_fim_txt}.pdf",
+                            pdf_bytes, "application/pdf",
+                        )
+                        salvar_artefato(
+                            "validacao_sap", f"check_baixas_sap_xlsx_{periodo_inicio_txt}_{periodo_fim_txt}",
+                            f"Check_Baixas_SAP_{periodo_inicio_txt}_a_{periodo_fim_txt}.xlsx",
+                            xlsx_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        )
+                    except Exception as exc_salvar_relatorios:
+                        st.caption(f"Relatórios gerados, mas não foi possível guardar cópia histórica: {exc_salvar_relatorios}")
                 except Exception as exc:
                     st.error(f"Falha ao gerar os relatórios: {exc}")
             pdf_bytes = st.session_state.get("check_baixas_sap_relatorio_pdf")
@@ -3293,7 +3334,6 @@ def render_pagina_validacao_baixa():
                 with dl2:
                     st.download_button("📊 Baixar relatório Excel (.xlsx)", data=xlsx_bytes, file_name=f"Check_Baixas_SAP_{periodo_inicio:%Y_%m}_Semana_{semana_ref}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key=f"check_baixas_dl_xlsx_{periodo_key}", use_container_width=True)
         else:
-            registrar_etapa("validacao_sap", False, f"Check das Baixas SAP {periodo_label} possui divergências.", token=resultado.get("_workflow_run_token") or periodo_key)
             try:
                 from historico_central import registrar_evento_etapa
                 registrar_evento_etapa(
@@ -3302,11 +3342,11 @@ def render_pagina_validacao_baixa():
                     run_token=str(resultado.get("_workflow_run_token") or periodo_key),
                     usuario=str(st.session_state.get("usuario_logado", "")),
                     detalhe=f"Check das Baixas SAP {periodo_label} concluído com divergências.",
-                    dados={"totais": resultado.get("totais", {}), "divergencias": len(resultado.get("divergencias", [])), "resumo_adq_bandeira": resultado.get("resumo_adq_bandeira", []), "resumo_bandeiras": resultado.get("resumo_bandeiras", [])},
+                    dados={"totais": resultado.get("totais", {}), "divergencias": len(resultado.get("divergencias", []))},
                 )
             except Exception as exc_historico:
                 st.caption(f"Histórico central Check SAP não atualizado: {exc_historico}")
-            st.warning("🔒 Recalendarização permanece bloqueada até alcançar 100% de conciliação e zero divergências.")
+            st.warning("A validação desta semana permanece registrada com divergências. A navegação do portal continua disponível para consulta e correção.")
 
     elif pode_validar and resultado_historico_carregado:
         st.success("Histórico desta semana carregado. Os indicadores e relatórios estão disponíveis acima.")

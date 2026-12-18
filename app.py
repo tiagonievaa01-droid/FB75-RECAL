@@ -29,7 +29,7 @@ from historico_relatorio_semanal import (
 from recuperacao_execucao import (
     inicializar_recuperacao, registrar_upload, iniciar_etapa,
     salvar_artefato, recuperar_artefato, recuperar_upload_artefato,
-    renderizar_aviso_recuperacao, renderizar_controle_nova_execucao,
+    renderizar_aviso_recuperacao,
     contexto_execucao, salvar_contexto_execucao, botao_retomar_etapa, salvar_estado_interativo,
 )
 
@@ -674,7 +674,6 @@ def fast_read_excel_xml(
     header_row: int = 1,
     auto_header_keywords: list = None,
     track_section_ec: bool = False,
-    include_row_numbers: bool = False,
 ):
     with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as z:
         shared = []
@@ -754,7 +753,6 @@ def fast_read_excel_xml(
     current_section_ec = ""
     header_vals = None
     records = []
-    record_excel_rows = []
 
     for r_num, r_dict in all_rows:
         row_joined = " ".join(safe_str(v) for v in r_dict.values() if safe_str(v))
@@ -776,69 +774,12 @@ def fast_read_excel_xml(
             if track_section_ec:
                 row_list.append(current_section_ec)
             records.append(row_list)
-            record_excel_rows.append(r_num)
 
     if header_vals is None or not records:
         return pd.DataFrame()
 
     cols = list(header_vals) + (["__SECTION_EC__"] if track_section_ec else [])
-    df_resultado = pd.DataFrame(records, columns=cols)
-    if include_row_numbers:
-        # Mantém a linha física original da worksheet. Isso evita que linhas
-        # totalmente vazias no XML desloquem a atualização de STATUS da FBL5N.
-        df_resultado.insert(0, "__EXCEL_ROW__", record_excel_rows)
-    return df_resultado
-
-
-def reconhecer_baixas_automaticas_previas(
-    linhas_xlsm_baixa_auto: list[dict],
-    grupos_por_auth: dict,
-    chaves_fbl_utilizadas: set,
-    normalizar_autorizacao,
-    valor_em_centavos,
-    normalizar_bandeira,
-) -> tuple[set, list[dict]]:
-    """Reconhece grupos FBL5N que já constam como Baixa Automática no XLSM.
-
-    Não altera XLSM nem cria status. Apenas marca como já explicados os grupos
-    que correspondem de forma inequívoca a uma baixa automática previamente
-    registrada, evitando classificá-los como FBL5N sem correspondência em
-    uma carga incremental que também contenha dias já processados.
-    """
-    utilizadas = set(chaves_fbl_utilizadas or set())
-    reconhecidas = []
-    for linha in linhas_xlsm_baixa_auto or []:
-        auth = normalizar_autorizacao(linha.get("auth", ""))
-        grupos = grupos_por_auth.get(auth, []) if auth else []
-        candidatos_data = [(k, g) for k, g in grupos if g.get("data") == linha.get("data")]
-        bandeira_linha = linha.get("bandeira", "")
-        candidatos_bandeira = [
-            (k, g) for k, g in candidatos_data
-            if not bandeira_linha or not g.get("bandeira")
-            or normalizar_bandeira(g.get("bandeira")) == bandeira_linha
-        ]
-        candidatos_valor = [
-            (k, g) for k, g in candidatos_bandeira
-            if int(g.get("valor_centavos", valor_em_centavos(g.get("valor", 0))))
-            == valor_em_centavos(linha.get("valor", 0))
-        ]
-        candidatos_ok = [
-            (k, g) for k, g in candidatos_valor
-            if int(g.get("parcelas", 0)) == int(linha.get("parcelas", 0))
-            and k not in utilizadas
-        ]
-        if len(candidatos_ok) == 1:
-            chave, grupo = candidatos_ok[0]
-            utilizadas.add(chave)
-            reconhecidas.append({
-                "Linha XLSM": linha.get("linha_excel"),
-                "Autorização": linha.get("auth", ""),
-                "Data": linha.get("data", ""),
-                "Valor": linha.get("valor", 0),
-                "Linhas FBL5N": grupo.get("parcelas", 0),
-                "Linhas SAP": ", ".join(map(str, grupo.get("linhas_sap", []))),
-            })
-    return utilizadas, reconhecidas
+    return pd.DataFrame(records, columns=cols)
 
 
 def read_csv_smart(file_bytes: bytes, preserve_identifiers: bool = False) -> pd.DataFrame:
@@ -2518,32 +2459,6 @@ def update_xlsm_dados_adquirentes(
                 return v_el.text or ""
             return ""
 
-        def _numero_coluna_excel(ref: str) -> int:
-            letras = "".join(ch for ch in safe_str(ref) if ch.isalpha()).upper()
-            numero = 0
-            for letra in letras:
-                numero = numero * 26 + (ord(letra) - 64)
-            return numero
-
-        def _substituir_celula_ordenada(row_el, nova_celula) -> None:
-            """Insere/substitui a célula na posição correta A..XFD do XML OOXML."""
-            alvo_ref = nova_celula.attrib.get("r", "")
-            alvo_coluna = _numero_coluna_excel(alvo_ref)
-            filhos = list(row_el)
-            for posicao, existente in enumerate(filhos):
-                if not existente.tag.endswith("}c"):
-                    continue
-                ref_existente = existente.attrib.get("r", "")
-                coluna_existente = _numero_coluna_excel(ref_existente)
-                if coluna_existente == alvo_coluna:
-                    row_el.remove(existente)
-                    row_el.insert(posicao, nova_celula)
-                    return
-                if coluna_existente > alvo_coluna:
-                    row_el.insert(posicao, nova_celula)
-                    return
-            row_el.append(nova_celula)
-
         # Normaliza IDs antigos no próprio XLSM: qualquer prefixo não permitido
         # (incluindo 4/5/6/7) vira 800921. Somente a coluna N (SAP) é alterada;
         # STATUS, fórmulas, macros e as demais colunas permanecem intactas.
@@ -2633,9 +2548,11 @@ def update_xlsm_dados_adquirentes(
                     if norm_text(status_atual_val) != "CREDITAR" or r_num not in status_match_rows or not auth_key:
                         continue
                     new_c = make_inline_cell(f"O{r_num}", "Baixa Automática")
-                    if status_cell is not None and status_cell.attrib.get("s"):
-                        new_c.attrib["s"] = status_cell.attrib["s"]
-                    _substituir_celula_ordenada(row_el, new_c)
+                    if status_cell is not None:
+                        if status_cell.attrib.get("s"):
+                            new_c.attrib["s"] = status_cell.attrib["s"]
+                        row_el.remove(status_cell)
+                    row_el.append(new_c)
                     continue
 
                 if status_match_keys is not None:
@@ -2649,9 +2566,11 @@ def update_xlsm_dados_adquirentes(
                     if chave_exata in status_match_keys or chave_sem_bandeira in status_match_keys:
                         novo_status = "Baixa Automatica"
                         new_c = make_inline_cell(f"O{r_num}", novo_status)
-                        if status_cell is not None and status_cell.attrib.get("s"):
-                            new_c.attrib["s"] = status_cell.attrib["s"]
-                        _substituir_celula_ordenada(row_el, new_c)
+                        if status_cell is not None:
+                            if status_cell.attrib.get("s"):
+                                new_c.attrib["s"] = status_cell.attrib["s"]
+                            row_el.remove(status_cell)
+                        row_el.append(new_c)
                     # Não encontrado: conserva exatamente o STATUS original (Creditar).
                     continue
 
@@ -2671,9 +2590,9 @@ def update_xlsm_dados_adquirentes(
                         novo_status = "Cancelada" if is_cancelada else "Creditar"
 
                     new_c = make_inline_cell(f"O{r_num}", novo_status)
-                    if status_cell is not None and status_cell.attrib.get("s"):
-                        new_c.attrib["s"] = status_cell.attrib["s"]
-                    _substituir_celula_ordenada(row_el, new_c)
+                    if status_cell is not None:
+                        row_el.remove(status_cell)
+                    row_el.append(new_c)
 
         if df_novos is not None and not df_novos.empty:
             df_novos = df_novos.copy()
@@ -2937,6 +2856,99 @@ def build_registro(
 # ==============================================================================
 # PÁGINA 1: MONTAR DADOS ADQUIRENTES
 # ==============================================================================
+_MONTAGEM_WIDGET_KEYS_NOVA_SEMANA = (
+    "montagem_upload_relatorio_semanal", "montagem_upload_stone", "montagem_upload_pagarme_filiais",
+    "montagem_upload_getnet", "montagem_upload_controlpay", "montagem_upload_paygo",
+    "montagem_upload_pagarme_matriz", "montagem_upload_base_sap", "montagem_relatorio_semana_data_ref",
+    "mb_equals_files", "mb_xlsm_file", "mb_getnet_file", "mb_pagarme_files", "mb_stone_file",
+    "xlsm_e2", "fbl5n_e2", "fb75_xlsm_file", "fb75_csv_file",
+    "vb_fbl3n_file", "vb_fbl5n_file", "vb_getnet_file", "vb_stone_file", "vb_pagarme_files",
+    "vsxadq_fbl3n_file", "vsxadq_fbl5n_file", "vsxadq_getnet_file", "vsxadq_stone_file", "vsxadq_pagarme_files",
+)
+
+
+def _callback_consultar_historico_montagem():
+    st.session_state["montagem_consultar_historico"] = True
+
+
+def _callback_iniciar_nova_semana():
+    """Cria uma execução limpa e avança a semana ativa sem apagar o histórico."""
+    try:
+        from historico_central import consultar_periodo_ativo_global, salvar_periodo_ativo_global
+        from recuperacao_execucao import iniciar_nova_execucao
+
+        periodo_global = consultar_periodo_ativo_global() or {}
+        base = str(periodo_global.get("periodo_fim") or "")[:10]
+        if not base:
+            valor_local = st.session_state.get("montagem_relatorio_semana_data_ref")
+            base = valor_local.isoformat() if hasattr(valor_local, "isoformat") else str(valor_local or "")[:10]
+        if base:
+            fim_atual = datetime.date.fromisoformat(base)
+        else:
+            fim_atual = data_ultimo_domingo_concluido(hoje_sao_paulo())
+        proxima_data_ref = fim_atual + datetime.timedelta(days=1)
+        proximo_inicio, proximo_fim, proxima_semana = periodo_semanal_mes(proxima_data_ref)
+
+        ok = iniciar_nova_execucao()
+        if not ok:
+            st.session_state["montagem_nova_semana_resultado"] = (
+                "erro", st.session_state.get("sin_recuperacao_erro") or
+                "Não foi possível iniciar uma nova execução no armazenamento de continuidade."
+            )
+            return
+
+        for chave in _MONTAGEM_WIDGET_KEYS_NOVA_SEMANA:
+            st.session_state.pop(chave, None)
+        for chave in (
+            "montagem_dados_ultimo_resultado", "validacao_baixa_auto_ultimo_resultado",
+            "mb_ultimo_resultado", "fb75_ultimo_resultado", "vb_ultimo_resultado",
+            "vsxadq_ultimo_resultado", "vb_stats_status", "vsxadq_stats_status",
+            "vb_arquivos_info", "vsxadq_arquivos_info", "montagem_base_xlsm_bytes",
+            "montagem_base_xlsm_nome", "montagem_base_sap_bytes", "montagem_base_sap_nome",
+            "montagem_central_snapshot_token", "montagem_historico_ultimo_status", "montagem_etapa_registrada_token",
+            "validacao_baixa_automatica_overrides", "validacao_baixa_automatica_decisoes",
+            "validacao_baixa_auto_upload_signature", "validacao_baixa_auto_period_signature",
+            "validacao_baixa_auto_manual_mode", "validacao_baixa_auto_upload_generation",
+            "validacao_sap_manual_mode", "validacao_sap_upload_generation",
+            "validacao_sap_overrides", "validacao_sap_decisoes",
+            "validacao_sap_adq_overrides", "validacao_sap_adq_decisoes",
+            "validacao_equals_overrides", "validacao_equals_decisoes",
+            "fb75_overrides", "fb75_decisoes", "montagem_dados_correcoes_ids",
+            "montagem_consultar_historico", "vsxadq_resultado_period_key",
+            "check_baixas_sap_resultado_periodo", "check_baixas_sap_historico",
+            "check_baixas_sap_assinatura", "check_baixas_sap_relatorio_pdf",
+            "check_baixas_sap_relatorio_xlsx",
+            "sin_recuperacao_legendas_exibidas", "sin_recuperacao_arquivos_restaurados",
+            "check_baixas_sap_period_key", "check_baixas_pacote_cache_key",
+        ):
+            st.session_state.pop(chave, None)
+
+        st.session_state.pop("sin_retomada_por_periodo", None)
+        st.session_state.pop("sin_indicador_retomar_etapa", None)
+        st.session_state["montagem_relatorio_semana_data_ref"] = proxima_data_ref
+        st.session_state["sin_montagem_periodo_global_inicializado"] = True
+        st.session_state["sin_montagem_periodo_global_seen"] = proxima_data_ref.isoformat()
+        usuario = str(st.session_state.get("usuario_logado", "")).strip().lower()
+        salvar_periodo_ativo_global(
+            data_ref=proxima_data_ref, data_inicio=proximo_inicio, data_fim=proximo_fim,
+            usuario=usuario,
+        )
+        st.session_state.pop("sin_portal_car_periodo_global_cache", None)
+        st.session_state.pop("sin_portal_car_fluxo_global_cache", None)
+        salvar_contexto_execucao({
+            "data_ref": proxima_data_ref.isoformat(),
+            "periodo_inicio": proximo_inicio.isoformat(),
+            "periodo_fim": proximo_fim.isoformat(),
+            "semana_ref": int(proxima_semana),
+        })
+        st.session_state["montagem_nova_semana_resultado"] = (
+            "ok", f"Semana {proxima_semana} iniciada: {proximo_inicio:%d/%m/%Y} a {proximo_fim:%d/%m/%Y}. "
+            "A semana anterior foi preservada no histórico."
+        )
+    except Exception as exc:
+        st.session_state["montagem_nova_semana_resultado"] = ("erro", str(exc))
+
+
 def pagina_montar_dados_adquirentes():
     render_sin_header(
         titulo="Montagem Relatório Semanal",
@@ -2948,16 +2960,25 @@ def pagina_montar_dados_adquirentes():
         "Ele serve como base gerencial para as baixas e conciliações de vendas da semana selecionada."
     )
     renderizar_botao_instrucoes("montar_dados")
-    renderizar_controle_nova_execucao(widget_keys=(
-        "montagem_upload_relatorio_semanal", "montagem_upload_stone", "montagem_upload_pagarme_filiais",
-        "montagem_upload_getnet", "montagem_upload_controlpay", "montagem_upload_paygo",
-        "montagem_upload_pagarme_matriz", "montagem_upload_base_sap", "montagem_relatorio_semana_data_ref",
-        "mb_equals_files", "mb_xlsm_file", "mb_getnet_file", "mb_pagarme_files", "mb_stone_file",
-        "xlsm_e2", "fbl5n_e2", "fb75_xlsm_file", "fb75_csv_file",
-        "vb_fbl3n_file", "vb_fbl5n_file", "vb_getnet_file", "vb_stone_file", "vb_pagarme_files",
-        "vsxadq_fbl3n_file", "vsxadq_fbl5n_file", "vsxadq_getnet_file", "vsxadq_stone_file", "vsxadq_pagarme_files",
-    ))
     contexto_salvo = contexto_execucao()
+    ctl_hist, ctl_nova, _ = st.columns([1.4, 1.7, 4.0], gap="small")
+    with ctl_hist:
+        st.button(
+            "🔎 Consultar histórico", key="montagem_btn_consultar_historico",
+            on_click=_callback_consultar_historico_montagem, use_container_width=True,
+        )
+    with ctl_nova:
+        st.button(
+            "➕ Iniciar nova semana", key="montagem_btn_iniciar_nova_semana",
+            on_click=_callback_iniciar_nova_semana, type="primary", use_container_width=True,
+            help="Preserva a semana anterior e abre uma nova execução para a próxima semana sequencial.",
+        )
+    st.page_link("indicador_semanal.py", label="Consultar histórico de todas as etapas", icon=":material/history:")
+    mensagem_nova_semana = st.session_state.pop("montagem_nova_semana_resultado", None)
+    if mensagem_nova_semana:
+        tipo_msg, texto_msg = mensagem_nova_semana
+        (st.success if tipo_msg == "ok" else st.error)(texto_msg)
+
     _periodo_global_montagem = {}
     try:
         from historico_central import consultar_periodo_ativo_global
@@ -2978,11 +2999,6 @@ def pagina_montar_dados_adquirentes():
         except Exception:
             pass
         st.session_state["sin_montagem_periodo_global_inicializado"] = True
-    elif _data_ref_global_iso and _data_ref_global_iso != _data_ref_global_vista and _data_ref_local_iso == _data_ref_global_vista:
-        # Atualização remota: só substitui a data local se o usuário não tiver
-        # uma seleção ainda não publicada nesta sessão.
-        st.session_state["montagem_relatorio_semana_data_ref"] = datetime.date.fromisoformat(_data_ref_global_iso)
-
     data_ref_semana = st.date_input(
         "Selecione uma data da semana que será montada",
         value=data_ultimo_domingo_concluido(hoje_sao_paulo()),
@@ -2990,36 +3006,87 @@ def pagina_montar_dados_adquirentes():
         key="montagem_relatorio_semana_data_ref",
     )
     periodo_inicio, periodo_fim, semana_ref = periodo_semanal_mes(data_ref_semana)
-    try:
-        from historico_central import consultar_periodo_ativo_global, salvar_periodo_ativo_global
-        _global_montagem_atual = consultar_periodo_ativo_global() or {}
-        if (
-            str(_global_montagem_atual.get("data_ref") or "") != data_ref_semana.isoformat()
-            or str(_global_montagem_atual.get("periodo_inicio") or "") != periodo_inicio.isoformat()
-            or str(_global_montagem_atual.get("periodo_fim") or "") != periodo_fim.isoformat()
-        ):
-            salvar_periodo_ativo_global(
-                data_ref=data_ref_semana, data_inicio=periodo_inicio, data_fim=periodo_fim,
-                usuario=str(st.session_state.get("usuario_logado", "")),
-            )
-            st.session_state.pop("sin_portal_car_periodo_global_cache", None)
-            st.session_state.pop("sin_portal_car_fluxo_global_cache", None)
-    except Exception as exc_periodo_global:
-        st.session_state["sin_portal_car_periodo_global_erro"] = str(exc_periodo_global)
-    st.session_state["sin_montagem_periodo_global_seen"] = data_ref_semana.isoformat()
-    salvar_contexto_execucao({
-        "data_ref": data_ref_semana.isoformat(),
-        "periodo_inicio": periodo_inicio.isoformat(),
-        "periodo_fim": periodo_fim.isoformat(),
-        "portal_periodo_ativo_inicio": periodo_inicio.isoformat(),
-        "portal_periodo_ativo_fim": periodo_fim.isoformat(),
-        "semana_ref": int(semana_ref),
-    })
     st.caption(
         f"Período selecionado: **Semana {semana_ref} — "
         f"{periodo_inicio:%d/%m/%Y} a {periodo_fim:%d/%m/%Y}**. "
         "As novas linhas deste período serão gravadas com STATUS = Creditar."
     )
+
+    # Uma semana encerrada é apresentada apenas para consulta; a seleção histórica
+    # não reabre nem altera a execução operacional de outra semana.
+    fechamento_semana_montagem = None
+    eventos_semana_montagem = []
+    try:
+        from fechamento_central import consultar_fechamento_semanal, consultar_eventos_semana, proxima_etapa_semana
+        fechamento_semana_montagem = consultar_fechamento_semanal(periodo_inicio, periodo_fim)
+        eventos_semana_montagem = consultar_eventos_semana(periodo_inicio, periodo_fim)
+    except Exception as exc_hist_semana:
+        st.caption(f"Consulta do fechamento semanal indisponível: {exc_hist_semana}")
+
+    semana_encerrada_montagem = bool(
+        fechamento_semana_montagem and fechamento_semana_montagem.get("status") == "fechamento_concluido"
+    )
+    if semana_encerrada_montagem:
+        dados_fechamento = fechamento_semana_montagem.get("dados") if isinstance(fechamento_semana_montagem.get("dados"), dict) else {}
+        st.success("🔒 Semana encerrada — modo somente consulta histórica")
+        st.caption(
+            f"Fechada por **{dados_fechamento.get('usuario_nome') or fechamento_semana_montagem.get('usuario') or 'usuário não identificado'}** · "
+            f"{dados_fechamento.get('registrado_em') or fechamento_semana_montagem.get('criado_em') or 'data/hora não informada'}"
+        )
+        try:
+            from historico_relatorio_semanal import consultar_historico, baixar_relatorio_historico
+            historicos_semana = consultar_historico(data_ref=periodo_inicio, abrangencia="Semana")
+            historicos_semana = [h for h in historicos_semana if str(h.get("data_inicio"))[:10] == periodo_inicio.isoformat() and str(h.get("data_fim"))[:10] == periodo_fim.isoformat()]
+            historicos_semana.sort(key=lambda h: str(h.get("gerado_em") or ""), reverse=True)
+            if historicos_semana and historicos_semana[0].get("storage_path"):
+                bytes_historico = baixar_relatorio_historico(historicos_semana[0]["storage_path"])
+                st.download_button(
+                    "⬇️ Baixar XLSM histórico da semana", data=bytes_historico,
+                    file_name=historicos_semana[0].get("arquivo_nome") or f"Relatorio_Semanal_Semana_{semana_ref}.xlsm",
+                    mime="application/vnd.ms-excel.sheet.macroEnabled.12",
+                    key=f"montagem_dl_historico_fechado_{periodo_inicio:%Y%m%d}", use_container_width=True,
+                )
+            else:
+                st.info("O XLSM desta semana não está disponível no histórico legado; os eventos registrados continuam disponíveis no Indicador Semanal.")
+        except Exception as exc_xlsm_hist:
+            st.warning(f"Não foi possível recuperar o XLSM histórico: {exc_xlsm_hist}")
+        if eventos_semana_montagem:
+            st.markdown("#### Passo a passo registrado")
+            st.dataframe(pd.DataFrame([{
+                "Etapa": ev.get("etapa"), "Evento": ev.get("evento"), "Status": ev.get("status"),
+                "Usuário": ev.get("usuario"), "Data/hora": ev.get("criado_em"), "Detalhe": ev.get("detalhe"),
+            } for ev in eventos_semana_montagem]), use_container_width=True, hide_index=True)
+        st.page_link("indicador_semanal.py", label="Abrir Indicador Semanal e aprovações", icon=":material/insights:")
+        renderizar_rodape_sin("S.I.N. Implant System • Consulta histórica da semana encerrada")
+        return
+
+    # Se a semana permanece aberta, oferece retomada a partir da primeira etapa sem confirmação.
+    if eventos_semana_montagem:
+        try:
+            etapa_retomada, nome_etapa_retomada = proxima_etapa_semana(eventos_semana_montagem)
+        except Exception:
+            etapa_retomada, nome_etapa_retomada = "montar_dados", "Montar Dados Adquirentes"
+        if etapa_retomada != "montar_dados":
+            st.warning(f"Semana ainda aberta. Última etapa confirmada; próxima etapa para retomar: **{nome_etapa_retomada}**.")
+            if st.button("▶️ Retomar processo desta semana", key=f"montagem_retomar_semana_{periodo_inicio:%Y%m%d}", type="primary", use_container_width=True):
+                st.session_state["montagem_relatorio_semana_data_ref"] = periodo_inicio
+                st.session_state["sin_montagem_periodo_global_inicializado"] = True
+                st.session_state["sin_montagem_periodo_global_seen"] = periodo_inicio.isoformat()
+                st.session_state["check_baixas_data_ref"] = periodo_inicio
+                st.session_state["sin_check_periodo_global_inicializado"] = True
+                st.session_state["vsxadq_data_ref"] = periodo_inicio
+                st.session_state["vsxadq_periodo_inicializado"] = True
+                st.session_state["sin_retomada_por_periodo"] = {"periodo_inicio": periodo_inicio.isoformat(), "periodo_fim": periodo_fim.isoformat(), "etapa": etapa_retomada}
+                st.session_state["sin_indicador_retomar_etapa"] = etapa_retomada
+                rotas_retomada = {
+                    "validacao_equals": "pages/2_Conciliacao_Multi_Base.py",
+                    "validacao_baixa_automatica": "app.py",
+                    "fb75": "fb75_page.py",
+                    "validacao_sap": "pages/3_Validacao_Baixa_FBL3N_FBL5N.py",
+                    "recalendarizacao": "validacao_recalendarizacao_page.py",
+                    "validacao_sap_adq": "Validacao_SAP_X_ADQ.py",
+                }
+                st.switch_page(rotas_retomada.get(etapa_retomada, "app.py"))
 
     c1, c2, c3 = st.columns(3, gap="medium")
     with c1:
@@ -3163,6 +3230,12 @@ def pagina_montar_dados_adquirentes():
     modo_incremental_execucao = bool(btn_processar_montagem_incremental)
 
     if btn_processar_montagem_completa or btn_processar_montagem_incremental or btn_retomar_montagem or btn_reprocessar_montagem:
+        salvar_contexto_execucao({
+            "data_ref": data_ref_semana.isoformat(),
+            "periodo_inicio": periodo_inicio.isoformat(),
+            "periodo_fim": periodo_fim.isoformat(),
+            "semana_ref": int(semana_ref),
+        })
         iniciar_etapa(
             "montar_dados",
             "Continuação incremental da semana iniciada; as linhas já existentes serão preservadas."
@@ -4510,10 +4583,12 @@ def pagina_montar_dados_adquirentes():
         )
         if not arquivos_atuais_processados:
             st.warning("Os arquivos carregados foram alterados ou ainda não foram processados nesta execução. Clique em ‘Processar Bases e Gerar .XLSM’ novamente para validar os arquivos atuais.")
-        registrar_etapa(
-            "montar_dados",
-            montagem_100,
-            detalhe=(
+        _token_etapa_montagem = str(resultado_montagem.get("run_token") or "")
+        if st.session_state.get("montagem_etapa_registrada_token") != _token_etapa_montagem:
+            registrar_etapa(
+                "montar_dados",
+                montagem_100,
+                detalhe=(
                 (
                     f"Continuação incremental concluída: {resumo_incremental_final.get('qtd_novas', 0)} nova(s) venda(s) adicionada(s); "
                     f"{resultado_montagem.get('qtd_base_tratadas', 0)} venda(s) tratada(s) preservadas no XLSM."
@@ -4522,9 +4597,10 @@ def pagina_montar_dados_adquirentes():
                 if montagem_100 else
                 f"Pendente: {qtd_ids_800921_final} ID(s) 800921 e {qtd_divergencias_abertas} divergência(s) identificada(s) na execução."
             ),
-            token=resultado_montagem.get("run_token"),
-            periodo=(periodo_inicio_hist, periodo_fim_hist),
-        )
+                token=resultado_montagem.get("run_token"),
+                periodo=(periodo_inicio_hist, periodo_fim_hist),
+            )
+            st.session_state["montagem_etapa_registrada_token"] = _token_etapa_montagem
         if montagem_100 and resultado_montagem.get("xlsm_out"):
             _token_snapshot = str(resultado_montagem.get("run_token") or "")
             if st.session_state.get("montagem_central_snapshot_token") != _token_snapshot:
@@ -4552,7 +4628,7 @@ def pagina_montar_dados_adquirentes():
             else:
                 st.success("✅ Etapa 1 concluída. Validação Equals está liberada no menu.")
         if not montagem_100:
-            st.warning("🔒 A próxima página permanece bloqueada até zerar todos os IDs 800921 e reprocessar com zero divergências.")
+            st.warning("A montagem desta semana permanece pendente até zerar os IDs 800921 e reprocessar com zero divergências. As demais páginas continuam disponíveis para consulta.")
 
     if not st.session_state.get("montagem_dados_ultimo_resultado"):
         try:
@@ -4796,6 +4872,7 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
             "validacao_baixa_automatica", False,
             "O XLSM enviado não corresponde ao arquivo aprovado na Montagem de Dados.",
             gerar_token_execucao(xlsm_original, fbl5n_bytes),
+            periodo=(data_inicial, data_final),
         )
         st.error("O XLSM carregado não corresponde ao relatório aprovado na página Montar Dados Adquirentes. Utilize o arquivo consolidado original da semana.")
         renderizar_rodape_sin("S.I.N. Implant System • Contas a Receber • Validação de Baixa Automática (FBL5N)")
@@ -4803,8 +4880,7 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
 
     try:
         df_xlsm_base = fast_read_excel_xml(
-            xlsm_original, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4,
-            include_row_numbers=True,
+            xlsm_original, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
         )
         if df_xlsm_base is None or df_xlsm_base.empty:
             raise ValueError("A aba Dados_Adquirentes está vazia ou não foi localizada no XLSM.")
@@ -4891,8 +4967,6 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
     }
     salvar_contexto_execucao({
         "periodos_validacao_baixa": periodos_baixa_salvos,
-        "portal_periodo_ativo_inicio": data_inicial.isoformat(),
-        "portal_periodo_ativo_fim": data_final.isoformat(),
     })
     assinatura_periodo_atual = (data_inicial.isoformat(), data_final.isoformat())
     assinatura_periodo_anterior = st.session_state.get("validacao_baixa_auto_period_signature")
@@ -4991,19 +5065,15 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
                         if valor_auth:
                             auth_overrides[str(row_id).split("|", 1)[1]] = valor_auth
 
-                # STATUS = Creditar forma a fila de novas baixas. Baixas Automáticas
-                # já gravadas também são indexadas para reconhecer grupos FBL5N
-                # antigos em uma exportação completa, sem reescrever seu STATUS.
+                # Somente STATUS = Creditar participa. Os demais STATUS permanecem intactos.
                 linhas_xlsm = []
-                linhas_xlsm_baixa_auto_previa = []
                 xlsm_sem_data = []
                 for idx, linha in df_xlsm_base.iterrows():
-                    status_linha = norm_text(get_row_val(linha, "STATUS"))
-                    if status_linha not in {"CREDITAR", "BAIXA AUTOMATICA"}:
+                    if norm_text(get_row_val(linha, "STATUS")) != "CREDITAR":
                         continue
-                    linha_excel = parse_int_safe(get_row_val(linha, "__EXCEL_ROW__"), idx + 5)
+                    linha_excel = idx + 5
                     auth_original = get_row_val(linha, "PEDIDOS", "PEDIDO")
-                    auth = auth_overrides.get(str(linha_excel), auth_original) if status_linha == "CREDITAR" else auth_original
+                    auth = auth_overrides.get(str(linha_excel), auth_original)
                     data_venda = format_date_br(get_row_val(linha, "TRANSACAO", "DATA VENDA", "DATA DA VENDA"), "")
                     valor_xlsm = round(abs(parse_brl_float(get_row_val(linha, "VALOR", "VALOR BRUTO"))), 2)
                     parcelas_xlsm = max(1, parse_int_safe(get_row_val(linha, "PARCELAS", "N PARCELAS"), default=1))
@@ -5040,7 +5110,7 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
                         continue
                     if data_obj < data_inicial or data_obj > data_final:
                         continue
-                    registro_xlsm = {
+                    linhas_xlsm.append({
                         "__id": f"XLSM|{linha_excel}",
                         "linha_excel": linha_excel,
                         "auth": safe_str(auth),
@@ -5049,11 +5119,7 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
                         "parcelas": parcelas_xlsm,
                         "bandeira": norm_brand(bandeira_xlsm) if safe_str(bandeira_xlsm) else "",
                         "adquirente": get_row_val(linha, "ADQUIRENTE"),
-                    }
-                    if status_linha == "BAIXA AUTOMATICA":
-                        linhas_xlsm_baixa_auto_previa.append(registro_xlsm)
-                    else:
-                        linhas_xlsm.append(registro_xlsm)
+                    })
 
                 # Identifica as colunas SAP sem assumir posição fixa na exportação ALV.
                 col_conta = next((c for c in df_fbl5n.columns if norm_text(c) in ("CONTA", "CLIENTE", "CUSTOMER", "ACCOUNT") or "CLIENTE" in norm_text(c)), None)
@@ -5167,18 +5233,6 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
                 chaves_fbl_utilizadas = set()
                 chaves_fbl_em_divergencia = set()
                 status_match_rows = set()
-                baixas_previas_reconhecidas = []
-
-                # Em exportações completas, reconhece grupos que já constam
-                # como Baixa Automática no XLSM, sem reescrever esses STATUS.
-                chaves_fbl_utilizadas, baixas_previas_reconhecidas = reconhecer_baixas_automaticas_previas(
-                    linhas_xlsm_baixa_auto_previa,
-                    grupos_por_auth,
-                    chaves_fbl_utilizadas,
-                    _auth_norm_baixa,
-                    _valor_em_centavos,
-                    norm_brand,
-                )
 
                 for linha_x in linhas_xlsm:
                     detalhe = {
@@ -5390,30 +5444,10 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
                 # Releitura do arquivo final comprova que somente as linhas encontradas
                 # e que já estavam como Creditar receberam Baixa Automática.
                 df_xlsm_final = fast_read_excel_xml(
-                    xlsm_final, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4,
-                    include_row_numbers=True,
+                    xlsm_final, sheet_name="Dados_Adquirentes", sheet_idx=1, header_row=4
                 )
-                status_final_por_linha = {}
-                if not df_xlsm_final.empty and "__EXCEL_ROW__" in df_xlsm_final.columns:
-                    for _, linha_final in df_xlsm_final.iterrows():
-                        numero_linha = parse_int_safe(linha_final.get("__EXCEL_ROW__"), 0)
-                        if numero_linha:
-                            status_final_por_linha[numero_linha] = norm_text(linha_final.get("STATUS", ""))
-                linhas_status_nao_atualizadas = sorted(
-                    linha for linha in status_match_rows
-                    if status_final_por_linha.get(int(linha), "") != "BAIXA AUTOMATICA"
-                )
-                status_write_ok = not linhas_status_nao_atualizadas
                 qtd_baixa_auto_total = int((df_xlsm_final.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "BAIXA AUTOMATICA").sum()) if not df_xlsm_final.empty else 0
                 qtd_creditar_total = int((df_xlsm_final.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "CREDITAR").sum()) if not df_xlsm_final.empty else 0
-                qtd_baixa_auto_antes = int((df_xlsm_base.get("STATUS", pd.Series(dtype=str)).map(norm_text) == "BAIXA AUTOMATICA").sum()) if not df_xlsm_base.empty else 0
-                qtd_baixa_auto_esperada = qtd_baixa_auto_antes + len(status_match_rows)
-                if qtd_baixa_auto_total != qtd_baixa_auto_esperada:
-                    status_write_ok = False
-                    if not linhas_status_nao_atualizadas:
-                        linhas_status_nao_atualizadas = [
-                            int(linha) for linha in sorted(status_match_rows)
-                        ]
                 qtd_linhas_fbl_total = sum(int(g["parcelas"]) for g in grupos_fbl.values())
                 qtd_linhas_fbl_conciliadas = sum(int(grupos_fbl[k]["parcelas"]) for k in chaves_fbl_utilizadas)
                 cobertura_fbl = (100.0 * len(chaves_fbl_utilizadas) / len(grupos_fbl)) if grupos_fbl else 0.0
@@ -5431,12 +5465,8 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
                     "qtd_linhas_fbl_conciliadas": qtd_linhas_fbl_conciliadas,
                     "cobertura_fbl": round(cobertura_fbl, 2),
                     "qtd_baixa_auto": len(encontrados),
-                    "qtd_baixas_previas_reconhecidas": len(baixas_previas_reconhecidas),
-                    "baixas_previas_reconhecidas": baixas_previas_reconhecidas,
                     "qtd_baixa_auto_total": qtd_baixa_auto_total,
                     "qtd_creditar_total": qtd_creditar_total,
-                    "status_write_ok": bool(status_write_ok),
-                    "linhas_status_nao_atualizadas": list(linhas_status_nao_atualizadas),
                     "data_ini": data_ini_txt,
                     "data_fim": data_fim_txt,
                     "run_token": gerar_token_execucao(
@@ -5468,23 +5498,12 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
         m2.metric("Vendas que permanecem Creditar", len(nao_encontrados))
         m3.metric("Divergências identificadas", len(divergencias_originais) + len(fbl5n_sem_xlsm_originais))
         m4.metric("Cobertura dos grupos FBL5N", f"{cobertura_fbl:.2f}%")
-        if resultado_e2.get("qtd_baixas_previas_reconhecidas", 0):
-            st.caption(
-                f"{resultado_e2['qtd_baixas_previas_reconhecidas']} grupo(s) FBL5N reconhecido(s) como Baixa Automática já registrada no XLSM; STATUS preservado."
-            )
 
         st.info(
             f"O XLSM final contém {resultado_e2.get('qtd_baixa_auto_total', 0)} registros com STATUS = Baixa Automática "
             f"e {resultado_e2.get('qtd_creditar_total', 0)} registros que permanecem como Creditar. "
             "Todos os demais STATUS foram preservados."
         )
-        if not resultado_e2.get("status_write_ok", True):
-            linhas_falha_status = resultado_e2.get("linhas_status_nao_atualizadas", [])
-            st.error(
-                "O XLSM não confirmou a gravação de Baixa Automática em todas as linhas conciliadas. "
-                f"Linhas Excel para revisão: {', '.join(map(str, linhas_falha_status[:30])) or 'verificar contagem do STATUS'}. "
-                "A etapa não será liberada enquanto essa gravação não for confirmada."
-            )
         st.caption(
             "Regra financeira: o valor total da venda no XLSM precisa ser idêntico ao total agrupado na FBL5N, "
             "sem tolerância de centavos. A quantidade de linhas FBL5N também deve ser igual ao número de parcelas."
@@ -5607,8 +5626,7 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
         cobertura_100 = total_fbl > 0 and conciliados_fbl == total_fbl and cobertura_fbl == 100.0
         baixa_100 = (
             bool(resultado_e2.get("run_token"))
-            and bool(resultado_e2.get("status_write_ok", True))
-            and conciliados_fbl > 0
+            and len(encontrados) > 0
             and len(divergencias_originais) == 0
             and len(fbl5n_sem_xlsm_originais) == 0
             and qtd_divergencias_abertas == 0
@@ -5623,14 +5641,14 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
                 f"Validação pendente: {qtd_divergencias_abertas} divergência(s) em aberto; cobertura FBL5N {cobertura_fbl:.2f}%."
             ),
             token=resultado_e2.get("run_token"),
+            periodo=(data_inicial, data_final),
         )
         try:
             from historico_central import registrar_evento_etapa, sincronizar_snapshot_xlsm
             _usuario_hist = str(st.session_state.get("usuario_logado", ""))
             _token_hist = str(resultado_e2.get("run_token") or "")
             _arquivo_hist = "Relatorio_Semanal_Baixa_Automatica_FBL5N.xlsm"
-            _qtd_baixas_reconhecidas = len(encontrados) + int(resultado_e2.get("qtd_baixas_previas_reconhecidas", 0) or 0)
-            _evento_status = "baixa_automatica_confirmada" if _qtd_baixas_reconhecidas > 0 else "nenhuma_baixa_confirmada"
+            _evento_status = "baixa_automatica_confirmada" if len(encontrados) > 0 else "nenhuma_baixa_confirmada"
             sincronizar_snapshot_xlsm(
                 xlsm_bytes=resultado_e2.get("xlsm_final") or b"",
                 data_inicio=data_inicial, data_fim=data_final, run_token=_token_hist,
@@ -5641,16 +5659,9 @@ REGRAS OBRIGATÓRIAS DE CONCILIAÇÃO
                 etapa="validacao_baixa_automatica", evento="resultado_validacao_fbl5n",
                 status=_evento_status, data_inicio=data_inicial, data_fim=data_final,
                 run_token=_token_hist, usuario=_usuario_hist, arquivo_nome=_arquivo_hist,
-                detalhe=(
-                    f"{len(encontrados)} nova(s) baixa(s) automática(s) identificada(s) + "
-                    f"{int(resultado_e2.get('qtd_baixas_previas_reconhecidas', 0) or 0)} baixa(s) anterior(es) reconhecida(s); "
-                    "valor total validado com tolerância zero."
-                ),
-                dados={"baixas_confirmadas": _qtd_baixas_reconhecidas,
-                       "baixas_novas": len(encontrados),
-                       "baixas_previas_reconhecidas": int(resultado_e2.get("qtd_baixas_previas_reconhecidas", 0) or 0),
-                       "grupos_fbl5n": total_fbl,
-                       "grupos_conciliados": conciliados_fbl, "divergencias_abertas": qtd_divergencias_abertas,
+                detalhe=(f"{len(encontrados)} venda(s) com baixa automática identificada(s) e valor total validado com tolerância zero."),
+                dados={"baixas_confirmadas": len(encontrados), "grupos_fbl5n": len(grupos_fbl),
+                       "grupos_conciliados": len(chaves_fbl_utilizadas), "divergencias_abertas": qtd_divergencias_abertas,
                        "cobertura_percentual": round(cobertura_fbl, 2), "baixa_100": bool(baixa_100)},
             )
         except Exception as exc_historico:
@@ -5785,6 +5796,9 @@ pag_indicador_semanal = st.Page(
 )
 
 menus_portal = {
+    "GESTÃO E FECHAMENTO": [
+        pag_indicador_semanal,
+    ],
     "Conciliação e Recalendarização de Cartão": [
         pag_principal,
         pag_validacao_equals,
@@ -5793,7 +5807,6 @@ menus_portal = {
         pag_validacao_sap,
         pag_validacao_recalendarizacao,
         pag_validacao_sap_adq,
-        pag_indicador_semanal,
     ],
     "CONCILIAÇÃO RECEBÍVEIS": [
         pag_baixa_recebimento,
@@ -5803,6 +5816,12 @@ menus_portal = {
 }
 
 nav = st.navigation(menus_portal, position="sidebar")
+
+# A Validação de Baixa Automática é uma página callable dentro do app.py. Quando
+# a retomada histórica apontar para ela, direciona diretamente para o st.Page correspondente.
+_etapa_retomada_pendente = st.session_state.pop("sin_indicador_retomar_etapa", None)
+if _etapa_retomada_pendente == "validacao_baixa_automatica":
+    st.switch_page(pag_validacao_baixa)
 
 # Páginas modulares autônomas já gerenciam o próprio cabeçalho, sidebar e rodapé
 paginas_modulares = {

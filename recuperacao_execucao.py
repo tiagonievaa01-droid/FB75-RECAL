@@ -650,24 +650,24 @@ def recuperar_pacote_check_baixas_periodo(periodo_inicio: str, periodo_fim: str)
 
     specs = {
         "FBL3N": {
-            "exact": ["fb75_fbl3n_export_upload", "vb_fbl3n_file"],
+            "exact": ["fb75_fbl3n_export_upload", "vb_fbl3n_file", "vsxadq_fbl3n_file"],
             "prefix": ["check_baixas_manual_fbl3n_"],
         },
         "FBL5N": {
-            "exact": ["vb_fbl5n_file"],
+            "exact": ["vb_fbl5n_file", "vsxadq_fbl5n_file"],
             "prefix": ["baixa_auto_fbl5n_", "check_baixas_manual_fbl5n_"],
             "prefix_first": True,
         },
         "GetNet": {
-            "exact": ["montagem_upload_getnet", "vb_getnet_file"],
+            "exact": ["montagem_upload_getnet", "vb_getnet_file", "vsxadq_getnet_file"],
             "prefix": ["check_baixas_manual_getnet_"],
         },
         "Stone": {
-            "exact": ["montagem_upload_stone", "vb_stone_file"],
+            "exact": ["montagem_upload_stone", "vb_stone_file", "vsxadq_stone_file"],
             "prefix": ["check_baixas_manual_stone_"],
         },
         "Pagar.me": {
-            "exact": ["montagem_upload_pagarme_filiais", "vb_pagarme_files"],
+            "exact": ["montagem_upload_pagarme_filiais", "vb_pagarme_files", "vsxadq_pagarme_files"],
             "prefix": ["check_baixas_manual_pagarme_"],
         },
     }
@@ -732,6 +732,8 @@ def recuperar_pacote_check_baixas_periodo(periodo_inicio: str, periodo_fim: str)
         artefatos = registro.get("artefatos") if isinstance(registro.get("artefatos"), dict) else {}
         chave_resultado = f"check_baixas_sap_resultado_{periodo_inicio}_{periodo_fim}"
         artefato_resultado = artefatos.get(chave_resultado)
+        chave_resultado_adq = f"resultado_validacao_sap_adq_{periodo_inicio}_{periodo_fim}"
+        artefato_resultado_adq = artefatos.get(chave_resultado_adq)
         tem_snapshot_periodo = bool(
             isinstance(artefato_resultado, dict) and artefato_resultado.get("storage_path")
         )
@@ -747,6 +749,7 @@ def recuperar_pacote_check_baixas_periodo(periodo_inicio: str, periodo_fim: str)
             "concluida": concluida, "token": token,
             "arquivos_periodo_confirmado": _arquivos_desta_origem_sao_do_periodo(contexto),
             "artefato_resultado": artefato_resultado if isinstance(artefato_resultado, dict) else None,
+            "artefato_resultado_adq": artefato_resultado_adq if isinstance(artefato_resultado_adq, dict) else None,
         })
 
     # A execução mais completa e mais recentemente atualizada vence; não mistura semanas/execuções.
@@ -804,6 +807,191 @@ def recuperar_pacote_check_baixas_periodo(periodo_inicio: str, periodo_fim: str)
             saida["resultado_historico"] = (artefato.get("nome", "resultado.json"), conteudo)
         except Exception as exc:
             saida["erro"] = f"Falha ao recuperar resultado histórico: {exc}"
+
+    artefato_adq = escolhido.get("artefato_resultado_adq")
+    if artefato_adq and artefato_adq.get("storage_path"):
+        try:
+            path = artefato_adq["storage_path"]
+            conteudo = cache.get(path)
+            if conteudo is None:
+                conteudo = _download_storage(path)
+                cache[path] = conteudo
+                st.session_state[CHAVE_CACHE] = cache
+            saida["resultado_sap_adq_historico"] = (artefato_adq.get("nome", "resultado_sap_adq.json"), conteudo)
+        except Exception as exc:
+            saida["erro"] = f"Falha ao recuperar resultado SAP x ADQ histórico: {exc}"
+
+    return saida
+
+
+def recuperar_artefatos_historicos_periodo_global(periodo_inicio: str, periodo_fim: str) -> dict[str, Any]:
+    """Recupera uploads e snapshots do período em execuções de todos os operadores.
+
+    Os arquivos são preservados com usuário, execução, etapa e chave de origem; não
+    são combinados para recalcular conciliações. A função monta somente o dossiê
+    histórico, mantendo rastreabilidade entre versões e responsáveis.
+    """
+    saida: dict[str, Any] = {"arquivos": [], "execucoes": [], "avisos": []}
+    try:
+        import datetime as _dt
+        from historico_relatorio_semanal import periodo_semanal_mes
+        inicio = _dt.date.fromisoformat(str(periodo_inicio)[:10])
+        fim = _dt.date.fromisoformat(str(periodo_fim)[:10])
+        base_url, key = _config_supabase()
+        response = requests.get(
+            _url_rest(base_url), headers=_headers_json(key),
+            params={
+                "select": "execucao_id,usuario,status,estado,arquivos,artefatos,atualizado_em,criado_em",
+                "order": "atualizado_em.desc", "limit": "3000",
+            }, timeout=45,
+        )
+        if not response.ok:
+            raise RuntimeError(f"Consulta global de execuções falhou (HTTP {response.status_code}).")
+        registros = response.json() if response.content else []
+    except Exception as exc:
+        saida["avisos"].append(str(exc))
+        return saida
+
+    cache_local: dict[str, bytes] = {}
+    vistos: set[str] = set()
+    total_bytes = 0
+    limite_bytes = 350 * 1024 * 1024
+    for registro in registros if isinstance(registros, list) else []:
+        if not isinstance(registro, dict):
+            continue
+        estado = registro.get("estado") if isinstance(registro.get("estado"), dict) else {}
+        contexto = estado.get("contexto") if isinstance(estado.get("contexto"), dict) else {}
+        periodos_salvos = contexto.get("check_baixas_periodos") if isinstance(contexto.get("check_baixas_periodos"), dict) else {}
+        periodo_contexto_exato = (
+            str(contexto.get("periodo_inicio") or "")[:10] == periodo_inicio
+            and str(contexto.get("periodo_fim") or "")[:10] == periodo_fim
+        ) or (
+            str(contexto.get("check_baixas_periodo_inicio") or "")[:10] == periodo_inicio
+            and str(contexto.get("check_baixas_periodo_fim") or "")[:10] == periodo_fim
+        )
+        registro_semana = next((
+            item for item in periodos_salvos.values()
+            if isinstance(item, dict)
+            and str(item.get("periodo_inicio") or "")[:10] == periodo_inicio
+            and str(item.get("periodo_fim") or "")[:10] == periodo_fim
+        ), None)
+        data_ref_confere = False
+        if not periodo_contexto_exato:
+            for chave_data in ("data_ref", "montagem_data_ref", "vsxadq_data_ref"):
+                valor = contexto.get(chave_data)
+                if valor:
+                    try:
+                        ini, fi, _ = periodo_semanal_mes(_dt.date.fromisoformat(str(valor)[:10]))
+                        if ini.isoformat() == periodo_inicio and fi.isoformat() == periodo_fim:
+                            data_ref_confere = True
+                            break
+                    except Exception:
+                        pass
+        exato = periodo_contexto_exato or bool(registro_semana) or data_ref_confere
+        if not exato:
+            continue
+        chaves_upload_semana = set((registro_semana or {}).get("upload_keys") or [])
+        pode_incluir_uploads_genericos = periodo_contexto_exato or data_ref_confere
+
+        execucao_id = str(registro.get("execucao_id") or "sem-id")
+        usuario = str(registro.get("usuario") or "usuario-nao-identificado")
+        saida["execucoes"].append({
+            "execucao_id": execucao_id, "usuario": usuario,
+            "criado_em": registro.get("criado_em"),
+            "atualizado_em": registro.get("atualizado_em"),
+            "status": registro.get("status"),
+        })
+        arquivos_meta = registro.get("arquivos") if isinstance(registro.get("arquivos"), dict) else {}
+        artefatos_meta = registro.get("artefatos") if isinstance(registro.get("artefatos"), dict) else {}
+
+        def _etapa_chave(chave: str) -> str:
+            k = chave.lower()
+            if k.startswith("montagem_"):
+                return "Montagem_Dados_Adquirentes"
+            if k.startswith("check_baixas_") or k.startswith("vb_"):
+                return "Check_Baixas_SAP"
+            if k.startswith("vsxadq_"):
+                return "Validacao_SAP_ADQ"
+            if k.startswith("fb75_") or k.startswith("uploader_logs_fb75"):
+                return "Lancamento_FB75"
+            if "equals" in k or "multi_base" in k:
+                return "Validacao_Equals"
+            return "Outros"
+
+        for chave_arquivo, itens in arquivos_meta.items():
+            chave_arquivo_txt = str(chave_arquivo)
+            chave_e_montagem = chave_arquivo_txt.startswith("montagem_")
+            chave_check_manual_confirmada = chave_arquivo_txt in chaves_upload_semana
+            if not (pode_incluir_uploads_genericos and (len(periodos_salvos) <= 1 or chave_e_montagem)) and not chave_check_manual_confirmada:
+                continue
+            lista_itens = itens if isinstance(itens, list) else ([itens] if itens else [])
+            for idx, item in enumerate(lista_itens, start=1):
+                if not isinstance(item, dict) or not item.get("storage_path"):
+                    continue
+                path = str(item.get("storage_path"))
+                identidade = f"{execucao_id}|{chave_arquivo}|{path}"
+                if identidade in vistos:
+                    continue
+                vistos.add(identidade)
+                try:
+                    conteudo = cache_local.get(path)
+                    if conteudo is None:
+                        conteudo = _download_storage(path)
+                        cache_local[path] = conteudo
+                    if total_bytes + len(conteudo) > limite_bytes:
+                        saida["avisos"].append("O dossiê atingiu o limite de 350 MB; alguns arquivos adicionais foram omitidos.")
+                        continue
+                    total_bytes += len(conteudo)
+                    saida["arquivos"].append({
+                        "tipo": "upload", "etapa": _etapa_chave(str(chave_arquivo)),
+                        "chave": str(chave_arquivo), "nome": str(item.get("nome") or f"arquivo_{idx}.bin"),
+                        "mime": item.get("mime") or "application/octet-stream",
+                        "usuario": usuario, "execucao_id": execucao_id,
+                        "criado_em": registro.get("criado_em"), "conteudo": conteudo,
+                    })
+                except Exception as exc:
+                    saida["avisos"].append(f"{chave_arquivo}/{item.get('nome')}: {exc}")
+
+        # Snapshots com chave explícita de semana são sempre seguros. Relatórios
+        # sem chave de período só entram quando a execução está vinculada a uma
+        # única semana, evitando carregar por engano um PDF de outra semana.
+        chaves_periodo = {
+            f"check_baixas_sap_resultado_{periodo_inicio}_{periodo_fim}",
+            f"resultado_validacao_sap_adq_{periodo_inicio}_{periodo_fim}",
+            f"check_baixas_sap_pdf_{periodo_inicio}_{periodo_fim}",
+            f"check_baixas_sap_xlsx_{periodo_inicio}_{periodo_fim}",
+            f"validacao_sap_adq_pdf_{periodo_inicio}_{periodo_fim}",
+            f"validacao_sap_adq_docx_{periodo_inicio}_{periodo_fim}",
+        }
+        if periodo_contexto_exato and len(periodos_salvos) <= 1:
+            chaves_periodo.update(artefatos_meta.keys())
+        for chave_artifact in sorted(chaves_periodo):
+            item = artefatos_meta.get(chave_artifact)
+            if not isinstance(item, dict) or not item.get("storage_path"):
+                continue
+            path = str(item.get("storage_path"))
+            identidade = f"{execucao_id}|artefato|{path}"
+            if identidade in vistos:
+                continue
+            vistos.add(identidade)
+            try:
+                conteudo = cache_local.get(path)
+                if conteudo is None:
+                    conteudo = _download_storage(path)
+                    cache_local[path] = conteudo
+                if total_bytes + len(conteudo) > limite_bytes:
+                    saida["avisos"].append("O dossiê atingiu o limite de 350 MB; alguns artefatos foram omitidos.")
+                    continue
+                total_bytes += len(conteudo)
+                saida["arquivos"].append({
+                    "tipo": "artefato", "etapa": "Relatorios_e_Resultados",
+                    "chave": chave_artifact, "nome": str(item.get("nome") or f"{chave_artifact}.bin"),
+                    "mime": item.get("mime") or "application/octet-stream",
+                    "usuario": usuario, "execucao_id": execucao_id,
+                    "criado_em": registro.get("atualizado_em"), "conteudo": conteudo,
+                })
+            except Exception as exc:
+                saida["avisos"].append(f"{chave_artifact}: {exc}")
 
     return saida
 

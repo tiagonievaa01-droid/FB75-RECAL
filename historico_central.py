@@ -841,6 +841,26 @@ def consultar_eventos_periodo(data_inicio: dt.date, data_fim: dt.date, limite: i
     resultado = response.json()
     return resultado if isinstance(resultado, list) else []
 
+def listar_eventos_mes(ano: int, mes: int, limite: int = 10000) -> list[dict[str, Any]]:
+    """Lista eventos de um mês para reconstruir o histórico semanal sem depender de uploads."""
+    base_url, key = _supabase_config_local()
+    params = {
+        "select": "*",
+        "ano_ref": f"eq.{int(ano)}",
+        "mes_ref": f"eq.{int(mes)}",
+        "order": "criado_em.asc",
+        "limit": str(max(1, min(int(limite), 10000))),
+    }
+    response = requests.get(
+        f"{base_url}/rest/v1/{TABELA_EVENTOS}",
+        headers=_headers_json_local(key), params=params, timeout=35,
+    )
+    if not response.ok:
+        raise RuntimeError(f"Não foi possível consultar os eventos do mês (HTTP {response.status_code}).")
+    resultado = response.json()
+    return resultado if isinstance(resultado, list) else []
+
+
 def periodo_tem_baixa_confirmada(data_inicio: dt.date, data_fim: dt.date) -> bool:
     """Retorna True apenas quando existe ao menos uma baixa confirmada no período."""
     base_url, key = _supabase_config_local()

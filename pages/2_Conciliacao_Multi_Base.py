@@ -1321,6 +1321,14 @@ def render_pagina_conciliacao_multibase():
     # Identifica a execução/semana da Montagem para não recuperar CSV Equals de outra semana.
     dados_montagem = st.session_state.get("montagem_dados_ultimo_resultado", {}) or {}
     contexto_montagem = contexto_execucao() or {}
+    periodo_equals = None
+    try:
+        _ini_equals = str(dados_montagem.get("periodo_inicio") or contexto_montagem.get("periodo_inicio") or "")[:10]
+        _fim_equals = str(dados_montagem.get("periodo_fim") or contexto_montagem.get("periodo_fim") or "")[:10]
+        if _ini_equals and _fim_equals:
+            periodo_equals = (datetime.date.fromisoformat(_ini_equals), datetime.date.fromisoformat(_fim_equals))
+    except Exception:
+        periodo_equals = None
     ref_montagem = "|".join(str(
         dados_montagem.get(k) or contexto_montagem.get(k, "")
     ) for k in ("periodo_inicio", "periodo_fim", "semana_ref"))
@@ -1516,7 +1524,11 @@ def render_pagina_conciliacao_multibase():
             except Exception:
                 xlsm_etapa_anterior = None
         if xlsm_etapa_anterior and f_xlsm_mb.getvalue() != xlsm_etapa_anterior:
-            registrar_etapa("validacao_equals", False, "O XLSM enviado não corresponde ao arquivo aprovado na Montagem de Dados.", gerar_token_execucao(f_xlsm_mb.getvalue()))
+            registrar_etapa(
+                "validacao_equals", False,
+                "O XLSM enviado não corresponde ao arquivo aprovado na Montagem de Dados.",
+                gerar_token_execucao(f_xlsm_mb.getvalue()), periodo=periodo_equals,
+            )
             st.error("O XLSM carregado não é o arquivo liberado pela página Montar Dados Adquirentes. Baixe novamente o XLSM consolidado aprovado e carregue-o aqui.")
             return
 
@@ -1974,6 +1986,7 @@ def render_pagina_conciliacao_multibase():
             etapa_equals_liberada,
             detalhe=detalhe_fluxo_equals,
             token=token_fluxo_equals,
+            periodo=periodo_equals,
         )
         try:
             from historico_central import registrar_evento_etapa, _date_iso
@@ -1998,7 +2011,7 @@ def render_pagina_conciliacao_multibase():
             st.success("✅ Validação Equals concluída em 100%. Validação de Baixa Automática está liberada.")
         elif liberar_com_justificativas:
             st.success(
-                f"✅ Validação reprocessada. A próxima página está liberada com "
+                f"✅ Validação reprocessada. A etapa está registrada com "
                 f"{len(ids_justificados_resultado)} divergência(s) justificadas e registradas."
             )
             st.caption(
@@ -2007,8 +2020,8 @@ def render_pagina_conciliacao_multibase():
             )
         else:
             st.warning(
-                "🔒 A próxima página permanece bloqueada. Corrija ou justifique todas as divergências "
-                "e, quando não houver pendências em aberto, use o botão de reprocessamento para solicitar a liberação."
+                "A Validação Equals ainda possui divergências. A navegação para as demais páginas continua disponível; "
+                "corrija ou justifique os itens e use o botão de reprocessamento para atualizar o resultado desta etapa."
             )
 
 

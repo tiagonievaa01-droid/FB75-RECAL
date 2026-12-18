@@ -687,7 +687,11 @@ def _renderizar_cards_status(status: dict[str, int], total: int) -> None:
 
 def renderizar_historico_relatorios() -> None:
     """Renderiza histórico com KPIs, status, tabela enxuta e exportação gerencial em PDF."""
-    with st.expander("Histórico dos Relatórios Semanais", expanded=False):
+    aberto_por_consulta = bool(st.session_state.get("montagem_consultar_historico", False))
+    with st.expander("Histórico dos Relatórios Semanais", expanded=aberto_por_consulta):
+        if aberto_por_consulta and st.button("Fechar consulta histórica", key="montagem_btn_fechar_historico"):
+            st.session_state["montagem_consultar_historico"] = False
+            st.rerun()
         st.markdown(
             """<style>
             .sin-hist-wrap{font-family:'Aller','Trebuchet MS','Segoe UI',sans-serif;color:#545860}

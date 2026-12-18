@@ -1,8 +1,8 @@
-"""Controle sequencial compartilhado das etapas do S.I.N. Portal CAR.
+"""Estado auditável das etapas do S.I.N. Portal CAR, separado por semana.
 
-O Supabase é a única fonte de verdade dos cadeados e do período operacional.
-Nenhuma sessão individual pode liberar uma etapa para si sem publicar o estado
-central, evitando que usuários diferentes vejam travas diferentes.
+O Supabase mantém o histórico compartilhado dos resultados por período. A navegação
+entre páginas permanece livre; as proteções de execução continuam nos motores de
+conciliação e nos botões que realizam ações operacionais.
 """
 from __future__ import annotations
 
@@ -23,16 +23,6 @@ ETAPAS_FLUXO = [
 ]
 
 _CHAVE_ESTADO = "sin_portal_car_fluxo_sequencial"
-# Etapas que compõem o fechamento sequencial. Quando todas estão concluídas,
-# a semana fica permanentemente consultável, sem reabrir cadeados ao navegar.
-_ETAPAS_FECHAMENTO_SEMANAL = (
-    "montar_dados",
-    "validacao_equals",
-    "validacao_baixa_automatica",
-    "fb75",
-    "validacao_sap",
-)
-_ETAPAS_SEM_TRAVA = {"recalendarizacao", "validacao_sap_adq"}
 _RESULTADOS_POR_ETAPA = {
     "montar_dados": ["montagem_dados_ultimo_resultado", "mb_ultimo_resultado", "validacao_baixa_auto_ultimo_resultado", "fb75_ultimo_resultado", "vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
     "validacao_equals": ["validacao_baixa_auto_ultimo_resultado", "fb75_ultimo_resultado", "vb_ultimo_resultado", "vsxadq_ultimo_resultado"],
@@ -80,7 +70,17 @@ def _estado() -> dict:
 
 
 def _periodo_selecionado() -> tuple[Any, Any] | None:
-    """Obtém exclusivamente o período global do portal, igual para todos."""
+    """Prioriza a semana escolhida para retomada nesta sessão; senão usa a semana global."""
+    retomada = st.session_state.get("sin_retomada_por_periodo")
+    if isinstance(retomada, dict):
+        inicio = _parse_data_periodo(retomada.get("periodo_inicio"))
+        fim = _parse_data_periodo(retomada.get("periodo_fim"))
+        if inicio and fim and fim >= inicio:
+            periodo = (inicio, fim)
+            st.session_state["sin_portal_car_periodo_global_cache"] = {
+                "at": time.time(), "periodo": periodo,
+            }
+            return periodo
     cache = st.session_state.get("sin_portal_car_periodo_global_cache") or {}
     agora = time.time()
     if isinstance(cache, dict) and agora - float(cache.get("at", 0)) < 1.5:
@@ -154,15 +154,20 @@ def _persistir_estado_global(etapa: str, registro: dict[str, Any], periodo: tupl
         return False
 
 
-def _marcar_etapas_pendentes_global(nomes: list[str], detalhe: str) -> None:
-    periodo = _periodo_selecionado()
+def _marcar_etapas_pendentes_global(
+    nomes: list[str], detalhe: str, periodo: tuple[Any, Any] | None = None,
+) -> None:
+    periodo = periodo or _periodo_selecionado()
     if not periodo:
         return
     for nome in nomes:
-        _persistir_estado_global(nome, {"concluida": False, "token": "", "detalhe": detalhe})
+        _persistir_estado_global(
+            nome, {"concluida": False, "token": "", "detalhe": detalhe},
+            periodo=periodo,
+        )
 
 
-def _invalidar_etapas_posteriores(etapa: str) -> None:
+def _invalidar_etapas_posteriores(etapa: str, periodo: tuple[Any, Any] | None = None) -> None:
     nomes = [nome for nome, _ in ETAPAS_FLUXO]
     if etapa not in nomes:
         return
@@ -173,7 +178,9 @@ def _invalidar_etapas_posteriores(etapa: str) -> None:
         estado.pop(nome, None)
         for chave_resultado in _RESULTADOS_POR_ETAPA.get(nome, []):
             st.session_state.pop(chave_resultado, None)
-    _marcar_etapas_pendentes_global(posteriores, f"Etapa reiniciada após nova execução de {etapa}.")
+    _marcar_etapas_pendentes_global(
+        posteriores, f"Etapa reiniciada após nova execução de {etapa}.", periodo=periodo,
+    )
     st.session_state[_CHAVE_ESTADO] = estado
     try:
         from recuperacao_execucao import salvar_fluxo_persistente
@@ -208,32 +215,41 @@ def registrar_etapa(
     etapa: str, concluida: bool, detalhe: str = "", token: str | None = None,
     periodo: tuple[Any, Any] | None = None,
 ) -> None:
-    """Registra conclusão; qualquer nova execução ou falha bloqueia as sucessoras."""
+    """Registra o estado auditável da etapa para o período informado, sem bloquear navegação."""
     nomes = [nome for nome, _ in ETAPAS_FLUXO]
     if etapa not in nomes:
         raise ValueError(f"Etapa desconhecida no fluxo: {etapa}")
 
     estado = _estado()
     periodo_alvo = periodo or _periodo_selecionado()
+    anterior_global: dict[str, Any] = {}
+    estado_compartilhado_disponivel = False
     if periodo_alvo:
         try:
-            from historico_central import salvar_periodo_ativo_global
-            salvar_periodo_ativo_global(
-                data_inicio=periodo_alvo[0], data_fim=periodo_alvo[1],
-                usuario=str(st.session_state.get("usuario_logado", "")),
-            )
-            st.session_state.pop("sin_portal_car_fluxo_global_cache", None)
-            st.session_state.pop("sin_portal_car_periodo_global_cache", None)
-        except Exception as exc:
-            st.session_state["sin_portal_car_periodo_global_erro"] = str(exc)
-    anterior_global = _registro_etapa_atual(etapa)
-    anterior_local = estado.get(etapa, {}) if isinstance(estado.get(etapa), dict) else {}
-    anterior = anterior_global if isinstance(anterior_global, dict) and anterior_global else anterior_local
+            compartilhado_periodo, estado_compartilhado_disponivel = _estado_compartilhado(periodo_alvo)
+            anterior_global = compartilhado_periodo.get(etapa, {}) if isinstance(compartilhado_periodo, dict) else {}
+        except Exception:
+            anterior_global = {}
+    # O estado local só pode ser reaproveitado quando a operação pertence ao
+    # período atualmente ativo. Para uma semana histórica, a sessão pode conter
+    # resultados de outra semana e não deve invalidá-los por engano.
+    periodo_ativo = _periodo_selecionado()
+    mesmo_periodo_ativo = bool(
+        periodo_alvo and periodo_ativo
+        and periodo_alvo[0] == periodo_ativo[0]
+        and periodo_alvo[1] == periodo_ativo[1]
+    )
+    anterior_local = estado.get(etapa, {}) if mesmo_periodo_ativo and isinstance(estado.get(etapa), dict) else {}
+    anterior = (
+        anterior_global if isinstance(anterior_global, dict) and anterior_global
+        else (anterior_local if mesmo_periodo_ativo and not estado_compartilhado_disponivel else {})
+    )
     token_novo = str(token or anterior.get("token") or "")
     token_mudou = bool(anterior.get("token") and token_novo and anterior.get("token") != token_novo)
 
-    if token_mudou or not concluida:
-        _invalidar_etapas_posteriores(etapa)
+    transicao_para_pendente = bool(anterior.get("concluida")) and not bool(concluida)
+    if token_mudou or transicao_para_pendente:
+        _invalidar_etapas_posteriores(etapa, periodo=periodo_alvo)
         estado = _estado()
 
     novo_registro = {
@@ -324,77 +340,29 @@ def etapa_concluida(etapa: str) -> bool:
     return bool(registro.get("concluida")) if isinstance(registro, dict) else False
 
 
-def _semana_com_fechamento_concluido(estados_globais: dict[str, dict[str, Any]]) -> bool:
-    """Identifica semana já fechada nas cinco etapas sequenciais obrigatórias."""
-    return all(
-        bool((estados_globais.get(nome) or {}).get("concluida"))
-        for nome in _ETAPAS_FECHAMENTO_SEMANAL
-    )
-
-
 def etapa_liberada(etapa: str) -> bool:
-    nomes = [nome for nome, _ in ETAPAS_FLUXO]
-    if etapa not in nomes:
-        return False
-    # Estas duas páginas são de consulta/tratamento complementar e nunca entram
-    # na cadeia de cadeados. Seu check verde continua condicionado à conclusão.
-    if etapa in _ETAPAS_SEM_TRAVA:
-        return True
-    indice = nomes.index(etapa)
-    if indice == 0:
-        return True
-    estados_globais, disponivel = _estado_compartilhado()
-    # Falha fechada: sem leitura central não pode haver liberação individual.
-    if not disponivel:
-        return False
-    # Semana totalmente fechada permanece aberta para consulta/revisão em todas
-    # as etapas; selecionar uma semana sem fechamento volta a aplicar a sequência.
-    if _semana_com_fechamento_concluido(estados_globais):
-        return True
-    return all(
-        bool((estados_globais.get(nome) or {}).get("concluida", False))
-        for nome in nomes[:indice]
-    )
+    """Mantém todas as páginas acessíveis; o histórico continua sinalizando conclusão.
+
+    O fluxo sequencial passa a ser orientativo/auditável, não um bloqueio de navegação.
+    A validação de cada operação continua sob responsabilidade do botão e do motor
+    específico da página, sem impedir a consulta de semanas já encerradas.
+    """
+    return any(nome == etapa for nome, _ in ETAPAS_FLUXO)
+
 
 def titulo_menu_fluxo(etapa: str, titulo: str) -> str:
-    """Exibe concluído, liberado ou cadeado no menu conforme o fluxo atual."""
+    """Exibe check quando existe conclusão persistida; nunca coloca cadeado."""
     registro = _registro_etapa_atual(etapa)
-    if etapa in {"recalendarizacao", "validacao_sap_adq"}:
-        if etapa_concluida(etapa):
-            return f"✅ {titulo}"
-        return titulo if etapa_liberada(etapa) else f"🔒 {titulo}"
     if bool(registro.get("concluida")):
         return f"✅ {titulo}"
-    return titulo if etapa_liberada(etapa) else f"🔒 {titulo}"
+    return titulo
 
 
 def exigir_etapa(etapa: str) -> None:
-    """Bloqueia a página antes de mostrar uploads/ações, se faltarem etapas."""
-    if etapa_liberada(etapa):
-        return
-    _, estado_global_disponivel = _estado_compartilhado()
-    if not estado_global_disponivel and etapa != ETAPAS_FLUXO[0][0]:
-        st.error("O controle compartilhado do portal não pôde ser consultado no Supabase. Para impedir liberações diferentes entre usuários, esta etapa permanece bloqueada até a conexão e as tabelas de sincronização serem confirmadas.")
-        st.caption("Verifique se foi executado o SQL de sincronização compartilhada e se SUPABASE_SERVICE_ROLE_KEY está configurada nos Secrets do Streamlit.")
-        st.stop()
-    nomes = [nome for nome, _ in ETAPAS_FLUXO]
-    indice = nomes.index(etapa)
-    estados_globais, disponivel = _estado_compartilhado()
-    estado = _estado()
-    mapa_estado = estados_globais if disponivel else {}
-    pendentes = [
-        rotulo for nome, rotulo in ETAPAS_FLUXO[:indice]
-        if not bool(mapa_estado.get(nome, {}).get("concluida"))
-    ]
-    if etapa in {"recalendarizacao", "validacao_sap_adq"}:
-        st.warning("🔒 Esta página e a Validação SAP x ADQ são liberadas em conjunto quando houver ao menos uma baixa confirmada no período selecionado.")
-        st.info("Confirmações aceitas: Baixa Automática registrada no XLSM pós-FBL5N ou Crédito Manual/Internacional após auditoria do log e conferência exata na FBL3N.")
-        st.caption("Validação prévia FB75, justificativas e downloads do VBScript não contam como baixa confirmada.")
-        st.stop()
-    st.warning("🔒 Esta página está bloqueada. Conclua a etapa anterior com 100% de conciliação e sem divergências pendentes para liberar o próximo passo.")
-    st.info("Etapa(s) que ainda precisa(m) ser concluída(s): " + " → ".join(pendentes))
-    st.caption("O bloqueio impede uploads, reprocessamentos e downloads desta etapa até a conclusão do fluxo anterior.")
-    st.stop()
+    """Compatibilidade: páginas antigas chamam esta função, agora sem bloquear."""
+    if not any(nome == etapa for nome, _ in ETAPAS_FLUXO):
+        raise ValueError(f"Etapa desconhecida no fluxo: {etapa}")
+    return
 
 
 def confirmar_recalendarizacao() -> None:
