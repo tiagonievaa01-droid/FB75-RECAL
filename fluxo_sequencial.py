@@ -365,24 +365,37 @@ def exigir_etapa(etapa: str) -> None:
     return
 
 
-def confirmar_recalendarizacao(periodo: tuple[Any, Any] | None = None) -> None:
-    """Marca a etapa no período da página, sem herdar semana global desatualizada."""
+def confirmar_recalendarizacao(periodo: tuple[Any, Any] | None = None) -> bool:
+    """Grava primeiro o evento central e só então confirma o estado do fluxo.
+
+    registrar_etapa pode provocar st.rerun(); por isso, o evento auditável deve
+    ser persistido antes dessa chamada, caso contrário a execução pode ser
+    interrompida antes de registrar recalendarizacao_confirmada.
+    """
     token = gerar_token_execucao("recalendarizacao-confirmada", len(st.session_state))
     periodo_alvo = periodo or _periodo_selecionado()
+    if not periodo_alvo:
+        st.session_state["historico_central_erro_recalendarizacao"] = (
+            "Período semanal não identificado. A Recalendarização não foi confirmada."
+        )
+        return False
+
+    try:
+        from historico_central import registrar_evento_etapa
+        registrar_evento_etapa(
+            etapa="recalendarizacao", evento="recalendarizacao_confirmada",
+            status="confirmada_pelo_operador", data_inicio=periodo_alvo[0], data_fim=periodo_alvo[1],
+            run_token=token, usuario=str(st.session_state.get("usuario_logado", "")),
+            detalhe="Conclusão da recalendarização confirmada explicitamente pelo operador.",
+        )
+    except Exception as exc:
+        st.session_state["historico_central_erro_recalendarizacao"] = str(exc)
+        return False
+
+    st.session_state.pop("historico_central_erro_recalendarizacao", None)
     registrar_etapa(
         "recalendarizacao", True,
         detalhe="Conclusão confirmada pelo operador no módulo de recalendarização.",
         token=token, periodo=periodo_alvo,
     )
-    periodo = periodo_alvo
-    if periodo:
-        try:
-            from historico_central import registrar_evento_etapa
-            registrar_evento_etapa(
-                etapa="recalendarizacao", evento="recalendarizacao_confirmada",
-                status="confirmada_pelo_operador", data_inicio=periodo[0], data_fim=periodo[1],
-                run_token=token, usuario=str(st.session_state.get("usuario_logado", "")),
-                detalhe="Conclusão da recalendarização confirmada explicitamente pelo operador.",
-            )
-        except Exception as exc:
-            st.session_state["historico_central_erro_recalendarizacao"] = str(exc)
+    return True

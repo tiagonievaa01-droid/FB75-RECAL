@@ -107,6 +107,17 @@ def _ultimo_evento(eventos: list[dict[str, Any]], evento_nome: str, etapa: str |
     return _ordenar_eventos(candidatos)[-1] if candidatos else None
 
 
+def _ultimo_evento_opcoes(
+    eventos: list[dict[str, Any]], opcoes: tuple[tuple[str, str], ...],
+) -> dict[str, Any] | None:
+    """Retorna o evento mais recente entre nomes/etapas equivalentes e auditáveis."""
+    candidatos = [
+        e for e in eventos
+        if (str(e.get("etapa") or ""), str(e.get("evento") or "")) in opcoes
+    ]
+    return _ordenar_eventos(candidatos)[-1] if candidatos else None
+
+
 def consultar_assinaturas_semanais(
     data_inicio: dt.date, data_fim: dt.date,
     eventos: list[dict[str, Any]] | None = None,
@@ -145,9 +156,14 @@ def proxima_etapa_semana(eventos: list[dict[str, Any]]) -> tuple[str, str]:
     montagem = _ultimo_evento(eventos, "montagem_concluida_snapshot", "montar_dados")
     equals = _ultimo_evento(eventos, "resultado_validacao_equals", "validacao_equals")
     baixa = _ultimo_evento(eventos, "resultado_validacao_fbl5n", "validacao_baixa_automatica")
-    fb75 = _ultimo_evento(eventos, "validacao_pre_lancamento_fb75", "fb75")
+    # Só a auditoria pós-execução comprova o lançamento FB75; a pré-validação
+    # isolada não representa documento SAP criado.
+    fb75 = _ultimo_evento_opcoes(eventos, (("fb75_auditoria", "baixa_manual_confirmada"),))
     check = _ultimo_evento(eventos, "check_baixas_sap_concluido", "validacao_sap")
-    recalendarizacao = _ultimo_evento(eventos, "recalendarizacao_confirmada", "recalendarizacao")
+    recalendarizacao = _ultimo_evento_opcoes(eventos, (
+        ("recalendarizacao", "recalendarizacao_confirmada"),
+        ("recalendarizacao", "recalendarizacao_recuperada_lote_certificado"),
+    ))
     adq = _ultimo_evento(eventos, "resultado_validacao_sap_adq", "validacao_sap_adq")
 
     if not montagem or montagem.get("status") != "snapshot_registrado":
@@ -157,14 +173,16 @@ def proxima_etapa_semana(eventos: list[dict[str, Any]]) -> tuple[str, str]:
     baixa_dados = baixa.get("dados") if baixa and isinstance(baixa.get("dados"), dict) else {}
     if not baixa or baixa.get("status") != "baixa_automatica_confirmada" or not bool(baixa_dados.get("baixa_100")):
         return "validacao_baixa_automatica", "Validação de Baixa Automática (FBL5N)"
-    if not fb75 or fb75.get("status") != "validado_para_execucao":
+    dados_fb75 = fb75.get("dados") if fb75 and isinstance(fb75.get("dados"), dict) else {}
+    if not fb75 or fb75.get("status") != "baixa_manual_confirmada" or int(dados_fb75.get("alteradas") or 0) <= 0:
         return "fb75", "Lançamento SAP (FB75)"
     if not check or check.get("status") != "conciliado_100":
         return "validacao_sap", "Check das Baixas SAP (FBL3N + FBL5N)"
     fechamento = _ultimo_evento(eventos, EVENTO_FECHAMENTO_SEMANAL, "validacao_sap")
     if not fechamento or fechamento.get("status") != "fechamento_concluido":
         return "validacao_sap", "Check das Baixas SAP — concluir fechamento semanal"
-    if not recalendarizacao or recalendarizacao.get("status") != "confirmada_pelo_operador":
+    recal_status = str(recalendarizacao.get("status") or "") if recalendarizacao else ""
+    if not recalendarizacao or recal_status not in {"confirmada_pelo_operador", "reconhecida_por_lote_certificado"}:
         return "recalendarizacao", "Recalendarização"
     if not adq or adq.get("status") != "conciliado_100":
         return "validacao_sap_adq", "Validação SAP x ADQ"
@@ -269,7 +287,10 @@ def avaliar_fechamento_semanal(data_inicio: dt.date, data_fim: dt.date) -> dict[
     eventos = consultar_eventos_semana(data_inicio, data_fim)
     fechamento = _ultimo_evento(eventos, EVENTO_FECHAMENTO_SEMANAL, "validacao_sap")
     check = _ultimo_evento(eventos, "check_baixas_sap_concluido", "validacao_sap")
-    recalendarizacao = _ultimo_evento(eventos, "recalendarizacao_confirmada", "recalendarizacao")
+    recalendarizacao = _ultimo_evento_opcoes(eventos, (
+        ("recalendarizacao", "recalendarizacao_confirmada"),
+        ("recalendarizacao", "recalendarizacao_recuperada_lote_certificado"),
+    ))
     adq = _ultimo_evento(eventos, "resultado_validacao_sap_adq", "validacao_sap_adq")
     assinaturas = consultar_assinaturas_semanais(data_inicio, data_fim, eventos)
     resumo = resumo_financeiro_semana(data_inicio, data_fim)
@@ -277,7 +298,10 @@ def avaliar_fechamento_semanal(data_inicio: dt.date, data_fim: dt.date) -> dict[
     dados_excecao = excecao.get("dados") if excecao and isinstance(excecao.get("dados"), dict) else {}
     fechamento_ok = bool(fechamento and fechamento.get("status") == "fechamento_concluido")
     check_ok = bool(check and (check.get("status") == "conciliado_100" or (excecao and check.get("status") == "excecao_historica_reconhecida")))
-    recalendarizacao_ok = bool(recalendarizacao and recalendarizacao.get("status") == "confirmada_pelo_operador")
+    recalendarizacao_ok = bool(
+        recalendarizacao
+        and recalendarizacao.get("status") in {"confirmada_pelo_operador", "reconhecida_por_lote_certificado"}
+    )
     adq_ok = bool(adq and (adq.get("status") == "conciliado_100" or (excecao and adq.get("status") == "excecao_historica_reconhecida")))
     if excecao:
         # A exceção libera assinatura com ressalvas; ela NÃO converte divergências em 100%.

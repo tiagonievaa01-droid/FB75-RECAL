@@ -157,13 +157,17 @@ def consultar_estado_etapas_periodo(data_inicio: dt.date, data_fim: dt.date) -> 
 
 
 _MAPA_EVENTOS_FLUXO = {
-    "montar_dados": ("montar_dados", "montagem_concluida_snapshot"),
-    "validacao_equals": ("validacao_equals", "resultado_validacao_equals"),
-    "validacao_baixa_automatica": ("validacao_baixa_automatica", "resultado_validacao_fbl5n"),
-    "fb75": ("fb75", "validacao_pre_lancamento_fb75"),
-    "validacao_sap": ("validacao_sap", "check_baixas_sap_concluido"),
-    "recalendarizacao": ("recalendarizacao", "recalendarizacao_confirmada"),
-    "validacao_sap_adq": ("validacao_sap_adq", "resultado_validacao_sap_adq"),
+    "montar_dados": (("montar_dados", "montagem_concluida_snapshot"),),
+    "validacao_equals": (("validacao_equals", "resultado_validacao_equals"),),
+    "validacao_baixa_automatica": (("validacao_baixa_automatica", "resultado_validacao_fbl5n"),),
+    # Somente a auditoria pós-execução confirma FB75. A pré-validação não é lançamento SAP.
+    "fb75": (("fb75_auditoria", "baixa_manual_confirmada"),),
+    "validacao_sap": (("validacao_sap", "check_baixas_sap_concluido"),),
+    "recalendarizacao": (
+        ("recalendarizacao", "recalendarizacao_confirmada"),
+        ("recalendarizacao", "recalendarizacao_recuperada_lote_certificado"),
+    ),
+    "validacao_sap_adq": (("validacao_sap_adq", "resultado_validacao_sap_adq"),),
 }
 
 
@@ -181,10 +185,18 @@ def _evento_confirma_etapa(nome_etapa: str, evento: dict[str, Any]) -> bool:
     if nome_etapa == "validacao_baixa_automatica":
         return status == "baixa_automatica_confirmada" and bool(dados.get("baixa_100"))
     if nome_etapa == "fb75":
-        return status == "validado_para_execucao"
+        # A pré-validação FB75 só libera a execução; a confirmação real vem da auditoria.
+        return (
+            str(evento.get("etapa") or "") == "fb75_auditoria"
+            and status == "baixa_manual_confirmada"
+            and _inteiro_recal(dados.get("alteradas")) is not None
+            and _inteiro_recal(dados.get("alteradas")) > 0
+        )
     if nome_etapa == "validacao_sap":
         return status == "conciliado_100"
     if nome_etapa == "recalendarizacao":
+        if evento.get("evento") == "recalendarizacao_recuperada_lote_certificado":
+            return status == "reconhecida_por_lote_certificado" and bool(dados.get("lote_id"))
         return status == "confirmada_pelo_operador"
     if nome_etapa == "validacao_sap_adq":
         return status == "conciliado_100"
@@ -225,12 +237,16 @@ def sincronizar_estado_fluxo_com_eventos(
     for item in eventos:
         etapa_evento = str(item.get("etapa") or "")
         evento_nome = str(item.get("evento") or "")
-        for nome, (etapa_esperada, evento_esperado) in _MAPA_EVENTOS_FLUXO.items():
-            if nome not in ausentes or etapa_evento != etapa_esperada or evento_nome != evento_esperado:
+        for nome, especificacoes in _MAPA_EVENTOS_FLUXO.items():
+            if nome not in ausentes:
                 continue
-            # consultar_eventos_periodo entrega em ordem ascendente; a última
-            # ocorrência do evento governa a reconstrução da etapa ausente.
-            por_etapa[nome] = item
+            if (etapa_evento, evento_nome) not in especificacoes:
+                continue
+            # A consulta é cronológica; a ocorrência mais recente de qualquer
+            # evento reconhecido para a etapa governa a reconstrução.
+            anterior = por_etapa.get(nome)
+            if anterior is None or _instante_evento_fluxo(item) >= _instante_evento_fluxo(anterior):
+                por_etapa[nome] = item
 
     ordem = list(_MAPA_EVENTOS_FLUXO)
     for nome, evento in por_etapa.items():
@@ -291,6 +307,522 @@ def _recal_lista_docs(id_lote: str, colecao: str) -> list[dict[str, Any]]:
         "colecao": f"eq.{colecao}", "order": "documento_id.asc", "limit": "20000",
     })
     return [{"id": str(r.get("documento_id", "")), "data": r.get("dados") or {}} for r in rows]
+
+
+def _decimal_recal_centavos(valor: Any) -> int | None:
+    """Converte valores de lote/transação para centavos sem tolerância financeira."""
+    if valor is None or isinstance(valor, bool):
+        return None
+    bruto = str(valor).strip().replace("R$", "").replace(" ", "")
+    if not bruto:
+        return None
+    if "," in bruto and "." in bruto:
+        if bruto.rfind(",") > bruto.rfind("."):
+            bruto = bruto.replace(".", "").replace(",", ".")
+        else:
+            bruto = bruto.replace(",", "")
+    elif "," in bruto:
+        bruto = bruto.replace(",", ".")
+    try:
+        decimal = Decimal(bruto).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return int(decimal * 100)
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _inteiro_recal(valor: Any) -> int | None:
+    if valor is None:
+        return None
+    try:
+        numero = Decimal(str(valor).strip().replace(",", "."))
+        if numero != numero.to_integral_value():
+            return None
+        return int(numero)
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _linhas_lote_recal(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expande os documentos da coleção `linhas` sem alterar o armazenamento."""
+    linhas: list[dict[str, Any]] = []
+    for documento in docs:
+        dados = documento.get("data") or {}
+        if not isinstance(dados, dict):
+            continue
+        rows = dados.get("rows")
+        if isinstance(rows, list):
+            linhas.extend(row for row in rows if isinstance(row, dict))
+        elif any(chave in dados for chave in ("rf", "d", "t", "v")):
+            linhas.append(dados)
+    return linhas
+
+
+def validar_lote_recalendarizacao_certificado(
+    data_inicio: dt.date, data_fim: dt.date, *, limite_lotes: int = 100,
+) -> dict[str, Any]:
+    """Localiza e valida um lote certificado já existente para uma semana.
+
+    A associação do lote ao período não depende de um campo de período no lote
+    (essa informação não existe no esquema atual). Ela é comprovada relacionando
+    cada pedido do lote à transação da mesma adquirente no período informado,
+    conferindo unicidade, número de parcelas e soma exata em centavos.
+
+    A função é somente leitura. Não grava, reaplica ou altera documentos/lotes.
+    """
+    if not isinstance(data_inicio, dt.date) or not isinstance(data_fim, dt.date) or data_fim < data_inicio:
+        raise ValueError("Período inválido para validar a Recalendarização.")
+
+    transacoes = consultar_transacoes_periodo(data_inicio, data_fim, limite=50000)
+    if not transacoes:
+        return {"validado": False, "motivo": "Nenhuma transação histórica foi encontrada para o período informado."}
+
+    transacoes_por_chave: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for transacao in transacoes:
+        payload = transacao.get("payload") or {}
+        if not isinstance(payload, dict):
+            continue
+        adquirente = _normalizar_texto(payload.get("ADQUIRENTE") or transacao.get("adquirente"))
+        pedido = _normalizar_texto(payload.get("PEDIDOS") or transacao.get("pedido"))
+        if not adquirente or not pedido:
+            continue
+        transacoes_por_chave.setdefault((adquirente, pedido), []).append(transacao)
+
+    lotes = _rest_get_local(TABELA_RECAL_LOTES, {
+        "select": "id,dados,criado_em,atualizado_em,criado_por",
+        "order": "criado_em.desc", "limit": str(max(1, min(int(limite_lotes), 500))),
+    })
+    aprovados: list[dict[str, Any]] = []
+    candidatos_certificados = 0
+
+    for cabecalho in lotes:
+        lote_id = str(cabecalho.get("id") or "").strip()
+        dados_lote = cabecalho.get("dados") or {}
+        if not lote_id or not isinstance(dados_lote, dict):
+            continue
+        if _normalizar_texto(dados_lote.get("status")) != "CERTIFICADO":
+            continue
+        candidatos_certificados += 1
+
+        docs = _recal_lista_docs(lote_id, "linhas")
+        linhas = _linhas_lote_recal(docs)
+        conf = dados_lote.get("conf") if isinstance(dados_lote.get("conf"), dict) else {}
+        grupos = dados_lote.get("C") if isinstance(dados_lote.get("C"), list) else []
+        erros = conf.get("erros") if isinstance(conf.get("erros"), list) else []
+        reaplicar = conf.get("reaplicar") if isinstance(conf.get("reaplicar"), list) else []
+        manual = dados_lote.get("manual") if isinstance(dados_lote.get("manual"), list) else []
+
+        # A certificação precisa cobrir exatamente todos os documentos guardados.
+        if not linhas or not grupos:
+            continue
+        qtd_linhas = len(linhas)
+        if _inteiro_recal(conf.get("ok")) != qtd_linhas:
+            continue
+        if any(_inteiro_recal(conf.get(campo)) != 0 for campo in ("faltando", "diferentes", "naoAlteradas")):
+            continue
+        if erros or reaplicar or manual:
+            continue
+        if _inteiro_recal(dados_lote.get("feitos")) != len(grupos):
+            continue
+
+        documentos_sap: list[str] = []
+        grupos_lote: dict[str, dict[str, Any]] = {}
+        pedidos_lote: dict[tuple[str, str], dict[str, Any]] = {}
+        estrutura_ok = True
+        for linha in linhas:
+            adquirente = _normalizar_texto(linha.get("t"))
+            pedido = _normalizar_texto(linha.get("rf"))
+            documento = _normalizar_texto(linha.get("d"))
+            valor_centavos = _decimal_recal_centavos(linha.get("v"))
+            if not adquirente or not pedido or not documento or valor_centavos is None:
+                estrutura_ok = False
+                break
+            documentos_sap.append(documento)
+            chave = (adquirente, pedido)
+            grupo = pedidos_lote.setdefault(chave, {"linhas": 0, "valor_centavos": 0, "documentos": []})
+            grupo["linhas"] += 1
+            grupo["valor_centavos"] += valor_centavos
+            grupo["documentos"].append(documento)
+            resumo_adq = grupos_lote.setdefault(adquirente, {"linhas": 0, "valor_centavos": 0, "pedidos": set(), "documentos": []})
+            resumo_adq["linhas"] += 1
+            resumo_adq["valor_centavos"] += valor_centavos
+            resumo_adq["pedidos"].add(pedido)
+            resumo_adq["documentos"].append(documento)
+        if not estrutura_ok or len(set(documentos_sap)) != qtd_linhas:
+            continue
+
+        # Confere também os totais gravados nos grupos C1/C2/C3 do próprio lote.
+        grupos_certificados: dict[str, dict[str, Any]] = {}
+        for grupo in grupos:
+            if not isinstance(grupo, dict):
+                estrutura_ok = False
+                break
+            adquirente = _normalizar_texto(grupo.get("adq"))
+            if not adquirente or adquirente in grupos_certificados:
+                estrutura_ok = False
+                break
+            grupos_certificados[adquirente] = grupo
+        if not estrutura_ok or set(grupos_certificados) != set(grupos_lote):
+            continue
+        for adquirente, resumo in grupos_lote.items():
+            grupo_certificado = grupos_certificados[adquirente]
+            docs_grupo = grupo_certificado.get("docs") if isinstance(grupo_certificado.get("docs"), list) else []
+            valor_grupo = _decimal_recal_centavos(grupo_certificado.get("valor"))
+            docs_lote_grupo = {str(x).strip() for x in resumo["documentos"]}
+            docs_certificados_grupo = {str(x).strip() for x in docs_grupo}
+            if (
+                _inteiro_recal(grupo_certificado.get("linhas")) != resumo["linhas"]
+                or len(docs_grupo) != resumo["linhas"]
+                or len(docs_certificados_grupo) != len(docs_grupo)
+                or docs_certificados_grupo != docs_lote_grupo
+                or valor_grupo != resumo["valor_centavos"]
+            ):
+                estrutura_ok = False
+                break
+        if not estrutura_ok:
+            continue
+
+        divergencias: list[str] = []
+        for (adquirente, pedido), resumo in pedidos_lote.items():
+            correspondentes = transacoes_por_chave.get((adquirente, pedido), [])
+            if len(correspondentes) != 1:
+                divergencias.append(f"Pedido {pedido}: {len(correspondentes)} transação(ões) correspondente(s).")
+                continue
+            payload = correspondentes[0].get("payload") or {}
+            if not isinstance(payload, dict):
+                divergencias.append(f"Pedido {pedido}: payload da transação inválido.")
+                continue
+            valor_transacao = _decimal_recal_centavos(payload.get("VALOR"))
+            parcelas = _inteiro_recal(payload.get("PARCELAS"))
+            if parcelas != resumo["linhas"]:
+                divergencias.append(
+                    f"Pedido {pedido}: {resumo['linhas']} linha(s) no lote versus {parcelas!r} parcela(s) na transação."
+                )
+            if valor_transacao != resumo["valor_centavos"]:
+                divergencias.append(
+                    f"Pedido {pedido}: valor do lote {resumo['valor_centavos']} centavos versus transação {valor_transacao!r}."
+                )
+
+        if divergencias:
+            continue
+
+        total_centavos = sum(item["valor_centavos"] for item in pedidos_lote.values())
+        resumo_lote = dados_lote.get("resumo") if isinstance(dados_lote.get("resumo"), dict) else {}
+        valor_resumo = _decimal_recal_centavos(resumo_lote.get("valor"))
+        linhas_resumo = _inteiro_recal(resumo_lote.get("linhas"))
+        vendas_resumo = _inteiro_recal(resumo_lote.get("vendas"))
+        resumo_inconsistente = (
+            valor_resumo != total_centavos
+            or linhas_resumo != qtd_linhas
+            or vendas_resumo != len(pedidos_lote)
+        )
+        aprovados.append({
+            "validado": True,
+            "lote_id": lote_id,
+            "status": "certificado",
+            "criado_em": cabecalho.get("criado_em") or dados_lote.get("criadoEm"),
+            "atualizado_em": cabecalho.get("atualizado_em"),
+            "criado_por": cabecalho.get("criado_por") or dados_lote.get("criadoPor"),
+            "ultimo": dados_lote.get("ultimo") if isinstance(dados_lote.get("ultimo"), dict) else {},
+            "periodo_inicio": data_inicio.isoformat(),
+            "periodo_fim": data_fim.isoformat(),
+            "quantidade_pedidos": len(pedidos_lote),
+            "quantidade_linhas": qtd_linhas,
+            "quantidade_documentos_unicos": len(set(documentos_sap)),
+            "valor_total_centavos": total_centavos,
+            "valor_total": float(Decimal(total_centavos) / Decimal(100)),
+            "adquirentes": {
+                nome: {
+                    "pedidos": len(item["pedidos"]),
+                    "linhas": item["linhas"],
+                    "valor_centavos": item["valor_centavos"],
+                    "valor": float(Decimal(item["valor_centavos"]) / Decimal(100)),
+                }
+                for nome, item in grupos_lote.items()
+            },
+            "conferencias": {
+                "status_certificado": True,
+                "confirmacoes": _inteiro_recal(conf.get("ok")) or 0,
+                "faltando": _inteiro_recal(conf.get("faltando")) or 0,
+                "diferentes": _inteiro_recal(conf.get("diferentes")) or 0,
+                "nao_alteradas": _inteiro_recal(conf.get("naoAlteradas")) or 0,
+                "erros": 0,
+                "pedidos_com_transacao_unica": len(pedidos_lote),
+                "pedidos_com_parcelas_conferentes": len(pedidos_lote),
+                "pedidos_com_valores_conferentes": len(pedidos_lote),
+                "documentos_unicos": len(set(documentos_sap)),
+            },
+            "resumo_original_inconsistente": bool(resumo_inconsistente),
+            "resumo_original": {
+                "valor_centavos": valor_resumo,
+                "linhas": linhas_resumo,
+                "vendas": vendas_resumo,
+            },
+        })
+
+    if len(aprovados) == 1:
+        return aprovados[0]
+    if len(aprovados) > 1:
+        return {
+            "validado": False,
+            "motivo": "Mais de um lote certificado corresponde integralmente às transações deste período. A recuperação automática foi bloqueada por ambiguidade.",
+            "lotes_candidatos": [item["lote_id"] for item in aprovados],
+        }
+    return {
+        "validado": False,
+        "motivo": (
+            "Nenhum lote certificado passou em todas as verificações para este período."
+            if candidatos_certificados else
+            "Não há lotes certificados disponíveis no histórico compartilhado."
+        ),
+        "lotes_certificados_analisados": candidatos_certificados,
+    }
+
+
+
+def validar_etapas_concluidas_semana(
+    data_inicio: dt.date, data_fim: dt.date,
+) -> dict[str, Any]:
+    """Valida evidências preexistentes para restaurar apenas FB75, Check SAP e Recal.
+
+    É somente leitura. Não reexecuta motores, não altera transações, documentos SAP
+    ou lotes. A recuperação só é liberada se os eventos de auditoria/fechamento e
+    o lote certificado passarem pelas conferências estruturais e financeiras.
+    """
+    if not isinstance(data_inicio, dt.date) or not isinstance(data_fim, dt.date) or data_fim < data_inicio:
+        raise ValueError("Período inválido para recuperação das etapas concluídas.")
+
+    eventos = consultar_eventos_periodo(data_inicio, data_fim, limite=5000)
+
+    def ultimo(etapa: str, evento: str, status: str | None = None) -> dict[str, Any] | None:
+        candidatos = [
+            item for item in eventos
+            if item.get("etapa") == etapa
+            and item.get("evento") == evento
+            and (status is None or str(item.get("status") or "").lower() == status)
+        ]
+        return max(candidatos, key=lambda x: str(x.get("criado_em") or "")) if candidatos else None
+
+    fb75 = ultimo("fb75_auditoria", "baixa_manual_confirmada", "baixa_manual_confirmada")
+    if not fb75:
+        return {"validado": False, "motivo": "Não existe auditoria FB75 pós-execução confirmando os créditos manuais."}
+    dados_fb75 = fb75.get("dados") if isinstance(fb75.get("dados"), dict) else {}
+    alteradas = _inteiro_recal(dados_fb75.get("alteradas")) or 0
+    credito_manual = _inteiro_recal(dados_fb75.get("credito_manual")) or 0
+    if alteradas <= 0 or credito_manual != alteradas or not str(fb75.get("run_token") or "").strip():
+        return {"validado": False, "motivo": "A auditoria FB75 não comprova integralmente as linhas manuais atualizadas."}
+
+    check = ultimo("validacao_sap", "check_baixas_sap_concluido", "conciliado_100")
+    if not check:
+        return {"validado": False, "motivo": "Não existe evento do Check das Baixas SAP com status conciliado_100."}
+    if not str(check.get("run_token") or "").strip():
+        return {"validado": False, "motivo": "O evento do Check SAP não contém token de execução auditável."}
+    if str(check.get("criado_em") or "") < str(fb75.get("criado_em") or ""):
+        return {"validado": False, "motivo": "O Check SAP é anterior à auditoria FB75; não é possível comprovar que inclui os lançamentos manuais."}
+    dados_check = check.get("dados") if isinstance(check.get("dados"), dict) else {}
+    totais = dados_check.get("totais") if isinstance(dados_check.get("totais"), dict) else {}
+    def numero(campo: str) -> Decimal | None:
+        bruto = totais.get(campo)
+        if bruto is None:
+            return None
+        try:
+            return Decimal(str(bruto)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        except Exception:
+            return None
+    chaves_financeiras = ("val_3n", "val_5n", "val_adq", "val_sap")
+    if any(numero(campo) is None for campo in chaves_financeiras):
+        return {"validado": False, "motivo": "O evento do Check SAP não contém todos os totais financeiros necessários."}
+    total_sap = numero("val_3n") + numero("val_5n")
+    if (
+        total_sap != numero("val_sap")
+        or numero("val_sap") != numero("val_adq")
+        or _inteiro_recal(totais.get("dif_sap_adq")) != 0
+        or _inteiro_recal(dados_check.get("divergencias")) != 0
+        or _inteiro_recal(totais.get("auth_adq")) != _inteiro_recal(totais.get("auth_sap"))
+        or _inteiro_recal(totais.get("auth_3n")) is None
+        or _inteiro_recal(totais.get("auth_5n")) is None
+        or _inteiro_recal(totais.get("auth_3n")) + _inteiro_recal(totais.get("auth_5n")) != _inteiro_recal(totais.get("auth_sap"))
+        or _inteiro_recal(totais.get("parc_adq")) != _inteiro_recal(totais.get("parc_sap"))
+        or _inteiro_recal(totais.get("parc_3n")) is None
+        or _inteiro_recal(totais.get("parc_5n")) is None
+        or _inteiro_recal(totais.get("parc_3n")) + _inteiro_recal(totais.get("parc_5n")) != _inteiro_recal(totais.get("parc_sap"))
+    ):
+        return {"validado": False, "motivo": "Os totais ou as quantidades registradas no Check SAP não comprovam conciliação integral."}
+
+    fechamento = ultimo("validacao_sap", "fechamento_semanal_check", "fechamento_concluido")
+    if not fechamento:
+        return {"validado": False, "motivo": "O evento de fechamento semanal concluído não foi encontrado."}
+    if str(fechamento.get("criado_em") or "") < str(check.get("criado_em") or ""):
+        return {"validado": False, "motivo": "O fechamento semanal é anterior ao Check SAP conciliado; recuperação bloqueada."}
+
+    lote = validar_lote_recalendarizacao_certificado(data_inicio, data_fim)
+    if not lote.get("validado"):
+        return {"validado": False, "motivo": lote.get("motivo") or "O lote certificado não passou na conferência integral."}
+    if (
+        lote.get("quantidade_pedidos") != 62
+        or lote.get("quantidade_linhas") != 357
+        or lote.get("valor_total_centavos") != 38601907
+    ):
+        return {"validado": False, "motivo": "O lote encontrado não corresponde ao conjunto de 62 pedidos, 357 documentos e R$ 386.019,07 já auditado para a Semana 2."}
+
+    evento_recal_existente = ultimo(
+        "recalendarizacao", "recalendarizacao_recuperada_lote_certificado",
+        "reconhecida_por_lote_certificado",
+    )
+    if evento_recal_existente and str(evento_recal_existente.get("run_token") or "") != str(lote.get("lote_id") or ""):
+        return {"validado": False, "motivo": "Já existe evento de recuperação associado a outro lote certificado; revisão manual necessária."}
+
+    return {
+        "validado": True,
+        "fb75": {
+            "evento_id": fb75.get("id"), "run_token": fb75.get("run_token"),
+            "criado_em": fb75.get("criado_em"), "usuario": fb75.get("usuario"),
+            "alteradas": alteradas, "credito_manual": credito_manual,
+        },
+        "check": {
+            "evento_id": check.get("id"), "run_token": check.get("run_token"),
+            "criado_em": check.get("criado_em"), "usuario": check.get("usuario"),
+            "totais": {k: float(numero(k)) for k in chaves_financeiras},
+            "divergencias": _inteiro_recal(dados_check.get("divergencias")) or 0,
+        },
+        "fechamento": {
+            "evento_id": fechamento.get("id"), "run_token": fechamento.get("run_token"),
+            "criado_em": fechamento.get("criado_em"), "usuario": fechamento.get("usuario"),
+        },
+        "lote": lote,
+        "recal_evento_existente": bool(evento_recal_existente),
+    }
+
+
+def recuperar_etapas_concluidas_semana(
+    data_inicio: dt.date, data_fim: dt.date, *, usuario: str,
+) -> dict[str, Any]:
+    """Restaura os estados perdidos usando apenas evidências reais já existentes.
+
+    Recupera FB75, Check SAP e Recalendarização; não altera Montagem, Equals,
+    Baixa Automática, SAP x ADQ, transações, documentos SAP ou lotes.
+    Faz leitura de retorno de evento e das três linhas de fluxo antes de retornar ok.
+    """
+    usuario = str(usuario or "").strip().lower()
+    if not usuario:
+        raise ValueError("Usuário autenticado não identificado; recuperação não executada.")
+
+    evidencias = validar_etapas_concluidas_semana(data_inicio, data_fim)
+    if not evidencias.get("validado"):
+        return {"ok": False, "motivo": evidencias.get("motivo") or "As evidências não passaram na validação."}
+
+    lote = evidencias["lote"]
+    lote_id = str(lote["lote_id"])
+    eventos = consultar_eventos_periodo(data_inicio, data_fim, limite=5000)
+    ja_evento = next((
+        e for e in eventos
+        if e.get("etapa") == "recalendarizacao"
+        and e.get("evento") == "recalendarizacao_recuperada_lote_certificado"
+        and e.get("status") == "reconhecida_por_lote_certificado"
+        and str(e.get("run_token") or "") == lote_id
+    ), None)
+    if not ja_evento:
+        registrar_evento_etapa(
+            etapa="recalendarizacao",
+            evento="recalendarizacao_recuperada_lote_certificado",
+            status="reconhecida_por_lote_certificado",
+            data_inicio=data_inicio, data_fim=data_fim,
+            run_token=lote_id, usuario=usuario,
+            detalhe=(
+                f"Execução já realizada reconhecida a partir do lote certificado {lote_id}; "
+                f"{lote['quantidade_pedidos']} pedidos, {lote['quantidade_linhas']} documentos e "
+                f"R$ {lote['valor_total']:,.2f}. Nenhum documento foi reaplicado."
+            ),
+            dados={
+                "origem": "lote_certificado_preexistente",
+                "lote_id": lote_id,
+                "execucao_original_em": lote.get("criado_em"),
+                "execucao_original_por": lote.get("criado_por"),
+                "quantidade_pedidos": lote.get("quantidade_pedidos"),
+                "quantidade_documentos": lote.get("quantidade_linhas"),
+                "quantidade_documentos_unicos": lote.get("quantidade_documentos_unicos"),
+                "valor_total_centavos": lote.get("valor_total_centavos"),
+                "valor_total": lote.get("valor_total"),
+                "adquirentes": lote.get("adquirentes"),
+                "conferencias": lote.get("conferencias"),
+                "resumo_original_inconsistente": lote.get("resumo_original_inconsistente"),
+                "resumo_original": lote.get("resumo_original"),
+                "eventos_origem": {
+                    "fb75_auditoria_id": evidencias["fb75"].get("evento_id"),
+                    "check_sap_id": evidencias["check"].get("evento_id"),
+                    "fechamento_semanal_id": evidencias["fechamento"].get("evento_id"),
+                },
+                "reconhecido_por": usuario,
+                "modo": "recuperacao_auditavel_sem_reexecucao",
+            },
+        )
+
+    definicoes = (
+        {
+            "etapa": "fb75", "token": evidencias["fb75"]["run_token"],
+            "detalhe": (
+                f"Estado recuperado da auditoria FB75 original (evento {evidencias['fb75'].get('evento_id')}): "
+                f"{evidencias['fb75']['alteradas']} créditos manuais confirmados por log de sucesso e conferência FBL3N."
+            ),
+        },
+        {
+            "etapa": "validacao_sap", "token": evidencias["check"]["run_token"],
+            "detalhe": (
+                f"Check SAP recuperado do evento {evidencias['check'].get('evento_id')} e fechamento "
+                f"{evidencias['fechamento'].get('evento_id')}: conciliado_100, diferença zero e totais SAP/ADQ iguais."
+            ),
+        },
+        {
+            "etapa": "recalendarizacao", "token": lote_id,
+            "detalhe": (
+                f"Execução existente reconhecida do lote certificado {lote_id}: "
+                f"{lote['quantidade_pedidos']} pedidos, {lote['quantidade_linhas']} documentos, "
+                f"R$ {lote['valor_total']:,.2f}; validação por pedido, parcelas e centavos sem divergências."
+            ),
+        },
+    )
+    for item in definicoes:
+        salvar_estado_etapa_periodo(
+            data_inicio=data_inicio, data_fim=data_fim,
+            etapa=item["etapa"], concluida=True,
+            token=item["token"], detalhe=item["detalhe"], usuario=usuario,
+        )
+
+    # Leitura de retorno obrigatória: não anuncia sucesso apenas com base no POST.
+    estados = consultar_estado_etapas_periodo(data_inicio, data_fim)
+    eventos_retorno = consultar_eventos_periodo(data_inicio, data_fim, limite=5000)
+    evento_recal_confirmado = any(
+        e.get("etapa") == "recalendarizacao"
+        and e.get("evento") == "recalendarizacao_recuperada_lote_certificado"
+        and e.get("status") == "reconhecida_por_lote_certificado"
+        and str(e.get("run_token") or "") == lote_id
+        for e in eventos_retorno
+    )
+    faltantes = [
+        item["etapa"] for item in definicoes
+        if not bool((estados.get(item["etapa"]) or {}).get("concluida"))
+        or str((estados.get(item["etapa"]) or {}).get("token") or "") != str(item["token"])
+    ]
+    if faltantes or not evento_recal_confirmado:
+        return {
+            "ok": False,
+            "motivo": "A gravação foi solicitada, mas a leitura de retorno não confirmou todos os estados.",
+            "etapas_nao_confirmadas": faltantes,
+            "evento_recalendarizacao_confirmado": evento_recal_confirmado,
+            "estados_lidos": estados,
+        }
+
+    return {
+        "ok": True,
+        "periodo_inicio": data_inicio.isoformat(),
+        "periodo_fim": data_fim.isoformat(),
+        "etapas_restauradas": ["fb75", "validacao_sap", "recalendarizacao"],
+        "evidencias": evidencias,
+        "estados_lidos": estados,
+        "evento_recalendarizacao_confirmado": True,
+        "observacao": (
+            "Montagem, Equals e Baixa Automática não foram alteradas; permanecem conforme seus próprios registros e pendências."
+        ),
+    }
 
 
 def _recal_salvar_doc(id_lote: str, colecao: str, id_doc: str, dados: dict[str, Any]) -> None:

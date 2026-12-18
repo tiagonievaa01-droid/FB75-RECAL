@@ -14,7 +14,7 @@ from instrucoes_uso import renderizar_botao_instrucoes
 from tratamento_divergencias import (
     renderizar_resumo_operacional, renderizar_painel_tratamento, obter_correcoes, obter_campos_correcao, consumir_reprocessamento,
 )
-from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao, invalidar_fluxo_desde
+from fluxo_sequencial import exigir_etapa, registrar_etapa, gerar_token_execucao
 from historico_relatorio_semanal import periodo_semanal_mes
 from recuperacao_execucao import (
     registrar_upload, iniciar_etapa, salvar_artefato, renderizar_aviso_recuperacao,
@@ -1244,7 +1244,9 @@ with col_limpar:
             salvar_contexto_execucao({"fb75_manual_mode": True, "fb75_upload_generation": upload_generation + 1})
         except Exception:
             pass
-        invalidar_fluxo_desde("fb75")
+        # Limpar uploads/estado local da página não apaga a auditoria FB75,
+        # o Check SAP já fechado nem a Recalendarização de uma semana concluída.
+        # Uma nova execução efetiva invalida as etapas posteriores pelo token novo.
         st.rerun()
 with col_automatico:
     if manual_mode and st.button("↩ Reutilizar arquivos automáticos das etapas anteriores", key="fb75_reutilizar_automaticos", use_container_width=True):

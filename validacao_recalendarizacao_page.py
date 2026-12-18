@@ -55,49 +55,236 @@ renderizar_cabecalho_sin(
 )
 renderizar_aviso_recuperacao()
 
-# A Recalendarização só abre depois do fechamento no Check das Baixas. A seleção
-# local da semana é usada para não gravar a conclusão na semana global de outro operador.
-try:
-    import datetime as _dt_recal
-    from historico_relatorio_semanal import periodo_semanal_mes as _periodo_semana_recal, hoje_sao_paulo as _hoje_recal
-    _ref_recal = None
-    _retomada_recal = st.session_state.get("sin_retomada_por_periodo")
-    _retomada_recal_valida = (
-        _retomada_recal
-        if isinstance(_retomada_recal, dict)
-        and str(_retomada_recal.get("etapa") or "") == "recalendarizacao"
-        else None
-    )
-    _candidatos_ref_recal = [
-        # Só uma navegação explicitamente destinada à Recalendarização tem precedência.
-        (_retomada_recal_valida or {}).get("periodo_inicio") if _retomada_recal_valida else None,
-        st.session_state.get("vsxadq_data_ref"),
-        st.session_state.get("check_baixas_data_ref"),
-        st.session_state.get("montagem_relatorio_semana_data_ref"),
-    ]
-    for _candidato_recal in _candidatos_ref_recal:
-        if not _candidato_recal:
-            continue
+# A Recalendarização é selecionada por semana, nunca apenas pelo período global.
+# Isso permite concluir uma semana já fechada mesmo quando outra semana é a ativa.
+import datetime as _dt_recal
+from historico_relatorio_semanal import periodo_semanal_mes as _periodo_semana_recal, hoje_sao_paulo as _hoje_recal
+
+
+def _parse_data_recal(valor):
+    if isinstance(valor, _dt_recal.datetime):
+        return valor.date()
+    if isinstance(valor, _dt_recal.date):
+        return valor
+    texto = str(valor or "").strip()
+    if not texto:
+        return None
+    for formato in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
         try:
-            _ref_recal = _candidato_recal if isinstance(_candidato_recal, _dt_recal.date) else _dt_recal.date.fromisoformat(str(_candidato_recal)[:10])
-            break
+            return _dt_recal.datetime.strptime(texto[:10], formato).date()
         except Exception:
-            continue
-    _ref_recal = _ref_recal or _hoje_recal()
-    _ini_recal, _fim_recal, _num_recal = _periodo_semana_recal(_ref_recal)
-    from fechamento_central import consultar_fechamento_semanal as _consultar_fechamento_recal, consultar_eventos_semana as _eventos_recal
-    _fechamento_recal = _consultar_fechamento_recal(_ini_recal, _fim_recal)
-    _eventos_semana_recal = _eventos_recal(_ini_recal, _fim_recal)
-    _recal_ja_concluida = next((
-        e for e in reversed(_eventos_semana_recal)
-        if e.get("etapa") == "recalendarizacao" and e.get("evento") == "recalendarizacao_confirmada"
-        and e.get("status") == "confirmada_pelo_operador"
-    ), None)
-except Exception as _exc_status_recal:
-    _fechamento_recal = None
-    _eventos_semana_recal = []
-    _recal_ja_concluida = None
-    st.warning(f"Não foi possível consultar o estado semanal da Recalendarização: {_exc_status_recal}")
+            pass
+    return None
+
+
+def _periodos_mes_recal(data_ref):
+    primeiro = data_ref.replace(day=1)
+    if data_ref.month == 12:
+        ultimo = _dt_recal.date(data_ref.year + 1, 1, 1) - _dt_recal.timedelta(days=1)
+    else:
+        ultimo = _dt_recal.date(data_ref.year, data_ref.month + 1, 1) - _dt_recal.timedelta(days=1)
+    periodos = []
+    cursor = primeiro
+    while cursor <= ultimo:
+        ini, fim, numero = _periodo_semana_recal(cursor)
+        periodos.append({"inicio": ini, "fim": fim, "numero": numero})
+        cursor = fim + _dt_recal.timedelta(days=1)
+    return periodos
+
+
+def _evento_pertence_semana_recal(evento, periodo_inicio, periodo_fim):
+    """Usa a mesma regra canônica do fechamento central para eventos novos e legados."""
+    try:
+        from fechamento_central import _evento_da_semana as _evento_da_semana_recal
+        return _evento_da_semana_recal(evento, periodo_inicio, periodo_fim)
+    except Exception:
+        return False
+
+
+_retomada_recal = st.session_state.get("sin_retomada_por_periodo")
+_retomada_recal_valida = (
+    _retomada_recal
+    if isinstance(_retomada_recal, dict)
+    and str(_retomada_recal.get("etapa") or "") == "recalendarizacao"
+    else None
+)
+_ref_explicita_recal = _parse_data_recal((_retomada_recal_valida or {}).get("periodo_inicio"))
+
+# Descobre o mês de trabalho sem alterar o período operacional compartilhado.
+_candidatos_mes_recal = [
+    _ref_explicita_recal,
+    _parse_data_recal(st.session_state.get("recalendarizacao_mes_ref")),
+    _parse_data_recal(st.session_state.get("vsxadq_data_ref")),
+    _parse_data_recal(st.session_state.get("check_baixas_data_ref")),
+    _parse_data_recal(st.session_state.get("montagem_relatorio_semana_data_ref")),
+    _hoje_recal(),
+]
+_ref_mes_recal = next((d for d in _candidatos_mes_recal if d), _hoje_recal())
+_ref_mes_salva_recal = _parse_data_recal(st.session_state.get("recalendarizacao_mes_ref"))
+if not _ref_mes_salva_recal:
+    st.session_state["recalendarizacao_mes_ref"] = _ref_mes_recal
+elif not isinstance(st.session_state.get("recalendarizacao_mes_ref"), _dt_recal.date):
+    st.session_state["recalendarizacao_mes_ref"] = _ref_mes_salva_recal
+
+st.subheader("Selecionar semana da Recalendarização")
+st.caption("A consulta é independente da semana operacional ativa. Selecione o mês e depois a semana que já teve o Fechamento Semanal concluído.")
+_ref_mes_recal = st.date_input(
+    "Mês de referência (selecione qualquer dia do mês desejado)",
+    value=st.session_state.get("recalendarizacao_mes_ref", _ref_mes_recal),
+    format="DD/MM/YYYY",
+    key="recalendarizacao_mes_ref",
+)
+
+_periodos_recal = _periodos_mes_recal(_ref_mes_recal)
+try:
+    from historico_central import listar_eventos_mes as _listar_eventos_mes_recal
+    _eventos_mes_recal = _listar_eventos_mes_recal(_ref_mes_recal.year, _ref_mes_recal.month, limite=10000)
+except Exception as _exc_eventos_mes_recal:
+    # Fallback para a consulta já utilizada pelo módulo; nenhuma etapa é liberada
+    # caso a leitura do histórico não possa ser confirmada.
+    try:
+        from fechamento_central import consultar_eventos_semana as _eventos_recal_fallback
+        _eventos_mes_recal = []
+        for _periodo_item_recal in _periodos_recal:
+            _eventos_mes_recal.extend(_eventos_recal_fallback(
+                _periodo_item_recal["inicio"], _periodo_item_recal["fim"]
+            ))
+    except Exception as _exc_eventos_fallback_recal:
+        st.error(
+            "Não foi possível consultar o histórico semanal no Supabase. "
+            "A Recalendarização foi mantida bloqueada para evitar gravação no período errado. "
+            f"Detalhe técnico: {_exc_eventos_fallback_recal or _exc_eventos_mes_recal}"
+        )
+        renderizar_rodape_sin("S.I.N. Implant System • Histórico indisponível")
+        st.stop()
+
+_eventos_por_semana_recal = {}
+for _periodo_item_recal in _periodos_recal:
+    _ini_item_recal = _periodo_item_recal["inicio"]
+    _evs_item_recal = [
+        ev for ev in _eventos_mes_recal
+        if _evento_pertence_semana_recal(ev, _ini_item_recal, _periodo_item_recal["fim"])
+    ]
+    _evs_item_recal.sort(key=lambda e: str(e.get("criado_em") or ""))
+    _fechamentos_item_recal = [
+        ev for ev in _evs_item_recal
+        if ev.get("etapa") == "validacao_sap"
+        and ev.get("evento") == "fechamento_semanal_check"
+    ]
+    _recalendarizacoes_item_recal = [
+        ev for ev in _evs_item_recal
+        if ev.get("etapa") == "recalendarizacao"
+        and ev.get("evento") in {
+            "recalendarizacao_confirmada",
+            "recalendarizacao_recuperada_lote_certificado",
+        }
+    ]
+    _ultimo_fechamento_item_recal = _fechamentos_item_recal[-1] if _fechamentos_item_recal else None
+    _ultima_recal_item_recal = _recalendarizacoes_item_recal[-1] if _recalendarizacoes_item_recal else None
+    _fechado_item_recal = bool(
+        _ultimo_fechamento_item_recal
+        and _ultimo_fechamento_item_recal.get("status") == "fechamento_concluido"
+    )
+    _recal_ok_item_recal = bool(
+        _ultima_recal_item_recal
+        and _ultima_recal_item_recal.get("status") in {
+            "confirmada_pelo_operador", "reconhecida_por_lote_certificado"
+        }
+    )
+    if _fechado_item_recal and _recal_ok_item_recal:
+        _situacao_item_recal = "Recalendarização concluída"
+    elif _fechado_item_recal:
+        _situacao_item_recal = "Fechamento concluído — Recalendarização pendente"
+    else:
+        _situacao_item_recal = "Aguardando Fechamento Semanal"
+    _chave_item_recal = _ini_item_recal.isoformat()
+    _eventos_por_semana_recal[_chave_item_recal] = {
+        **_periodo_item_recal,
+        "eventos": _evs_item_recal,
+        "fechamento": _ultimo_fechamento_item_recal,
+        "recalendarizacao": _ultima_recal_item_recal,
+        "fechado": _fechado_item_recal,
+        "recal_ok": _recal_ok_item_recal,
+        "situacao": _situacao_item_recal,
+    }
+
+# Se uma navegação anterior trouxe uma semana que ainda não foi fechada,
+# prioriza a primeira semana fechada que ainda precisa de Recalendarização.
+_periodos_pendentes_recal = [
+    item for item in _eventos_por_semana_recal.values()
+    if item["fechado"] and not item["recal_ok"]
+]
+_periodos_pendentes_recal.sort(key=lambda item: item["inicio"])
+if _periodos_pendentes_recal:
+    st.success(
+        f"Encontramos {len(_periodos_pendentes_recal)} semana(s) com Fechamento Semanal concluído "
+        "e Recalendarização ainda pendente. A primeira semana pendente foi priorizada."
+    )
+
+_ref_salva_recal = _parse_data_recal(st.session_state.get("recalendarizacao_data_ref"))
+_ref_explicit_periodo = None
+if _ref_explicita_recal:
+    _ini_exp, _fim_exp, _num_exp = _periodo_semana_recal(_ref_explicita_recal)
+    _ref_explicit_periodo = _eventos_por_semana_recal.get(_ini_exp.isoformat())
+
+if _ref_explicit_periodo and _ref_explicit_periodo["fechado"]:
+    _default_inicio_recal = _ref_explicit_periodo["inicio"]
+elif _periodos_pendentes_recal:
+    _default_inicio_recal = _periodos_pendentes_recal[0]["inicio"]
+elif _ref_salva_recal and _periodo_semana_recal(_ref_salva_recal)[0].month == _ref_mes_recal.month:
+    _default_inicio_recal = _periodo_semana_recal(_ref_salva_recal)[0]
+else:
+    _ini_seed_recal, _, _ = _periodo_semana_recal(_ref_mes_recal)
+    _default_inicio_recal = _ini_seed_recal
+
+_opcoes_semana_recal = []
+_mapa_opcoes_semana_recal = {}
+for _item_recal in _periodos_recal:
+    _ini_opt = _item_recal["inicio"]
+    _registro_opt = _eventos_por_semana_recal[_ini_opt.isoformat()]
+    _label_opt = (
+        f"Semana {_item_recal['numero']} — {_ini_opt:%d/%m/%Y} a {_item_recal['fim']:%d/%m/%Y}"
+        f"  |  {_registro_opt['situacao']}"
+    )
+    _opcoes_semana_recal.append(_label_opt)
+    _mapa_opcoes_semana_recal[_label_opt] = _registro_opt
+
+_indice_default_recal = next((
+    i for i, label in enumerate(_opcoes_semana_recal)
+    if _mapa_opcoes_semana_recal[label]["inicio"] == _default_inicio_recal
+), 0)
+_mes_key_recal = f"recalendarizacao_semana_{_ref_mes_recal.year}_{_ref_mes_recal.month:02d}"
+_semana_escolhida_label_recal = st.selectbox(
+    "Semana para continuar ou consultar",
+    options=_opcoes_semana_recal,
+    index=_indice_default_recal,
+    key=_mes_key_recal,
+    help="Semanas com fechamento concluído e Recalendarização pendente são priorizadas automaticamente.",
+)
+_registro_semana_escolhida_recal = _mapa_opcoes_semana_recal[_semana_escolhida_label_recal]
+_ini_recal = _registro_semana_escolhida_recal["inicio"]
+_fim_recal = _registro_semana_escolhida_recal["fim"]
+_num_recal = _registro_semana_escolhida_recal["numero"]
+_ref_recal = _ini_recal
+if _registro_semana_escolhida_recal["fechado"] and not _registro_semana_escolhida_recal["recal_ok"]:
+    st.info(
+        f"Semana {_num_recal} selecionada para continuidade: "
+        f"{_ini_recal:%d/%m/%Y} a {_fim_recal:%d/%m/%Y}. "
+        "O fechamento já está concluído; a Recalendarização desta semana pode ser retomada "
+        "sem alterar a Semana 3 ou o período operacional global."
+    )
+st.session_state["recalendarizacao_data_ref"] = _ini_recal
+st.session_state["sin_retomada_por_periodo"] = {
+    "periodo_inicio": _ini_recal.isoformat(),
+    "periodo_fim": _fim_recal.isoformat(),
+    "etapa": "recalendarizacao",
+}
+
+
+
+_eventos_semana_recal = _registro_semana_escolhida_recal["eventos"]
+_fechamento_recal = _registro_semana_escolhida_recal["fechamento"]
+_recal_ja_concluida = _registro_semana_escolhida_recal["recalendarizacao"]
 
 _evento_excecao_recal = next((
     e for e in reversed(_eventos_semana_recal)
@@ -116,16 +303,88 @@ if not (_fechamento_recal and _fechamento_recal.get("status") == "fechamento_con
         f"A Recalendarização da Semana {_num_recal if '_num_recal' in locals() else ''} está aguardando o Fechamento Semanal no Check das Baixas SAP. "
         "Conclua primeiro o Check e registre o fechamento semanal."
     )
-    st.page_link("pages/3_Validacao_Baixa_FBL3N_FBL5N.py", label="Ir ao Check das Baixas SAP", icon=":material/checklist:")
+    if st.button("Ir ao Check das Baixas SAP — mesma semana", key=f"recal_ir_check_{_ini_recal.isoformat()}", use_container_width=True):
+        st.session_state["check_baixas_data_ref"] = _ini_recal
+        st.session_state["sin_retomada_por_periodo"] = {
+            "periodo_inicio": _ini_recal.isoformat(),
+            "periodo_fim": _fim_recal.isoformat(),
+            "etapa": "recalendarizacao",
+        }
+        st.switch_page("pages/3_Validacao_Baixa_FBL3N_FBL5N.py")
     renderizar_rodape_sin("S.I.N. Implant System • Recalendarização aguardando fechamento semanal")
     st.stop()
 
 if _recal_ja_concluida:
-    st.success(
-        f"Recalendarização da Semana {_num_recal} já confirmada por {_recal_ja_concluida.get('usuario') or 'usuário não identificado'} "
-        f"em {_recal_ja_concluida.get('criado_em') or 'data/hora não registrada'}."
-    )
-    st.info("Esta semana está concluída nesta etapa. O módulo permanece em modo de consulta histórica.")
+    if _recal_ja_concluida.get("evento") == "recalendarizacao_recuperada_lote_certificado":
+        _dados_recal_recuperada = _recal_ja_concluida.get("dados") if isinstance(_recal_ja_concluida.get("dados"), dict) else {}
+        _provas_restauracao_recal = None
+        _estados_restauracao_recal = {}
+        _etapas_restauracao_pendentes_recal = []
+        try:
+            from historico_central import (
+                validar_etapas_concluidas_semana as _validar_etapas_recal,
+                consultar_estado_etapas_periodo as _consultar_estados_recal,
+            )
+            _provas_restauracao_recal = _validar_etapas_recal(_ini_recal, _fim_recal)
+            _estados_restauracao_recal = _consultar_estados_recal(_ini_recal, _fim_recal)
+            if _provas_restauracao_recal.get("validado"):
+                _tokens_esperados_recal = {
+                    "fb75": _provas_restauracao_recal["fb75"].get("run_token"),
+                    "validacao_sap": _provas_restauracao_recal["check"].get("run_token"),
+                    "recalendarizacao": _provas_restauracao_recal["lote"].get("lote_id"),
+                }
+                _etapas_restauracao_pendentes_recal = [
+                    nome for nome, token_esperado in _tokens_esperados_recal.items()
+                    if not bool((_estados_restauracao_recal.get(nome) or {}).get("concluida"))
+                    or str((_estados_restauracao_recal.get(nome) or {}).get("token") or "") != str(token_esperado or "")
+                ]
+            else:
+                _etapas_restauracao_pendentes_recal = ["fb75", "validacao_sap", "recalendarizacao"]
+        except Exception as _erro_leitura_estados_recal:
+            _etapas_restauracao_pendentes_recal = ["fb75", "validacao_sap", "recalendarizacao"]
+            st.warning(f"Não foi possível conferir todos os estados recuperados: {_erro_leitura_estados_recal}")
+
+        st.success(
+            f"Recalendarização da Semana {_num_recal} reconhecida a partir do lote já certificado "
+            f"{_dados_recal_recuperada.get('lote_id') or _recal_ja_concluida.get('run_token')}."
+        )
+        st.caption(
+            f"Execução original: {_dados_recal_recuperada.get('execucao_original_em') or 'data original não registrada'} · "
+            f"Responsável original: {_dados_recal_recuperada.get('execucao_original_por') or 'não identificado'} · "
+            f"Reconhecimento por: {_dados_recal_recuperada.get('reconhecido_por') or _recal_ja_concluida.get('usuario', '')}"
+        )
+        if _etapas_restauracao_pendentes_recal:
+            st.warning(
+                "O evento de reconhecimento existe, mas a leitura de retorno identificou estados que ainda precisam ser sincronizados: "
+                + ", ".join(_etapas_restauracao_pendentes_recal)
+            )
+            if st.button(
+                "Revalidar e sincronizar os estados das etapas comprovadas",
+                type="primary", use_container_width=True,
+                key=f"recal_reparar_estados_{_ini_recal.isoformat()}",
+            ):
+                try:
+                    from historico_central import recuperar_etapas_concluidas_semana as _recuperar_etapas_recal
+                    _resultado_reparacao_recal = _recuperar_etapas_recal(
+                        _ini_recal, _fim_recal,
+                        usuario=str(st.session_state.get("usuario_logado", "")),
+                    )
+                    if _resultado_reparacao_recal.get("ok"):
+                        st.success("Os três estados foram sincronizados e confirmados pela leitura de retorno do Supabase.")
+                        st.rerun()
+                    else:
+                        st.error(_resultado_reparacao_recal.get("motivo") or "A leitura de retorno não confirmou a sincronização.")
+                except Exception as _erro_reparacao_estados_recal:
+                    st.error(f"Não foi possível sincronizar os estados: {_erro_reparacao_estados_recal}")
+        else:
+            st.success("FB75, Check das Baixas SAP e Recalendarização estão concluídos no controle semanal. Os registros originais foram preservados.")
+        st.info("Os 357 documentos foram reconhecidos sem reaplicação. A semana permanece em consulta histórica nesta etapa.")
+    else:
+        st.success(
+            f"Recalendarização da Semana {_num_recal} já confirmada por {_recal_ja_concluida.get('usuario') or 'usuário não identificado'} "
+            f"em {_recal_ja_concluida.get('criado_em') or 'data/hora não registrada'}."
+        )
+        st.info("Esta semana está concluída nesta etapa. O módulo permanece em modo de consulta histórica.")
     if _eventos_semana_recal:
         import pandas as _pd_recal
         st.dataframe(_pd_recal.DataFrame([{
@@ -134,6 +393,79 @@ if _recal_ja_concluida:
         } for e in _eventos_semana_recal]), use_container_width=True, hide_index=True)
     renderizar_rodape_sin("S.I.N. Implant System • Histórico da Recalendarização")
     st.stop()
+
+if not _recal_ja_concluida and _fechamento_recal and _fechamento_recal.get("status") == "fechamento_concluido":
+    try:
+        from historico_central import validar_etapas_concluidas_semana as _validar_etapas_recal
+        _evidencias_recuperacao_recal = _validar_etapas_recal(_ini_recal, _fim_recal)
+    except Exception as _erro_validacao_recuperacao_recal:
+        _evidencias_recuperacao_recal = {
+            "validado": False,
+            "motivo": f"Não foi possível validar as evidências já gravadas: {_erro_validacao_recuperacao_recal}",
+        }
+    if _evidencias_recuperacao_recal.get("validado"):
+        _lote_recuperacao_recal = _evidencias_recuperacao_recal["lote"]
+        st.markdown("### Execução anterior encontrada — recuperar sem reexecutar")
+        st.success(
+            f"Encontramos o lote certificado {_lote_recuperacao_recal['lote_id']}: "
+            f"{_lote_recuperacao_recal['quantidade_pedidos']} pedidos, "
+            f"{_lote_recuperacao_recal['quantidade_linhas']} documentos e "
+            f"R$ {_lote_recuperacao_recal['valor_total']:,.2f}."
+        )
+        _c1_rec, _c2_rec, _c3_rec = st.columns(3)
+        _c1_rec.metric("FB75 auditada", f"{_evidencias_recuperacao_recal['fb75']['alteradas']} créditos manuais")
+        _c2_rec.metric("Check SAP", "Conciliado 100%", help="Evento original com diferença zero e fechamento semanal concluído.")
+        _c3_rec.metric("Recalendarização", f"{_lote_recuperacao_recal['quantidade_linhas']} documentos")
+        if _lote_recuperacao_recal.get("resumo_original_inconsistente"):
+            st.warning(
+                "O resumo agregado antigo do lote contém valor/vendas zerados. A conferência de recuperação "
+                "utilizou os 357 documentos, os totais dos grupos e a conciliação por pedido, parcelas e centavos. "
+                "O lote original não será alterado."
+            )
+        st.caption(
+            f"Lote originalmente criado por {_lote_recuperacao_recal.get('criado_por') or 'usuário não identificado'} "
+            f"em {_lote_recuperacao_recal.get('criado_em') or 'data/hora não registrada'}. "
+            "O reconhecimento usará os eventos de auditoria existentes e atualizará somente os estados de FB75, Check SAP e Recalendarização."
+        )
+        if st.button(
+            "Reconhecer execução existente e recuperar etapas comprovadas",
+            type="primary", use_container_width=True,
+            key=f"recal_recuperar_etapas_{_ini_recal.isoformat()}",
+        ):
+            try:
+                from historico_central import recuperar_etapas_concluidas_semana as _recuperar_etapas_recal
+                _resultado_recuperacao_recal = _recuperar_etapas_recal(
+                    _ini_recal, _fim_recal,
+                    usuario=str(st.session_state.get("usuario_logado", "")),
+                )
+                if _resultado_recuperacao_recal.get("ok"):
+                    st.session_state["sin_portal_car_fluxo_global_cache"] = {}
+                    st.session_state.pop("sin_portal_car_fluxo_global_erro", None)
+                    st.success(
+                        "Recuperação confirmada com leitura de retorno do Supabase. "
+                        "FB75, Check SAP e Recalendarização foram restaurados sem reexecutar operações."
+                    )
+                    st.rerun()
+                else:
+                    st.error(
+                        _resultado_recuperacao_recal.get("motivo")
+                        or "O Supabase não confirmou integralmente a recuperação."
+                    )
+                    if _resultado_recuperacao_recal.get("etapas_nao_confirmadas"):
+                        st.write("Etapas sem confirmação de retorno:", _resultado_recuperacao_recal["etapas_nao_confirmadas"])
+            except Exception as _erro_gravacao_recuperacao_recal:
+                st.error(
+                    "A recuperação não foi concluída. Nenhuma operação SAP foi reexecutada. "
+                    f"Falha registrada: {_erro_gravacao_recuperacao_recal}"
+                )
+        st.info("A execução original já existe. Esta tela ficará em modo de recuperação; não abra novamente o motor para reaplicar documentos.")
+        renderizar_rodape_sin("S.I.N. Implant System • Recuperação auditável da Semana")
+        st.stop()
+    elif _evidencias_recuperacao_recal.get("motivo"):
+        st.warning(
+            "O portal encontrou o fechamento semanal, mas ainda não pode reconhecer todas as etapas automaticamente: "
+            + str(_evidencias_recuperacao_recal.get("motivo"))
+        )
 
 if not _recal_ja_concluida:
     iniciar_etapa("recalendarizacao", "Módulo de recalendarização aberto; aguardando confirmação operacional.")
@@ -398,9 +730,13 @@ recal_concluida = bool(_recal_ja_concluida)
 if not recal_concluida:
     st.info(f"Após executar a recalendarização da Semana {_num_recal} ({_ini_recal:%d/%m/%Y} a {_fim_recal:%d/%m/%Y}), confirme somente quando todas as linhas estiverem processadas e sem divergências.")
     if st.button("Confirmar recalendarização concluída em 100%", type="primary", key=f"recal_confirmar_fluxo_{_ini_recal.isoformat()}"):
-        confirmar_recalendarizacao(periodo=(_ini_recal, _fim_recal))
-        st.success(f"Recalendarização da Semana {_num_recal} confirmada no histórico do período correto. Validação SAP x ADQ está liberada.")
-        st.rerun()
+        _confirmacao_recal_ok = confirmar_recalendarizacao(periodo=(_ini_recal, _fim_recal))
+        if _confirmacao_recal_ok:
+            st.success(f"Recalendarização da Semana {_num_recal} confirmada no histórico do período correto. Validação SAP x ADQ está liberada.")
+            st.rerun()
+        else:
+            _erro_confirmacao_recal = st.session_state.get("historico_central_erro_recalendarizacao") or "O Supabase não confirmou a gravação do evento."
+            st.error(f"A Recalendarização da Semana {_num_recal} não foi confirmada. Nenhuma liberação foi realizada. Detalhe: {_erro_confirmacao_recal}")
 else:
     st.success(f"✅ Recalendarização da Semana {_num_recal} confirmada. Validação SAP x ADQ está liberada.")
     if st.button("Reabrir etapa de recalendarização", key=f"recal_reabrir_fluxo_{_ini_recal.isoformat()}"):

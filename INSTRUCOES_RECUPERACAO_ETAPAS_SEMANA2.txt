@@ -1,0 +1,48 @@
+S.I.N. PORTAL CAR — RECUPERAÇÃO AUDITÁVEL DA SEMANA 2
+Período: 07/12/2026 a 13/12/2026
+Base: FB75-RECAL (20).zip — SHA-256 3a38577b9fe312c2ad5450d2bdc2aa365447ee784d3ecc4b690c4b1ad9322d49
+
+OBJETIVO
+Restaurar apenas os estados de etapas cuja conclusão está demonstrada por registros existentes:
+- FB75: auditoria pós-execução evento 100, com 31 créditos manuais confirmados após log de sucesso e conferência exata na FBL3N.
+- Check das Baixas SAP: evento 1 com status conciliado_100, diferença zero e totais SAP/ADQ idênticos; evento 125 confirma o fechamento semanal.
+- Recalendarização: lote L202612171906d5zn certificado, criado originalmente por Vitor Noronha, com 62 pedidos, 357 documentos, R$ 386.019,07, 357 confirmações, zero faltantes, zero diferenças e zero erros. A validação compara cada pedido, adquirente, quantidade de parcelas, soma exata em centavos e o conjunto completo de documentos do grupo certificado.
+
+A RECUPERAÇÃO NÃO REEXECUTA OPERAÇÕES
+- Não executa SAP GUI, FB75, FBL5N, FBL3N nem motor de Recalendarização.
+- Não cria outro lote e não reaplica nenhum dos 357 documentos.
+- Não altera portal_car_transacoes, portal_car_recal_lotes ou portal_car_recal_docs.
+- Preserva os eventos originais 100, 1 e 125.
+- Grava somente um novo evento de reconhecimento da execução existente, quando necessário, e restaura as três linhas de portal_car_fluxo_etapas: fb75, validacao_sap e recalendarizacao.
+- Faz leitura de retorno de evento e das três linhas de estado antes de exibir sucesso. Em caso de falha ou retorno incompleto, apresenta erro e não anuncia conclusão.
+
+ETAPAS QUE NÃO SÃO MARCADAS COMO CONCLUÍDAS POR ESTE PATCH
+- montar_dados: não é alterada; o XLSM acessível nesta análise ainda apresenta quatro linhas com SAP=800921 (pedidos PTLFDG, 502767, 440162 e 241585; total R$ 8.244,67). Elas aparecem com STATUS Crédito Manual e data de lançamento 15/12/2026, mas o identificador SAP permanece 800921 no arquivo examinado.
+- validacao_equals: não é alterada; o evento mais recente ID 134 registra 462 divergências abertas.
+- validacao_baixa_automatica: não é alterada; há snapshot FBL5N, mas não um evento final de confirmação 100% apto a comprovar essa etapa.
+- validacao_sap_adq: não é alterada; não foi apresentado evento de resultado conciliado_100.
+
+OBSERVAÇÃO SOBRE O CHECK E EXPORTAÇÃO FBL5N POSTERIOR
+O Check fechado no evento 1 usou FBL5N de R$ 731.399,88 (896 linhas/229 autorizações), FBL3N de R$ 919.769,77 e total SAP/ADQ de R$ 1.651.169,65, sem divergências. O FBL3N atualmente anexado continua em R$ 919.769,77. A FBL5N atualmente anexada contém oito linhas adicionais para autorização 330865, no total de R$ 1.925,00, que não constavam do snapshot usado no evento de fechamento. Esse acréscimo posterior não altera nem sobrescreve o evento de fechamento original; deve ser tratado como movimento posterior em conferência subsequente.
+
+INSTALAÇÃO
+1. Faça backup dos cinco arquivos atuais listados abaixo.
+2. Extraia o PATCH_RECUPERACAO_ETAPAS_COMPROVADAS_SEMANA2.zip sobre a raiz do projeto, preservando os caminhos.
+3. Faça commit e push no GitHub e aguarde o deploy no Streamlit.
+4. Acesse Recalendarização, selecione Dezembro de 2026 e Semana 2 (07/12/2026 a 13/12/2026).
+5. Confira o lote L202612171906d5zn e os indicadores de auditoria apresentados.
+6. Clique em “Reconhecer execução existente e recuperar etapas comprovadas”.
+7. Só considere a recuperação concluída se o portal confirmar a leitura de retorno do Supabase.
+
+ARQUIVOS ALTERADOS
+- historico_central.py
+- fechamento_central.py
+- fluxo_sequencial.py
+- fb75_page.py
+- validacao_recalendarizacao_page.py
+
+OBSERVAÇÃO SOBRE O BOTÃO DE LIMPEZA DA FB75
+A limpeza local da página não deve invalidar o histórico e as etapas posteriores. Uma nova execução efetiva, quando gerar token diferente, continua disparando a invalidação normal das etapas posteriores.
+
+ESTADO DE ENTREGA
+O patch é uma correção de código local e foi testado com respostas simuladas do Supabase. Ele não altera o projeto Supabase de produção por conta própria. A gravação real ocorrerá somente após o deploy e o clique explícito do operador no portal.
