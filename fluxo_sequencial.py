@@ -190,8 +190,8 @@ def _invalidar_etapas_posteriores(etapa: str, periodo: tuple[Any, Any] | None = 
         pass
 
 
-def invalidar_fluxo_desde(etapa: str) -> None:
-    """Reinicia a etapa indicada e todas as etapas seguintes."""
+def invalidar_fluxo_desde(etapa: str, periodo: tuple[Any, Any] | None = None) -> None:
+    """Reinicia a etapa indicada e todas as seguintes apenas no período informado."""
     nomes = [nome for nome, _ in ETAPAS_FLUXO]
     if etapa not in nomes:
         return
@@ -202,7 +202,7 @@ def invalidar_fluxo_desde(etapa: str) -> None:
         estado.pop(nome, None)
         for chave_resultado in _RESULTADOS_POR_ETAPA.get(nome, []):
             st.session_state.pop(chave_resultado, None)
-    _marcar_etapas_pendentes_global(afetadas, f"Fluxo reiniciado a partir da etapa {etapa}.")
+    _marcar_etapas_pendentes_global(afetadas, f"Fluxo reiniciado a partir da etapa {etapa}.", periodo=periodo)
     st.session_state[_CHAVE_ESTADO] = estado
     try:
         from recuperacao_execucao import salvar_fluxo_persistente
@@ -365,15 +365,16 @@ def exigir_etapa(etapa: str) -> None:
     return
 
 
-def confirmar_recalendarizacao() -> None:
-    """Marca a etapa e registra o evento histórico após confirmação explícita."""
+def confirmar_recalendarizacao(periodo: tuple[Any, Any] | None = None) -> None:
+    """Marca a etapa no período da página, sem herdar semana global desatualizada."""
     token = gerar_token_execucao("recalendarizacao-confirmada", len(st.session_state))
+    periodo_alvo = periodo or _periodo_selecionado()
     registrar_etapa(
         "recalendarizacao", True,
         detalhe="Conclusão confirmada pelo operador no módulo de recalendarização.",
-        token=token,
+        token=token, periodo=periodo_alvo,
     )
-    periodo = _periodo_selecionado()
+    periodo = periodo_alvo
     if periodo:
         try:
             from historico_central import registrar_evento_etapa

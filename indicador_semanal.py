@@ -166,6 +166,18 @@ def _evento_mais_recente(eventos: list[dict[str, Any]], nome: str, etapa: str | 
 
 def _etapas_semana(eventos: list[dict[str, Any]], avaliacao: dict[str, Any]) -> list[dict[str, Any]]:
     saida = []
+    if avaliacao.get("excecao_historica"):
+        evento_exc = next((e for e in reversed(eventos) if e.get("evento") == "excecao_historica_semana_reconhecida" and e.get("status") == "reconhecida"), {})
+        dados_exc = evento_exc.get("dados") if isinstance(evento_exc.get("dados"), dict) else {}
+        usuario_exc = dados_exc.get("importado_por") or evento_exc.get("usuario", "")
+        data_exc = dados_exc.get("importado_em") or evento_exc.get("criado_em", "")
+        for chave, titulo, nome_evento, status_ok in ETAPAS_HISTORICO:
+            saida.append({
+                "etapa": titulo, "status": "Reconhecida por exceção histórica",
+                "usuario": usuario_exc, "data_hora": data_exc,
+                "detalhe": "Etapa declarada como executada pelo responsável e recuperada por importação excepcional. Consulte as ressalvas e os documentos de origem no dossiê.",
+            })
+        return saida
     for chave, titulo, nome_evento, status_ok in ETAPAS_HISTORICO:
         etapa = "validacao_sap" if chave in {"validacao_sap", "fechamento"} else chave
         evento = _evento_mais_recente(eventos, nome_evento, etapa)
@@ -178,7 +190,27 @@ def _etapas_semana(eventos: list[dict[str, Any]], avaliacao: dict[str, Any]) -> 
             if chave == "validacao_baixa_automatica" and evento:
                 dados = evento.get("dados") if isinstance(evento.get("dados"), dict) else {}
                 ok = ok and bool(dados.get("baixa_100"))
-        saida.append({"etapa": titulo, "status": "Concluída" if ok else "Pendente", "usuario": (evento or {}).get("usuario", ""), "data_hora": (evento or {}).get("criado_em", ""), "detalhe": (evento or {}).get("detalhe", "")})
+        # Execução e resultado de conciliação são estados diferentes. Um motor
+        # que rodou e encontrou divergências não deve aparecer como "Pendente",
+        # mas também não pode ser confundido com validação aprovada.
+        if ok:
+            status_exibicao = "Concluída"
+        elif not evento:
+            status_exibicao = "Pendente — sem registro de execução"
+        elif atual in {"com_divergencias", "divergencias", "divergencia"}:
+            status_exibicao = "Executada com divergências"
+        elif atual in {"liberado_com_ressalvas", "excecao_historica_reconhecida", "evidencia_arquivada_com_pendencias"}:
+            status_exibicao = "Executada com ressalvas"
+        elif atual in {"falhou", "erro", "cancelado", "cancelada"}:
+            status_exibicao = "Execução com falha registrada"
+        else:
+            status_exibicao = "Registro localizado — revisar status"
+        saida.append({
+            "etapa": titulo, "status": status_exibicao,
+            "usuario": (evento or {}).get("usuario", ""),
+            "data_hora": (evento or {}).get("criado_em", ""),
+            "detalhe": (evento or {}).get("detalhe", ""),
+        })
     return saida
 
 
@@ -361,10 +393,10 @@ def renderizar_indicador_semanal() -> None:
         assinaturas_ok = bool(avaliacao.get("assinaturas_ok"))
         pronto_assinatura = bool(avaliacao.get("pronto_assinatura"))
         if fechado and pronto_assinatura and assinaturas_ok:
-            status_titulo = "FECHADA E APROVADA"
+            status_titulo = ("FECHADA POR EXCEÇÃO HISTÓRICA E APROVADA" if avaliacao.get("excecao_historica") else "FECHADA E APROVADA")
             status_color = "success"
         elif fechado and pronto_assinatura:
-            status_titulo = "FECHAMENTO CONCLUÍDO · APROVAÇÕES EM ANDAMENTO"
+            status_titulo = ("FECHADA POR EXCEÇÃO HISTÓRICA · APROVAÇÕES EM ANDAMENTO" if avaliacao.get("excecao_historica") else "FECHAMENTO CONCLUÍDO · APROVAÇÕES EM ANDAMENTO")
             status_color = "success"
         elif fechado:
             status_titulo = "FECHAMENTO SEMANAL CONCLUÍDO · ETAPAS FINAIS PENDENTES"
@@ -392,9 +424,16 @@ def renderizar_indicador_semanal() -> None:
             v3.metric("Pendentes em Creditar", str(sum(v for k, v in resumo.get("status", {}).items() if "".join(ch for ch in k.upper() if ch.isalnum()) == "CREDITAR")))
             v4.metric("Assinaturas semanais", f"{len(avaliacao.get('assinaturas') or {})}/3")
 
+            if avaliacao.get("excecao_historica"):
+                st.warning("Esta semana foi recuperada por exceção histórica. O dossiê preserva as diferenças encontradas nos relatórios originais; a assinatura confirma ciência dessas ressalvas, não uma reexecução dos motores.")
             etapas = _etapas_semana(eventos, avaliacao)
             with st.expander("Ver passo a passo do processo", expanded=False):
                 st.dataframe(pd.DataFrame(etapas), use_container_width=True, hide_index=True)
+                st.caption(
+                    "Concluída = etapa validada conforme a regra. Executada com divergências = o motor foi executado e "
+                    "registrou resultado, mas a conciliação não foi aprovada. Pendente — sem registro de execução = "
+                    "não há evento de execução localizado. Divergências não liberam assinatura automaticamente."
+                )
                 if avaliacao.get("fechamento"):
                     dados_fech = avaliacao["fechamento"].get("dados") if isinstance(avaliacao["fechamento"].get("dados"), dict) else {}
                     st.caption(
@@ -421,6 +460,23 @@ def renderizar_indicador_semanal() -> None:
                         "Etapa": ev.get("etapa"), "Evento": ev.get("evento"), "Status": ev.get("status"),
                         "Usuário": ev.get("usuario"), "Data/hora": ev.get("criado_em"), "Detalhe": ev.get("detalhe"),
                     } for ev in eventos]), use_container_width=True, hide_index=True)
+                    evento_importacao = _evento_mais_recente(eventos, "importacao_retroativa_registrada", "importacao_historica")
+                    if evento_importacao:
+                        dados_importacao = evento_importacao.get("dados") if isinstance(evento_importacao.get("dados"), dict) else {}
+                        arquivos_importados = dados_importacao.get("arquivos_importados") if isinstance(dados_importacao.get("arquivos_importados"), list) else []
+                        if arquivos_importados:
+                            st.markdown("##### Documentos arquivados na importação retroativa")
+                            st.dataframe(pd.DataFrame([{
+                                "Grupo": arq.get("categoria", ""),
+                                "Arquivo": arq.get("nome", ""),
+                                "Tamanho (MB)": round(int(arq.get("size", 0) or 0) / (1024 * 1024), 2),
+                                "SHA-256": str(arq.get("sha256", ""))[:16],
+                            } for arq in arquivos_importados]), use_container_width=True, hide_index=True)
+                            st.caption(
+                                f"Importação registrada por {dados_importacao.get('importado_por') or evento_importacao.get('usuario') or 'usuário não identificado'} · "
+                                f"{dados_importacao.get('importado_em') or evento_importacao.get('criado_em') or 'data/hora não informada'}. "
+                                "Os horários originais de execução não foram presumidos."
+                            )
                 else:
                     st.info("Ainda não há eventos históricos persistidos para esta semana.")
 
@@ -451,7 +507,10 @@ def renderizar_indicador_semanal() -> None:
                 else:
                     st.warning("Fechamento semanal registrado, mas há uma etapa anterior inconsistente. Reabra o fechamento no Check das Baixas para corrigir o histórico.")
 
-            _renderizar_assinaturas_semanais(inicio, fim, avaliacao, chave, usuario) if fechado else st.caption("O PDF de aprovação semanal aparecerá após o fechamento, a Recalendarização e as validações SAP 100%.")
+            if fechado:
+                _renderizar_assinaturas_semanais(inicio, fim, avaliacao, chave, usuario)
+            else:
+                st.caption("O PDF de aprovação semanal aparecerá após o fechamento, a Recalendarização e as validações SAP 100%.")
 
             if registros:
                 with st.expander("Ver transações históricas da semana", expanded=False):
@@ -467,6 +526,16 @@ def renderizar_indicador_semanal() -> None:
                         ]), use_container_width=True, hide_index=True)
             elif fechado:
                 st.info("O fechamento está registrado, mas não foram recuperadas transações históricas para apresentar os valores desta semana.")
+
+            # Recuperação excepcional da Semana 1 de dezembro/2026, cujo trabalho
+            # ocorreu fora do histórico persistente. O módulo é isolado e não
+            # reexecuta nem altera os motores das páginas operacionais.
+            if inicio == dt.date(2026, 12, 1) and fim == dt.date(2026, 12, 6):
+                from importacao_historica_semana import renderizar_importacao_historica_semana
+                renderizar_importacao_historica_semana(
+                    inicio, fim, semana, usuario,
+                    eventos=eventos, registros=registros,
+                )
 
     st.markdown("---")
     st.markdown("### Regra de consolidação")

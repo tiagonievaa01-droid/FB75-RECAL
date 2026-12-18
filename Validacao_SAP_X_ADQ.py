@@ -2591,6 +2591,20 @@ def render_pagina_validacao_sap_adq():
     ), None)
     fechamento_ok_adq = bool(evento_fechamento_adq and evento_fechamento_adq.get("status") == "fechamento_concluido")
     recal_ok_adq = bool(evento_recal_adq and evento_recal_adq.get("status") == "confirmada_pelo_operador")
+    evento_excecao_semana_adq = next((
+        ev for ev in reversed(eventos_semana_adq)
+        if ev.get("evento") == "excecao_historica_semana_reconhecida" and ev.get("status") == "reconhecida"
+    ), None)
+    if evento_excecao_semana_adq and periodo_inicio == datetime.date(2026, 12, 1):
+        dados_exc_adq = evento_excecao_semana_adq.get("dados") if isinstance(evento_excecao_semana_adq.get("dados"), dict) else {}
+        st.success("Semana 1 recuperada como exceção histórica. Esta página está em modo somente consulta; o motor SAP x ADQ não será reexecutado sobre os dados históricos.")
+        st.caption(f"Importação registrada por {dados_exc_adq.get('importado_por') or evento_excecao_semana_adq.get('usuario', '')} em {dados_exc_adq.get('importado_em') or evento_excecao_semana_adq.get('criado_em', '')}.")
+        for alerta in dados_exc_adq.get("alertas_auditoria") or []:
+            if isinstance(alerta, dict):
+                st.warning(str(alerta.get("mensagem") or alerta.get("codigo") or alerta))
+        st.info("Consulte o dossiê e as ressalvas anexadas antes de assinar a aprovação semanal.")
+        st.stop()
+
     somente_consulta_sap_adq = bool(
         fechamento_ok_adq and recal_ok_adq and evento_resultado_adq
         and evento_resultado_adq.get("status") == "conciliado_100"
@@ -2600,8 +2614,26 @@ def render_pagina_validacao_sap_adq():
         st.page_link("pages/3_Validacao_Baixa_FBL3N_FBL5N.py", label="Ir ao Check das Baixas SAP", icon=":material/checklist:")
         st.stop()
     if not recal_ok_adq:
-        st.warning("O Fechamento Semanal está concluído. Antes da Validação SAP x ADQ, confirme a Recalendarização em 100%.")
-        st.page_link("validacao_recalendarizacao_page.py", label="Ir à Recalendarização", icon=":material/event-repeat:")
+        st.warning(
+            f"O Fechamento Semanal da {periodo_label} está concluído. "
+            "Antes da Validação SAP x ADQ, confirme a Recalendarização em 100%."
+        )
+        if st.button(
+            f"Ir à Recalendarização — Semana {semana_ref}",
+            key=f"vsxadq_ir_recalendarizacao_{periodo_key}",
+            use_container_width=True,
+        ):
+            # Transfere explicitamente o período selecionado pela página SAP x ADQ.
+            # Evita que a Recalendarização recupere uma semana global antiga.
+            st.session_state["sin_retomada_por_periodo"] = {
+                "periodo_inicio": periodo_inicio.isoformat(),
+                "periodo_fim": periodo_fim.isoformat(),
+                "etapa": "recalendarizacao",
+            }
+            st.session_state["check_baixas_data_ref"] = periodo_inicio
+            st.session_state["vsxadq_data_ref"] = data_ref_sap_adq
+            st.session_state["vsxadq_periodo_inicializado"] = True
+            st.switch_page("validacao_recalendarizacao_page.py")
         st.stop()
     if somente_consulta_sap_adq:
         st.success("✅ Esta semana já está conciliada em 100% no SAP x ADQ. A etapa está em modo somente consulta histórica.")

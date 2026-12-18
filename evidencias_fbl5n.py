@@ -1,196 +1,37 @@
-"""Captura, comparação financeira e arquivamento de evidências da FBL5N.
+"""Arquivo privado e auditável de evidências FBL5N via Supabase Storage.
 
-O upload ao SharePoint usa Microsoft Graph com autenticação delegada por usuário
-(MSAL Authorization Code com validação de state e nonce). O token cache fica criptografado no Supabase;
-a imagem é enviada diretamente ao SharePoint e apenas metadados/links entram no
-histórico central após confirmação do Graph.
+Este módulo mantém a assinatura pública usada pelo app.py, mas não depende
+Microsoft Graph, OAuth, SharePoint ou consentimento administrativo. Os binários
+são enviados ao bucket privado já utilizado pelo Portal CAR; o histórico só é
+marcado após confirmação do Storage e gravação do evento central.
 """
 from __future__ import annotations
 
-import base64
 import datetime as dt
 import hashlib
 import os
 import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from urllib.parse import quote, urlparse
-from zoneinfo import ZoneInfo
 from typing import Any
 
-import requests
 import streamlit as st
 
-from historico_central import registrar_evento_etapa, consultar_eventos_periodo
-from sharepoint_oauth_delegado import (
-    obter_access_token_graph, renderizar_conexao_sharepoint,
-)
+from historico_central import agora_sao_paulo, registrar_evento_etapa, consultar_eventos_periodo
 
-GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-EXPECTED_SHAREPOINT_HOST = "sinimplante.sharepoint.com"
+EXTENSOES_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+EVENTO_EVIDENCIA_PORTAL = "evidencia_fbl5n_supabase_arquivada"
+EVENTOS_EVIDENCIA_LEGADOS = {"evidencia_fbl5n_sharepoint_arquivada"}
 
 
-class SharePointEvidenceError(RuntimeError):
-    """Erro controlado no arquivamento de evidências no SharePoint."""
+class EvidenceArchiveError(RuntimeError):
+    """Falha controlada no arquivo privado ou no índice de auditoria."""
 
 
-def _sp_config() -> dict[str, str]:
-    cfg: dict[str, Any] = {}
-    try:
-        raw = st.secrets.get("sharepoint", {})
-        if raw:
-            cfg = dict(raw)
-    except Exception:
-        cfg = {}
-    out = {
-        "tenant_id": str(cfg.get("tenant_id") or os.getenv("SHAREPOINT_TENANT_ID", "")).strip(),
-        "client_id": str(cfg.get("client_id") or os.getenv("SHAREPOINT_CLIENT_ID", "")).strip(),
-        "client_secret": str(cfg.get("client_secret") or os.getenv("SHAREPOINT_CLIENT_SECRET", "")).strip(),
-        "redirect_uri": str(cfg.get("redirect_uri") or os.getenv("SHAREPOINT_REDIRECT_URI", "https://sin-concilia.streamlit.app/")).strip(),
-        # Compatibilidade com a chave folder_share_url que o usuário já cadastrou.
-        "evidence_folder_share_url": str(
-            cfg.get("folder_share_url") or cfg.get("evidence_folder_share_url")
-            or os.getenv("SHAREPOINT_EVIDENCE_FOLDER_URL", "")
-        ).strip(),
-    }
-    return out
-
-
-def sharepoint_config_status() -> tuple[bool, list[str]]:
-    cfg = _sp_config()
-    faltantes = [
-        campo for campo in ("tenant_id", "client_id", "client_secret", "redirect_uri", "evidence_folder_share_url")
-        if not cfg.get(campo)
-    ]
-    if cfg.get("evidence_folder_share_url"):
-        host = (urlparse(cfg["evidence_folder_share_url"]).hostname or "").lower()
-        if host != EXPECTED_SHAREPOINT_HOST:
-            faltantes.append("evidence_folder_share_url (domínio SharePoint não reconhecido)")
-    return not faltantes, faltantes
-
-
-def _share_id_from_url(sharing_url: str) -> str:
-    parsed = urlparse(sharing_url)
-    if parsed.scheme != "https" or (parsed.hostname or "").lower() != EXPECTED_SHAREPOINT_HOST:
-        raise SharePointEvidenceError("O link configurado não pertence ao SharePoint corporativo esperado.")
-    encoded = base64.urlsafe_b64encode(sharing_url.encode("utf-8")).decode("ascii").rstrip("=")
-    return "u!" + encoded
-
-
-def _graph_error(response: requests.Response, etapa: str) -> SharePointEvidenceError:
-    detalhe = ""
-    try:
-        payload = response.json()
-        detalhe = str((payload.get("error") or {}).get("message") or "")
-    except Exception:
-        detalhe = (response.text or "")[:500]
-    if response.status_code in (401, 403):
-        return SharePointEvidenceError(
-            f"Microsoft Graph negou o acesso ({response.status_code}) durante {etapa}. "
-            "Confirme se o usuário conectado tem permissão de edição na pasta Financeiro e se "
-            "Files.ReadWrite foi consentida para a conta Microsoft. "
-            f"Detalhe: {detalhe or 'acesso não autorizado'}"
-        )
-    return SharePointEvidenceError(
-        f"Falha no Microsoft Graph durante {etapa} (HTTP {response.status_code}): "
-        f"{detalhe or 'sem detalhe retornado'}"
-    )
-
-
-def _obter_token_graph(email_usuario: str) -> str:
-    """Obtém token delegado da conta Microsoft vinculada ao usuário do portal."""
-    try:
-        return obter_access_token_graph(email_usuario)
-    except Exception as exc:
-        raise SharePointEvidenceError(str(exc)) from exc
-
-
-def _graph_request(method: str, url: str, token: str, etapa: str, **kwargs) -> dict[str, Any]:
-    headers = dict(kwargs.pop("headers", {}) or {})
-    headers["Authorization"] = f"Bearer {token}"
-    response = requests.request(method, url, headers=headers, timeout=60, **kwargs)
-    if not response.ok:
-        raise _graph_error(response, etapa)
-    if not response.content:
-        return {}
-    try:
-        return response.json()
-    except Exception:
-        return {}
-
-
-def _resolver_pasta_compartilhada(token: str, sharing_url: str) -> tuple[str, str, str]:
-    share_id = quote(_share_id_from_url(sharing_url), safe="")
-    item = _graph_request(
-        "GET", f"{GRAPH_BASE}/shares/{share_id}/driveItem", token,
-        "resolução da pasta compartilhada",
-        headers={"Prefer": "redeemSharingLink"},
-    )
-    if "folder" not in item or item.get("folder") is None:
-        raise SharePointEvidenceError("O link do SharePoint não aponta para uma pasta.")
-    drive_id = (item.get("parentReference") or {}).get("driveId")
-    folder_id = item.get("id")
-    if not drive_id or not folder_id:
-        raise SharePointEvidenceError("O Microsoft Graph não retornou os identificadores da pasta compartilhada.")
-    return str(drive_id), str(folder_id), str(item.get("webUrl") or sharing_url)
-
-
-def _listar_filhos(token: str, drive_id: str, folder_id: str) -> list[dict[str, Any]]:
-    url = f"{GRAPH_BASE}/drives/{quote(drive_id, safe='')}/items/{quote(folder_id, safe='')}/children"
-    params = {"$select": "id,name,folder,webUrl", "$top": "200"}
-    itens: list[dict[str, Any]] = []
-    while url:
-        data = _graph_request("GET", url, token, "consulta das pastas de evidência", params=params)
-        params = None
-        itens.extend(data.get("value") or [])
-        url = data.get("@odata.nextLink")
-    return itens
-
-
-def _obter_ou_criar_pasta_usuario(
-    token: str, drive_id: str, parent_id: str, nome_pasta: str,
-) -> tuple[str, str]:
-    itens = _listar_filhos(token, drive_id, parent_id)
-    for item in itens:
-        if item.get("name") == nome_pasta and item.get("folder") is not None:
-            return str(item["id"]), str(item.get("webUrl") or "")
-
-    url = f"{GRAPH_BASE}/drives/{quote(drive_id, safe='')}/items/{quote(parent_id, safe='')}/children"
-    criado = _graph_request(
-        "POST", url, token, "criação da pasta diária do usuário",
-        json={
-            "name": nome_pasta,
-            "folder": {},
-            "@microsoft.graph.conflictBehavior": "fail",
-        },
-    )
-    if not criado.get("id"):
-        raise SharePointEvidenceError("O Microsoft Graph não confirmou a criação da pasta diária.")
-    return str(criado["id"]), str(criado.get("webUrl") or "")
-
-
-def _upload_arquivo(
-    token: str, drive_id: str, folder_id: str, filename: str, content: bytes, mime: str,
-) -> dict[str, Any]:
-    url = (
-        f"{GRAPH_BASE}/drives/{quote(drive_id, safe='')}/items/{quote(folder_id, safe='')}"
-        f":/{quote(filename, safe='')}:/content"
-    )
-    return _graph_request(
-        "PUT", url, token, "envio da imagem",
-        headers={"Content-Type": mime}, data=content,
-    )
-
-
-def _nome_seguro(texto: str, limite: int = 70) -> str:
-    texto = re.sub(r"[^A-Za-z0-9_-]+", "_", texto or "")
-    texto = re.sub(r"_+", "_", texto).strip("_-")
-    return (texto or "Usuario")[:limite]
-
-
-def _nome_usuario_pasta(email: str) -> str:
-    local = (email or "usuario").split("@", 1)[0]
-    return _nome_seguro(local.replace(".", "_"), 60)
+def _nome_seguro(texto: str, limite: int = 100) -> str:
+    nome = os.path.basename(str(texto or "arquivo.png"))
+    nome = re.sub(r"[^A-Za-z0-9._-]+", "_", nome).strip("._")
+    return (nome or "evidencia.png")[:limite]
 
 
 def upload_evidencia_fbl5n(
@@ -198,85 +39,85 @@ def upload_evidencia_fbl5n(
     data_inicio: dt.date, data_fim: dt.date, run_token: str,
     comparacao: dict[str, Any], validacao_100: bool,
 ) -> dict[str, Any]:
-    cfg = _sp_config()
-    ok, faltantes = sharepoint_config_status()
-    if not ok:
-        raise SharePointEvidenceError(
-            "O envio automático ao SharePoint ainda não está configurado no Streamlit Secrets. "
-            "Campos ausentes/inválidos: " + ", ".join(faltantes)
-        )
+    """Grava a imagem no Storage privado e registra seu evento auditável."""
     if not conteudo:
-        raise SharePointEvidenceError("A imagem enviada está vazia.")
+        raise EvidenceArchiveError("A imagem enviada está vazia.")
     if len(conteudo) > MAX_IMAGE_BYTES:
-        raise SharePointEvidenceError("Cada captura deve ter no máximo 20 MB.")
-    ext = os.path.splitext(nome_original or "")[1].lower()
-    permitidos = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
-    if ext not in permitidos:
-        raise SharePointEvidenceError("Formato de imagem não permitido. Utilize PNG ou JPG.")
-    mime = permitidos[ext]
+        raise EvidenceArchiveError("Cada captura deve ter no máximo 20 MB.")
+    nome_original = _nome_seguro(nome_original)
+    ext = os.path.splitext(nome_original)[1].lower()
+    if ext not in EXTENSOES_MIME:
+        raise EvidenceArchiveError("Formato de imagem não permitido. Utilize PNG ou JPG.")
+    mime = EXTENSOES_MIME[ext]
+    usuario = str(email_usuario or "").strip().lower()
+    if not usuario or "@" not in usuario:
+        raise EvidenceArchiveError("Não foi possível identificar o usuário autenticado do Portal CAR.")
+    if not isinstance(data_inicio, dt.date) or not isinstance(data_fim, dt.date) or data_fim < data_inicio:
+        raise EvidenceArchiveError("Período inválido para arquivar a evidência.")
 
-    agora = dt.datetime.now(ZoneInfo("America/Sao_Paulo"))
-    usuario_pasta = _nome_usuario_pasta(email_usuario)
-    nome_pasta = f"{agora:%d-%m-%Y}_{usuario_pasta}"
-    hash_imagem = hashlib.sha256(conteudo).hexdigest()
-    periodo = f"{data_inicio:%d-%m-%Y}_a_{data_fim:%d-%m-%Y}"
-    id_upload = os.urandom(4).hex()
-    filename = f"FBL5N_{periodo}_{agora:%H%M%S}_{hash_imagem[:8]}_{id_upload}{ext}"
-
-    token = _obter_token_graph(email_usuario)
-    drive_id, parent_id, parent_url = _resolver_pasta_compartilhada(
-        token, cfg["evidence_folder_share_url"]
+    digest = hashlib.sha256(conteudo).hexdigest()
+    _, _, semana = _periodo_semana(data_inicio)
+    storage_path = (
+        f"evidencias_sap/{data_inicio:%Y/%m}/semana_{semana:02d}/FBL5N/"
+        f"{digest}_{nome_original}"
     )
-    folder_user_id, folder_user_url = _obter_ou_criar_pasta_usuario(
-        token, drive_id, parent_id, nome_pasta
-    )
-    nome_pasta_periodo = f"Semana_{data_inicio:%d-%m-%Y}_a_{data_fim:%d-%m-%Y}"
-    folder_id, folder_url = _obter_ou_criar_pasta_usuario(
-        token, drive_id, folder_user_id, nome_pasta_periodo
-    )
-    uploaded = _upload_arquivo(token, drive_id, folder_id, filename, conteudo, mime)
-    if not uploaded.get("id") or not uploaded.get("webUrl"):
-        raise SharePointEvidenceError("O SharePoint não retornou a confirmação e o link do arquivo enviado.")
+    agora = agora_sao_paulo()
+    from recuperacao_execucao import _upload_storage, _download_storage
+    try:
+        _upload_storage(storage_path, conteudo, mime)
+        bytes_confirmados = _download_storage(storage_path)
+        if hashlib.sha256(bytes_confirmados).hexdigest() != digest:
+            raise RuntimeError("O SHA-256 do arquivo recuperado do Storage não coincide com o original.")
+    except Exception as exc:
+        raise EvidenceArchiveError(f"O Supabase Storage não confirmou a gravação por leitura de retorno. A evidência não foi registrada: {exc}") from exc
 
     evidencia = {
-        "arquivo_nome": filename,
-        "arquivo_hash": hash_imagem,
-        "sharepoint_web_url": uploaded.get("webUrl"),
-        "sharepoint_folder_url": folder_url or folder_user_url or parent_url,
-        "sharepoint_folder_name": nome_pasta + "/" + nome_pasta_periodo,
-        "sharepoint_item_id": uploaded.get("id"),
-        "sharepoint_drive_id": drive_id,
-        "data_upload_sao_paulo": agora.isoformat(),
-        "usuario": email_usuario,
+        "arquivo_nome": nome_original,
+        "arquivo_hash": digest,
+        "storage_path": storage_path,
+        "storage_bucket": "portal-car-recuperacao",
+        "mime": mime,
+        "size": len(conteudo),
+        "data_upload_sao_paulo": agora,
+        "usuario": usuario,
         "periodo_inicio": data_inicio.isoformat(),
         "periodo_fim": data_fim.isoformat(),
-        "run_token_validacao": run_token,
+        "run_token_validacao": str(run_token or ""),
         "validacao_100": bool(validacao_100),
-        "comparacao": comparacao,
+        "comparacao": comparacao or {},
+        "destino": "Supabase Storage privado; nenhum envio ao SharePoint foi realizado.",
     }
     token_evento = hashlib.sha256(
-        f"{run_token}|{hash_imagem}|{filename}".encode("utf-8")
+        f"{data_inicio}|{data_fim}|FBL5N|{digest}".encode("utf-8")
     ).hexdigest()
     try:
-        registrar_evento_etapa(
+        evento = registrar_evento_etapa(
             etapa="validacao_baixa_automatica",
-            evento="evidencia_fbl5n_sharepoint_arquivada",
+            evento=EVENTO_EVIDENCIA_PORTAL,
             status="evidencia_arquivada_100" if validacao_100 else "evidencia_arquivada_com_pendencias",
             data_inicio=data_inicio, data_fim=data_fim,
-            run_token=token_evento, usuario=email_usuario,
+            run_token=token_evento, usuario=usuario,
             detalhe=(
-                "Captura FBL5N arquivada no SharePoint após validação financeira de 100%."
+                "Captura FBL5N arquivada no Storage privado do Portal CAR após comparação aprovada."
                 if validacao_100 else
-                "Captura FBL5N arquivada no SharePoint; validação possui divergências ou não atingiu 100%."
+                "Captura FBL5N arquivada no Storage privado do Portal CAR; a validação possui ressalvas ou pendências."
             ),
-            arquivo_nome=filename, arquivo_hash=hash_imagem,
+            arquivo_nome=nome_original, arquivo_hash=digest,
             dados=evidencia,
         )
     except Exception as exc:
-        # Não esconder o fato de que o arquivo foi enviado: a falha é somente
-        # no índice de auditoria do Supabase, e a URL do SharePoint continua válida.
-        evidencia["historico_supabase_erro"] = str(exc)
+        raise EvidenceArchiveError(
+            "O arquivo foi confirmado no Storage privado, mas o evento do histórico central não foi confirmado. "
+            f"Caminho preservado para tentativa idempotente: {storage_path}. Erro: {exc}"
+        ) from exc
+    evidencia["evento_historico"] = evento
+    evidencia["historico_confirmado"] = True
     return evidencia
+
+
+def _periodo_semana(data: dt.date) -> tuple[dt.date, dt.date, int]:
+    from historico_relatorio_semanal import periodo_semanal_mes
+    return periodo_semanal_mes(data)
 
 
 def _centavos(valor: Any) -> int:
@@ -290,7 +131,6 @@ def _centavos(valor: Any) -> int:
             texto = str(valor).strip()
             texto = texto.replace("R$", "").replace("\u00a0", "").replace(" ", "")
             if "," in texto and "." in texto:
-                # O separador mais à direita é tratado como decimal.
                 if texto.rfind(",") > texto.rfind("."):
                     texto = texto.replace(".", "").replace(",", ".")
                 else:
@@ -311,11 +151,12 @@ def renderizar_evidencias_fbl5n(
     *, resultado: dict[str, Any], data_inicio: dt.date, data_fim: dt.date,
     email_usuario: str, validacao_100: bool,
 ) -> None:
+    """Interface compatível com app.py; evidências são privadas e independem do SharePoint."""
     st.markdown("---")
     st.markdown("### Evidência SAP e auditoria — FBL5N")
     st.caption(
-        "Após validar e atualizar o XLSM, anexe a captura da tela do SAP FBL5N "
-        "com o mesmo período selecionado. O portal registra os valores conciliados e arquiva a imagem."
+        "Anexe a captura da tela do SAP FBL5N referente ao mesmo período. "
+        "O arquivo será salvo no Storage privado do Portal CAR/Supabase; não depende de autorização Microsoft nem é enviado ao SharePoint."
     )
 
     encontrados = resultado.get("encontrados") or []
@@ -350,43 +191,25 @@ def renderizar_evidencias_fbl5n(
     elif certificado:
         st.success(
             f"Comparação aprovada em 100% para {data_inicio:%d/%m/%Y} a {data_fim:%d/%m/%Y}. "
-            "Todos os grupos FBL5N foram conciliados e os valores dos grupos reconhecidos coincidem até o centavo."
+            "Todos os grupos FBL5N foram conciliados e os valores reconhecidos coincidem até o centavo."
         )
     elif valores_exatos:
-        st.warning(
-            "Os valores dos grupos correspondentes coincidem, mas a validação geral não atingiu 100% "
-            "ou ainda existem divergências. A evidência será registrada sem certificação de fechamento."
-        )
+        st.warning("Os valores dos grupos correspondentes coincidem, mas a validação geral não atingiu 100% ou ainda existem divergências. A evidência será arquivada sem certificação de fechamento.")
     else:
-        st.error(
-            "A comparação financeira não está aprovada. Não é possível marcar esta execução como 100% conciliada. "
-            f"Diferença apurada: {_moeda_centavos(diferenca)}."
-        )
+        st.error("A comparação financeira não está aprovada. A evidência poderá ser arquivada, mas não marcará a etapa como 100%. " + f"Diferença apurada: {_moeda_centavos(diferenca)}.")
 
     st.caption(
-        f"Período validado: {data_inicio:%d/%m/%Y} a {data_fim:%d/%m/%Y} | "
+        f"Período: {data_inicio:%d/%m/%Y} a {data_fim:%d/%m/%Y} | "
         f"Grupos FBL5N: {qtd_conciliados}/{qtd_grupos} | "
-        f"Vendas com correspondência: {len(encontrados)} | "
-        f"Executor: {email_usuario or 'usuário não identificado'}"
+        f"Vendas com correspondência: {len(encontrados)} | Usuário: {email_usuario or 'não identificado'}"
     )
 
-    config_ok, faltantes = sharepoint_config_status()
-    conectado = False
-    if not config_ok:
-        st.warning(
-            "O destino SharePoint já está definido, mas faltam configurações no Streamlit Secrets: "
-            + ", ".join(faltantes) + "."
-        )
-    else:
-        conectado = renderizar_conexao_sharepoint(email_usuario)
-
-    run_token = str(resultado.get("run_token") or "sem-token")[:20]
+    run_token = str(resultado.get("run_token") or "sem-token")[:32]
     arquivos = st.file_uploader(
         "Anexar print(s) da tela SAP FBL5N",
-        type=["png", "jpg", "jpeg"],
-        accept_multiple_files=True,
+        type=["png", "jpg", "jpeg"], accept_multiple_files=True,
         key=f"evidencia_fbl5n_upload_{run_token}_{data_inicio.isoformat()}_{data_fim.isoformat()}",
-        help="Anexe capturas feitas no computador após consultar a FBL5N no SAP, com o mesmo período da validação. Máximo de 20 MB por imagem.",
+        help="Capturas feitas no SAP, com o período correspondente. Até 20 MB por imagem.",
     )
     if arquivos:
         for arquivo in arquivos:
@@ -395,46 +218,29 @@ def renderizar_evidencias_fbl5n(
             else:
                 st.image(arquivo, caption=arquivo.name, use_container_width=True)
 
-    col_upload, col_folder = st.columns([2, 1])
-    with col_upload:
-        enviar = st.button(
-            "📤 Registrar evidência e salvar no SharePoint",
-            type="primary", use_container_width=True,
-            disabled=not bool(arquivos) or not config_ok or not conectado,
-            key=f"evidencia_fbl5n_enviar_{run_token}_{data_inicio.isoformat()}_{data_fim.isoformat()}",
-        )
-    with col_folder:
-        folder_url = _sp_config().get("evidence_folder_share_url", "")
-        if folder_url:
-            st.link_button("📂 Abrir pasta SharePoint", folder_url, use_container_width=True)
-
-    if arquivos and (not config_ok or not conectado):
-        for arquivo in arquivos:
-            st.download_button(
-                f"Baixar para envio manual: {arquivo.name}",
-                data=arquivo.getvalue(), file_name=arquivo.name,
-                mime=arquivo.type or "application/octet-stream",
-                key=f"evidencia_fbl5n_manual_{run_token}_{hashlib.sha256(arquivo.getvalue()).hexdigest()[:8]}",
-            )
-
+    enviar = st.button(
+        "📤 Salvar evidência no Portal CAR (Storage privado)",
+        type="primary", use_container_width=True,
+        disabled=not bool(arquivos) or not bool(email_usuario),
+        key=f"evidencia_fbl5n_enviar_{run_token}_{data_inicio.isoformat()}_{data_fim.isoformat()}",
+    )
     if enviar:
-        sucesso = 0
-        falhas = []
         comparacao = {
-            "data_inicio": data_inicio.isoformat(),
-            "data_fim": data_fim.isoformat(),
-            "valor_xlsm_centavos": total_xlsm,
-            "valor_fbl5n_centavos": total_fbl5n,
-            "diferenca_centavos": diferenca,
-            "grupos_fbl5n": qtd_grupos,
-            "grupos_conciliados": qtd_conciliados,
-            "cobertura_percentual": cobertura,
+            "data_inicio": data_inicio.isoformat(), "data_fim": data_fim.isoformat(),
+            "valor_xlsm_centavos": total_xlsm, "valor_fbl5n_centavos": total_fbl5n,
+            "diferenca_centavos": diferenca, "grupos_fbl5n": qtd_grupos,
+            "grupos_conciliados": qtd_conciliados, "cobertura_percentual": cobertura,
             "vendas_com_correspondencia": len(encontrados),
             "comparacao_valores_exatos": valores_exatos,
-            "erro_leitura_valores": erro_leitura_valores,
+            "validacao_100": certificado, "erro_leitura_valores": erro_leitura_valores,
         }
-        with st.spinner("Enviando evidências ao SharePoint e registrando o histórico..."):
+        salvos = 0
+        falhas = []
+        with st.spinner("Salvando evidências no Storage privado e registrando o histórico do período..."):
             for arquivo in arquivos:
+                if int(getattr(arquivo, "size", 0) or 0) > MAX_IMAGE_BYTES:
+                    falhas.append(f"{arquivo.name}: limite de 20 MB excedido.")
+                    continue
                 try:
                     evidencia = upload_evidencia_fbl5n(
                         conteudo=arquivo.getvalue(), nome_original=arquivo.name,
@@ -443,20 +249,13 @@ def renderizar_evidencias_fbl5n(
                         run_token=run_token, comparacao=comparacao,
                         validacao_100=certificado,
                     )
-                    sucesso += 1
-                    st.success(f"Evidência enviada ao SharePoint: {evidencia['arquivo_nome']}")
-                    st.link_button("Abrir imagem no SharePoint", evidencia["sharepoint_web_url"], key=f"evid_fbl5n_link_{evidencia['arquivo_hash'][:10]}")
-                    if evidencia.get("historico_supabase_erro"):
-                        st.warning(
-                            "O arquivo está salvo no SharePoint, mas o índice do histórico central não foi atualizado: "
-                            + str(evidencia["historico_supabase_erro"])
-                        )
-                    else:
-                        st.caption("Metadados e link registrados no histórico central do período.")
+                    salvos += 1
+                    st.success(f"Evidência arquivada e indexada no histórico: {evidencia['arquivo_nome']}.")
+                    st.caption(f"SHA-256: {evidencia['arquivo_hash']} · Storage: {evidencia['storage_path']}")
                 except Exception as exc:
                     falhas.append(f"{arquivo.name}: {exc}")
-        if sucesso:
-            st.success(f"{sucesso} evidência(s) enviada(s) e registrada(s) no histórico central.")
+        if salvos:
+            st.success(f"{salvos} evidência(s) efetivamente confirmada(s) no Storage e no histórico central.")
         for falha in falhas:
             st.error(falha)
 
@@ -466,24 +265,33 @@ def renderizar_evidencias_fbl5n(
             evidencias = [
                 e for e in eventos
                 if e.get("etapa") == "validacao_baixa_automatica"
-                and e.get("evento") == "evidencia_fbl5n_sharepoint_arquivada"
+                and e.get("evento") in ({EVENTO_EVIDENCIA_PORTAL} | EVENTOS_EVIDENCIA_LEGADOS)
             ]
             if not evidencias:
                 st.info("Ainda não existem capturas arquivadas para este período.")
             else:
                 evidencias.sort(key=lambda x: str(x.get("criado_em") or ""), reverse=True)
-                for item in evidencias:
+                from recuperacao_execucao import _download_storage
+                for idx, item in enumerate(evidencias):
                     dados = item.get("dados") if isinstance(item.get("dados"), dict) else {}
-                    st.markdown(
-                        f"**{item.get('arquivo_nome', 'Evidência FBL5N')}** — "
-                        f"{item.get('usuario', 'Usuário não identificado')} — {item.get('criado_em', '')}"
-                    )
-                    if dados.get("validacao_100"):
-                        st.success("Validação registrada como 100% conciliada.")
+                    st.markdown(f"**{item.get('arquivo_nome', 'Evidência FBL5N')}** — {item.get('usuario', 'Usuário não identificado')} — {item.get('criado_em', '')}")
+                    if item.get("status") == "evidencia_arquivada_100" or dados.get("validacao_100"):
+                        st.success("Comparação registrada como 100% conciliada nesta execução.")
                     else:
-                        st.warning("Evidência arquivada com pendências de validação.")
-                    url = dados.get("sharepoint_web_url")
-                    if url:
-                        st.link_button("Abrir evidência", url, key=f"evid_fbl5n_hist_link_{item.get('event_key', item.get('arquivo_hash', 'evid'))}")
+                        st.warning("Evidência arquivada com pendências de validação; não certifica fechamento em 100%.")
+                    storage_path = str(dados.get("storage_path") or "")
+                    if storage_path:
+                        try:
+                            conteudo = _download_storage(storage_path)
+                            st.download_button(
+                                "⬇️ Baixar evidência arquivada", data=conteudo,
+                                file_name=str(item.get("arquivo_nome") or "Evidencia_FBL5N.png"),
+                                mime=str(dados.get("mime") or "image/png"),
+                                key=f"evid_fbl5n_download_{item.get('event_key', idx)}",
+                            )
+                        except Exception as exc:
+                            st.error(f"Arquivo consta no histórico, mas não foi possível baixá-lo do Storage: {exc}")
+                    elif (dados.get("sharepoint_web_url") or ""):
+                        st.link_button("Abrir registro legado no SharePoint", dados["sharepoint_web_url"], key=f"evid_fbl5n_legacy_{item.get('event_key', idx)}")
         except Exception as exc:
             st.warning(f"Não foi possível consultar o histórico de evidências: {exc}")

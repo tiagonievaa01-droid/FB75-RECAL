@@ -60,9 +60,30 @@ renderizar_aviso_recuperacao()
 try:
     import datetime as _dt_recal
     from historico_relatorio_semanal import periodo_semanal_mes as _periodo_semana_recal, hoje_sao_paulo as _hoje_recal
-    _ref_recal = st.session_state.get("montagem_relatorio_semana_data_ref") or _hoje_recal()
-    if isinstance(_ref_recal, str):
-        _ref_recal = _dt_recal.date.fromisoformat(_ref_recal[:10])
+    _ref_recal = None
+    _retomada_recal = st.session_state.get("sin_retomada_por_periodo")
+    _retomada_recal_valida = (
+        _retomada_recal
+        if isinstance(_retomada_recal, dict)
+        and str(_retomada_recal.get("etapa") or "") == "recalendarizacao"
+        else None
+    )
+    _candidatos_ref_recal = [
+        # Só uma navegação explicitamente destinada à Recalendarização tem precedência.
+        (_retomada_recal_valida or {}).get("periodo_inicio") if _retomada_recal_valida else None,
+        st.session_state.get("vsxadq_data_ref"),
+        st.session_state.get("check_baixas_data_ref"),
+        st.session_state.get("montagem_relatorio_semana_data_ref"),
+    ]
+    for _candidato_recal in _candidatos_ref_recal:
+        if not _candidato_recal:
+            continue
+        try:
+            _ref_recal = _candidato_recal if isinstance(_candidato_recal, _dt_recal.date) else _dt_recal.date.fromisoformat(str(_candidato_recal)[:10])
+            break
+        except Exception:
+            continue
+    _ref_recal = _ref_recal or _hoje_recal()
     _ini_recal, _fim_recal, _num_recal = _periodo_semana_recal(_ref_recal)
     from fechamento_central import consultar_fechamento_semanal as _consultar_fechamento_recal, consultar_eventos_semana as _eventos_recal
     _fechamento_recal = _consultar_fechamento_recal(_ini_recal, _fim_recal)
@@ -77,6 +98,18 @@ except Exception as _exc_status_recal:
     _eventos_semana_recal = []
     _recal_ja_concluida = None
     st.warning(f"Não foi possível consultar o estado semanal da Recalendarização: {_exc_status_recal}")
+
+_evento_excecao_recal = next((
+    e for e in reversed(_eventos_semana_recal)
+    if e.get("evento") == "excecao_historica_semana_reconhecida" and e.get("status") == "reconhecida"
+), None)
+if _evento_excecao_recal and _ini_recal == _dt_recal.date(2026, 12, 1):
+    _dados_exc_recal = _evento_excecao_recal.get("dados") if isinstance(_evento_excecao_recal.get("dados"), dict) else {}
+    st.success("Semana 1 registrada como exceção histórica. Recalendarização preservada em consulta; nenhum motor será reexecutado.")
+    st.caption(f"Responsável: {_dados_exc_recal.get('importado_por') or _evento_excecao_recal.get('usuario', '')} · {_dados_exc_recal.get('importado_em') or _evento_excecao_recal.get('criado_em', '')}")
+    st.info("As ressalvas dos relatórios originais permanecem no dossiê de aprovação semanal.")
+    renderizar_rodape_sin("S.I.N. Implant System • Recalendarização — exceção histórica")
+    st.stop()
 
 if not (_fechamento_recal and _fechamento_recal.get("status") == "fechamento_concluido"):
     st.warning(
@@ -102,7 +135,7 @@ if _recal_ja_concluida:
     renderizar_rodape_sin("S.I.N. Implant System • Histórico da Recalendarização")
     st.stop()
 
-if not etapa_concluida("recalendarizacao"):
+if not _recal_ja_concluida:
     iniciar_etapa("recalendarizacao", "Módulo de recalendarização aberto; aguardando confirmação operacional.")
 renderizar_botao_instrucoes("recalendarizacao")
 
@@ -361,17 +394,17 @@ _renderizar_recalendarizacao_compartilhada()
 # liberação da próxima tela exige confirmação explícita do operador.
 # A conclusão é consultada no Supabase por período, para que todos os
 # usuários reconheçam a confirmação feita por qualquer operador/sessão.
-recal_concluida = etapa_concluida("recalendarizacao")
+recal_concluida = bool(_recal_ja_concluida)
 if not recal_concluida:
-    st.info("Após executar a recalendarização no módulo acima, confirme somente quando todas as linhas estiverem processadas e sem divergências.")
-    if st.button("Confirmar recalendarização concluída em 100%", type="primary", key="recal_confirmar_fluxo"):
-        confirmar_recalendarizacao()
-        st.success("Recalendarização confirmada. Validação SAP x ADQ está liberada.")
+    st.info(f"Após executar a recalendarização da Semana {_num_recal} ({_ini_recal:%d/%m/%Y} a {_fim_recal:%d/%m/%Y}), confirme somente quando todas as linhas estiverem processadas e sem divergências.")
+    if st.button("Confirmar recalendarização concluída em 100%", type="primary", key=f"recal_confirmar_fluxo_{_ini_recal.isoformat()}"):
+        confirmar_recalendarizacao(periodo=(_ini_recal, _fim_recal))
+        st.success(f"Recalendarização da Semana {_num_recal} confirmada no histórico do período correto. Validação SAP x ADQ está liberada.")
         st.rerun()
 else:
-    st.success("✅ Recalendarização confirmada. Validação SAP x ADQ está liberada.")
-    if st.button("Reabrir etapa de recalendarização", key="recal_reabrir_fluxo"):
-        invalidar_fluxo_desde("recalendarizacao")
+    st.success(f"✅ Recalendarização da Semana {_num_recal} confirmada. Validação SAP x ADQ está liberada.")
+    if st.button("Reabrir etapa de recalendarização", key=f"recal_reabrir_fluxo_{_ini_recal.isoformat()}"):
+        invalidar_fluxo_desde("recalendarizacao", periodo=(_ini_recal, _fim_recal))
         st.rerun()
 
 renderizar_rodape_sin()

@@ -133,6 +133,15 @@ def consultar_assinaturas_semanais(
 
 def proxima_etapa_semana(eventos: list[dict[str, Any]]) -> tuple[str, str]:
     """Identifica o primeiro passo ainda não concluído para orientar a retomada."""
+    evento_exc = next((e for e in _ordenar_eventos(eventos) if e.get("evento") == "excecao_historica_semana_reconhecida" and e.get("status") == "reconhecida"), None)
+    if evento_exc:
+        try:
+            inicio_exc = dt.date.fromisoformat(str(evento_exc.get("periodo_inicio"))[:10])
+            fim_exc = dt.date.fromisoformat(str(evento_exc.get("periodo_fim"))[:10])
+            if _excecao_historica_semana(eventos, inicio_exc, fim_exc):
+                return "concluido", "Semana reconhecida por exceção histórica; aguardando aprovações"
+        except Exception:
+            pass
     montagem = _ultimo_evento(eventos, "montagem_concluida_snapshot", "montar_dados")
     equals = _ultimo_evento(eventos, "resultado_validacao_equals", "validacao_equals")
     baixa = _ultimo_evento(eventos, "resultado_validacao_fbl5n", "validacao_baixa_automatica")
@@ -227,6 +236,35 @@ def resumo_financeiro_semana(data_inicio: dt.date, data_fim: dt.date) -> dict[st
     }
 
 
+
+
+def _excecao_historica_semana(eventos: list[dict[str, Any]], inicio: dt.date, fim: dt.date) -> dict[str, Any] | None:
+    """Aceita somente a exceção controlada da Semana 1 após confirmação de leitura do banco."""
+    if inicio != dt.date(2026, 12, 1) or fim != dt.date(2026, 12, 6):
+        return None
+    evento = _ultimo_evento(eventos, "excecao_historica_semana_reconhecida", "importacao_historica")
+    if not evento or evento.get("status") != "reconhecida":
+        return None
+    dados = evento.get("dados") if isinstance(evento.get("dados"), dict) else {}
+    tx = dados.get("transacoes_confirmadas_supabase") if isinstance(dados.get("transacoes_confirmadas_supabase"), dict) else {}
+    arquivos = dados.get("arquivos_importados") if isinstance(dados.get("arquivos_importados"), list) else []
+    pacote_original = next((x for x in arquivos if isinstance(x, dict) and x.get("categoria") == "Pacote_Original"), None)
+    try:
+        quantidade_ok = int(tx.get("quantidade_confirmada_leitura", 0)) == int(tx.get("quantidade_esperada", -1)) and int(tx.get("quantidade_esperada", 0)) > 0
+    except Exception:
+        quantidade_ok = False
+    if not quantidade_ok or not pacote_original or str(pacote_original.get("sha256") or "") != str(evento.get("arquivo_hash") or ""):
+        return None
+    run_token = str(evento.get("run_token") or "")
+    etapas_confirmadas = []
+    for item in eventos:
+        dados_item = item.get("dados") if isinstance(item.get("dados"), dict) else {}
+        if run_token and item.get("run_token") == run_token and dados_item.get("etapa_reconhecida_por_excecao") is True:
+            etapas_confirmadas.append(item)
+    if len(etapas_confirmadas) < 8:
+        return None
+    return evento
+
 def avaliar_fechamento_semanal(data_inicio: dt.date, data_fim: dt.date) -> dict[str, Any]:
     eventos = consultar_eventos_semana(data_inicio, data_fim)
     fechamento = _ultimo_evento(eventos, EVENTO_FECHAMENTO_SEMANAL, "validacao_sap")
@@ -235,20 +273,28 @@ def avaliar_fechamento_semanal(data_inicio: dt.date, data_fim: dt.date) -> dict[
     adq = _ultimo_evento(eventos, "resultado_validacao_sap_adq", "validacao_sap_adq")
     assinaturas = consultar_assinaturas_semanais(data_inicio, data_fim, eventos)
     resumo = resumo_financeiro_semana(data_inicio, data_fim)
+    excecao = _excecao_historica_semana(eventos, data_inicio, data_fim)
+    dados_excecao = excecao.get("dados") if excecao and isinstance(excecao.get("dados"), dict) else {}
     fechamento_ok = bool(fechamento and fechamento.get("status") == "fechamento_concluido")
-    check_ok = bool(check and check.get("status") == "conciliado_100")
+    check_ok = bool(check and (check.get("status") == "conciliado_100" or (excecao and check.get("status") == "excecao_historica_reconhecida")))
     recalendarizacao_ok = bool(recalendarizacao and recalendarizacao.get("status") == "confirmada_pelo_operador")
-    adq_ok = bool(adq and adq.get("status") == "conciliado_100")
+    adq_ok = bool(adq and (adq.get("status") == "conciliado_100" or (excecao and adq.get("status") == "excecao_historica_reconhecida")))
+    if excecao:
+        # A exceção libera assinatura com ressalvas; ela NÃO converte divergências em 100%.
+        fechamento_ok = bool(fechamento_ok and check_ok and recalendarizacao_ok and adq_ok)
     assinaturas_ok = all(x["etapa"] in assinaturas for x in APROVADORES_SEMANAIS)
+    pronto_assinatura = fechamento_ok and check_ok and recalendarizacao_ok and adq_ok
     return {
         "periodo_inicio": data_inicio.isoformat(), "periodo_fim": data_fim.isoformat(),
         "eventos": eventos, "fechamento": fechamento, "check": check,
         "recalendarizacao": recalendarizacao, "adq": adq,
         "fechamento_ok": fechamento_ok, "check_ok": check_ok,
         "recalendarizacao_ok": recalendarizacao_ok, "adq_ok": adq_ok,
+        "excecao_historica": bool(excecao), "evento_excecao_historica": excecao,
+        "dados_excecao_historica": dados_excecao,
         "assinaturas": assinaturas, "assinaturas_ok": assinaturas_ok,
-        "pronto_assinatura": fechamento_ok and check_ok and recalendarizacao_ok and adq_ok,
-        "pronto_mensal": fechamento_ok and check_ok and recalendarizacao_ok and adq_ok and assinaturas_ok,
+        "pronto_assinatura": pronto_assinatura,
+        "pronto_mensal": pronto_assinatura and assinaturas_ok,
         "resumo": resumo, "proxima_etapa": proxima_etapa_semana(eventos),
     }
 
@@ -294,7 +340,30 @@ def _gerar_pdf_aprovacao_semanal(
         pdf.cell(largura, 7, safe("VALIDACOES E FECHAMENTO"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "", 9)
         for label, ok in (("Fechamento semanal", avaliacao.get("fechamento_ok")), ("Check das Baixas SAP", avaliacao.get("check_ok")), ("Recalendarizacao", avaliacao.get("recalendarizacao_ok")), ("Validacao SAP x ADQ", avaliacao.get("adq_ok"))):
-            pdf.multi_cell(largura, 5, safe(f"{label}: {'CONCLUIDO / 100%' if ok else 'PENDENTE'}"))
+            if avaliacao.get("excecao_historica") and ok:
+                status_linha = "RECONHECIDA POR EXCECAO HISTORICA — NAO REEXECUTADA NESTA IMPORTACAO"
+            else:
+                status_linha = "CONCLUIDO / 100%" if ok else "PENDENTE"
+            pdf.multi_cell(largura, 5, safe(f"{label}: {status_linha}"))
+        if avaliacao.get("excecao_historica"):
+            dados_exc = avaliacao.get("dados_excecao_historica") or {}
+            pdf.ln(2)
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.cell(largura, 6, safe("RESSALVAS DA EXCECAO HISTORICA"), new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("Helvetica", "", 8)
+            pdf.multi_cell(largura, 4, safe("As etapas foram reconhecidas por declaracao do responsavel autenticado. Este termo nao afirma que os motores foram reexecutados nesta importacao nem transforma divergencias documentais em conciliacao de 100%."))
+            for alerta in dados_exc.get("alertas_auditoria") or []:
+                if isinstance(alerta, dict):
+                    pdf.multi_cell(largura, 4, safe("- " + str(alerta.get("mensagem") or alerta.get("codigo") or alerta)))
+            auditoria = dados_exc.get("auditoria_sap") or {}
+            fbl3n = auditoria.get("FBL3N") if isinstance(auditoria, dict) else {}
+            if fbl3n:
+                pdf.multi_cell(largura, 4, safe(f"FBL3N: {fbl3n.get('linhas_adicionais_no_relatorio', 0)} linha(s) adicional(is), diferenca de R$ {float(fbl3n.get('diferenca') or 0):,.2f}."))
+            eq = dados_exc.get("auditoria_equals") or {}
+            abertos = sum(int(v or 0) for k, v in (eq.get("status") or {}).items() if "ABERTO" in str(k).upper() or "PENDENTE" in str(k).upper())
+            if abertos:
+                pdf.multi_cell(largura, 4, safe(f"Equals: {abertos} registro(s) em aberto no arquivo recebido."))
+            pdf.multi_cell(largura, 4, safe(f"Importado por: {dados_exc.get('importado_por', '')} em {dados_exc.get('importado_em', '')}."))
         pdf.ln(3)
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(largura, 7, safe("APROVACOES SEMANAIS"), new_x="LMARGIN", new_y="NEXT")
@@ -321,7 +390,7 @@ def _gerar_pdf_aprovacao_semanal(
 def gerar_pdf_aprovacao_semanal(data_inicio: dt.date, data_fim: dt.date, usuario: str = "") -> dict[str, Any]:
     avaliacao = avaliar_fechamento_semanal(data_inicio, data_fim)
     if not avaliacao["pronto_assinatura"]:
-        raise RuntimeError("O PDF semanal só é liberado após Fechamento Semanal Concluído, Check SAP 100% e SAP x ADQ 100%.")
+        raise RuntimeError("O PDF semanal só é liberado após Fechamento Semanal, Check SAP, Recalendarização e SAP x ADQ estarem confirmados; para a Semana 1, a exceção histórica precisa estar registrada e conferida no Supabase.")
     nome = f"Aprovacao_Semanal_SIN_{data_inicio:%Y_%m}_Semana_{periodo_semanal_mes(data_inicio)[2]}.pdf"
     conteudo = _gerar_pdf_aprovacao_semanal(avaliacao, usuario=usuario)
     if not conteudo:
@@ -334,7 +403,7 @@ def assinar_fechamento_semanal(data_inicio: dt.date, data_fim: dt.date, usuario:
     email = str(usuario or "").strip().lower()
     avaliacao = avaliar_fechamento_semanal(data_inicio, data_fim)
     if not avaliacao["pronto_assinatura"]:
-        raise RuntimeError("A semana ainda não está liberada: conclua o fechamento semanal, o Check SAP 100% e a validação SAP x ADQ 100%.")
+        raise RuntimeError("A semana ainda não está liberada: conclua o fechamento, o Check SAP, a Recalendarização e a validação SAP x ADQ; exceções históricas só são aceitas após registro verificado.")
     assinaturas = avaliacao["assinaturas"]
     proximo = next((x for x in APROVADORES_SEMANAIS if x["etapa"] not in assinaturas), None)
     if proximo is None:
@@ -500,10 +569,13 @@ def avaliar_fechamento_mensal(ano: int, mes: int) -> dict[str, Any]:
         recalendarizacao = _ultimo_evento_etapa(eventos, "recalendarizacao", "recalendarizacao_confirmada")
         adq = _ultimo_evento_etapa(eventos, "validacao_sap_adq", "resultado_validacao_sap_adq")
         assinaturas = consultar_assinaturas_semanais(inicio, fim, eventos)
+        excecao = _excecao_historica_semana(eventos, inicio, fim)
         fechamento_ok = bool(fechamento and fechamento.get("status") == "fechamento_concluido")
-        check_ok = bool(check and check.get("status") == "conciliado_100")
+        check_ok = bool(check and (check.get("status") == "conciliado_100" or (excecao and check.get("status") == "excecao_historica_reconhecida")))
         recalendarizacao_ok = bool(recalendarizacao and recalendarizacao.get("status") == "confirmada_pelo_operador")
-        adq_ok = bool(adq and adq.get("status") == "conciliado_100")
+        adq_ok = bool(adq and (adq.get("status") == "conciliado_100" or (excecao and adq.get("status") == "excecao_historica_reconhecida")))
+        if excecao:
+            fechamento_ok = bool(fechamento_ok and check_ok and recalendarizacao_ok and adq_ok)
         assinaturas_pendentes = [
             f"Assinatura de {aprovador['nome']} pendente"
             for aprovador in APROVADORES_SEMANAIS if aprovador["etapa"] not in assinaturas
@@ -524,6 +596,7 @@ def avaliar_fechamento_mensal(ano: int, mes: int) -> dict[str, Any]:
         linhas.append({
             **periodo, "eventos": eventos, "fechamento": fechamento, "check": check,
             "recalendarizacao": recalendarizacao, "adq": adq,
+            "excecao_historica": bool(excecao),
             "assinaturas": assinaturas,
             "fechamento_ok": fechamento_ok, "check_ok": check_ok,
             "recalendarizacao_ok": recalendarizacao_ok, "adq_ok": adq_ok,
@@ -559,27 +632,37 @@ def _gerar_resumo_txt(avaliacao: dict[str, Any], usuario: str, instante: str, ev
         "", "SEMANAS INCLUÍDAS:",
     ]
     for item in avaliacao["periodos"]:
-        linhas.append(
+        linha_semana = (
             f"- Semana {item.get('semana_ref')}: {item['periodo_inicio']} a {item['periodo_fim']} — "
             f"Fechamento: {'CONCLUÍDO' if item['fechamento_ok'] else 'PENDENTE'}; "
-            f"Check SAP: {'100%' if item['check_ok'] else 'PENDENTE'}; "
-            f"Recalendarização: {'CONCLUÍDA' if item.get('recalendarizacao_ok') else 'PENDENTE'}; "
-            f"SAP x ADQ: {'100%' if item['adq_ok'] else 'PENDENTE'}."
+            f"Check SAP: {'RECONHECIDO POR EXCEÇÃO' if item.get('excecao_historica') else ('100%' if item['check_ok'] else 'PENDENTE')}; "
+            f"Recalendarização: {'RECONHECIDA POR EXCEÇÃO' if item.get('excecao_historica') else ('CONCLUÍDA' if item.get('recalendarizacao_ok') else 'PENDENTE')}; "
+            f"SAP x ADQ: {'RECONHECIDA POR EXCEÇÃO' if item.get('excecao_historica') else ('100%' if item['adq_ok'] else 'PENDENTE')}."
         )
+        linhas.append(linha_semana)
+        if item.get("excecao_historica"):
+            eventos_exc = item.get("eventos") or []
+            ev_exc = next((e for e in eventos_exc if e.get("evento") == "excecao_historica_semana_reconhecida"), {})
+            dados_exc = ev_exc.get("dados") if isinstance(ev_exc.get("dados"), dict) else {}
+            linhas.append(f"  IMPORTAÇÃO EXCEPCIONAL POR {dados_exc.get('importado_por', ev_exc.get('usuario', ''))} em {dados_exc.get('importado_em', ev_exc.get('criado_em', ''))}.")
+            for alerta in dados_exc.get("alertas_auditoria") or []:
+                if isinstance(alerta, dict):
+                    linhas.append(f"  RESSALVA: {alerta.get('mensagem') or alerta.get('codigo')}")
     linhas += ["", "EVIDÊNCIAS VISUAIS:"]
     if evidencias:
         for ev in evidencias:
             dados = ev.get("dados") if isinstance(ev.get("dados"), dict) else {}
-            linhas.append(f"- {ev.get('periodo_inicio')} a {ev.get('periodo_fim')} | {ev.get('arquivo_nome') or 'Captura'} | {dados.get('sharepoint_web_url') or 'Link não registrado'}")
+            destino_ev = (f"Storage privado: {dados.get('storage_path')}" if dados.get("storage_path") else (dados.get("sharepoint_web_url") or "Destino não registrado"))
+            linhas.append(f"- {ev.get('periodo_inicio')} a {ev.get('periodo_fim')} | {ev.get('arquivo_nome') or 'Captura'} | {destino_ev}")
     else:
         linhas.append("- Nenhuma captura com link persistido foi localizada no histórico central.")
     linhas += [
         "", "ASSINATURA:",
         "Aguardando assinatura eletrônica interna de Fernanda Sousa — Gerente Financeira.",
         "A assinatura interna registra o usuário autenticado e a data/hora no histórico do portal; não substitui certificado ICP-Brasil.",
-        "", "OBSERVAÇÃO SOBRE PRINTS:",
-        "Quando a evidência foi arquivada no SharePoint, este dossiê inclui o link de auditoria. "
-        "A cópia binária da imagem não é incorporada automaticamente enquanto a integração OAuth/Graph não estiver configurada.",
+        "", "OBSERVAÇÃO SOBRE EVIDÊNCIAS:",
+        "As evidências novas são guardadas no Storage privado do Portal CAR/Supabase, sem depender do SharePoint. "
+        "Registros legados do SharePoint são preservados como links históricos quando existirem.",
     ]
     return "\n".join(linhas)
 
@@ -618,11 +701,23 @@ def _gerar_pdf_fechamento_mensal(
             status = (
                 f"Semana {item.get('semana_ref')}: {item['periodo_inicio']} a {item['periodo_fim']} | "
                 f"Fechamento: {'OK' if item.get('fechamento_ok') else 'PENDENTE'} | "
-                f"Check SAP: {'100%' if item.get('check_ok') else 'PENDENTE'} | "
-                f"Recalendarização: {'OK' if item.get('recalendarizacao_ok') else 'PENDENTE'} | "
-                f"SAP x ADQ: {'100%' if item.get('adq_ok') else 'PENDENTE'}"
+                f"Check SAP: {'EXCECAO HISTORICA' if item.get('excecao_historica') else ('100%' if item.get('check_ok') else 'PENDENTE')} | "
+                f"Recalendarizacao: {'EXCECAO HISTORICA' if item.get('excecao_historica') else ('OK' if item.get('recalendarizacao_ok') else 'PENDENTE')} | "
+                f"SAP x ADQ: {'EXCECAO HISTORICA' if item.get('excecao_historica') else ('100%' if item.get('adq_ok') else 'PENDENTE')}"
             )
+            if item.get("excecao_historica"):
+                status += " | Aprovacao sujeita as ressalvas do dossie de excecao."
             pdf.multi_cell(largura, 6, texto_seguro(status))
+            if item.get("excecao_historica"):
+                eventos_exc = item.get("eventos") or []
+                ev_exc = next((e for e in eventos_exc if e.get("evento") == "excecao_historica_semana_reconhecida"), {})
+                dados_exc = ev_exc.get("dados") if isinstance(ev_exc.get("dados"), dict) else {}
+                pdf.set_font("Helvetica", "I", 8)
+                pdf.multi_cell(largura, 4, texto_seguro("Excecao historica declarada pelo responsavel; etapas nao foram reexecutadas por este dossie."))
+                for alerta in dados_exc.get("alertas_auditoria") or []:
+                    if isinstance(alerta, dict):
+                        pdf.multi_cell(largura, 4, texto_seguro("Ressalva: " + str(alerta.get("mensagem") or alerta.get("codigo") or alerta)))
+                pdf.set_font("Helvetica", "", 9)
         pdf.ln(6)
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(largura, 7, "APROVACAO FINAL - GERENCIA FINANCEIRA", new_x="LMARGIN", new_y="NEXT")
@@ -679,6 +774,32 @@ def gerar_pacote_fechamento_mensal(ano: int, mes: int, usuario: str) -> dict[str
                 eventos = consultar_eventos_periodo(inicio, fim, limite=5000)
             eventos_por_semana[pasta] = eventos
             zf.writestr(f"{pasta}/Eventos_e_Validacoes.json", _json_bytes(eventos))
+
+            # Recupera os documentos anexados por importação retroativa. Assim,
+            # o FBL5N, o FBL3N, os relatórios das adquirentes e o XLSM tratado
+            # seguem no dossiê mensal mesmo que a semana não tenha sido executada
+            # originalmente dentro do portal.
+            for evento_importacao in eventos:
+                if evento_importacao.get("evento") not in {"importacao_retroativa_registrada", "excecao_historica_semana_reconhecida"}:
+                    continue
+                dados_importacao = evento_importacao.get("dados") if isinstance(evento_importacao.get("dados"), dict) else {}
+                arquivos_importados = dados_importacao.get("arquivos_importados") if isinstance(dados_importacao.get("arquivos_importados"), list) else []
+                for idx_importado, arquivo_importado in enumerate(arquivos_importados, start=1):
+                    if not isinstance(arquivo_importado, dict) or not arquivo_importado.get("storage_path"):
+                        continue
+                    try:
+                        bytes_importados = baixar_pacote(str(arquivo_importado["storage_path"]))
+                        categoria_importada = re.sub(r"[^A-Za-z0-9._-]+", "_", str(arquivo_importado.get("categoria") or "Documentos"))
+                        nome_importado = re.sub(r"[^A-Za-z0-9._-]+", "_", str(arquivo_importado.get("nome") or f"arquivo_{idx_importado}.bin"))
+                        if categoria_importada == "Relatorio_Semanal_XLSM":
+                            destino_importado = f"{pasta}/Relatorio_Semanal_Consolidado_Importado/{nome_importado}"
+                        else:
+                            destino_importado = f"{pasta}/Importacao_Retroativa/{categoria_importada}/{nome_importado}"
+                        zf.writestr(destino_importado, bytes_importados)
+                    except Exception as exc_importado:
+                        nome_aviso = re.sub(r"[^A-Za-z0-9._-]+", "_", str(arquivo_importado.get("nome") or f"arquivo_{idx_importado}"))
+                        zf.writestr(f"{pasta}/Importacao_Retroativa/AVISO_{nome_aviso}.txt", str(exc_importado))
+
             # Preserva os PDFs assinados de cada semana dentro do dossiê mensal.
             for assinatura_semana in eventos:
                 if assinatura_semana.get("evento") != EVENTO_ASSINATURA_SEMANAL:
@@ -751,8 +872,17 @@ def gerar_pacote_fechamento_mensal(ano: int, mes: int, usuario: str) -> dict[str
                 zf.writestr(f"{pasta}/AVISO_FB75.txt", str(exc))
 
             for ev in eventos:
-                if ev.get("evento") == "evidencia_fbl5n_sharepoint_arquivada":
+                if ev.get("evento") in {"evidencia_fbl5n_sharepoint_arquivada", "evidencia_fbl5n_supabase_arquivada"}:
                     evidencias.append(ev)
+                    dados_ev = ev.get("dados") if isinstance(ev.get("dados"), dict) else {}
+                    caminho_ev = str(dados_ev.get("storage_path") or "")
+                    if caminho_ev:
+                        try:
+                            bytes_ev = baixar_pacote(caminho_ev)
+                            nome_ev = re.sub(r"[^A-Za-z0-9._-]+", "_", str(ev.get("arquivo_nome") or "Evidencia_FBL5N.png"))
+                            zf.writestr(f"{pasta}/Evidencias_SAP_FBL5N/{nome_ev}", bytes_ev)
+                        except Exception as exc_ev:
+                            zf.writestr(f"{pasta}/Evidencias_SAP_FBL5N/AVISO_{ev.get('arquivo_hash','evidencia')[:12]}.txt", str(exc_ev))
 
         # Escreve resumo final novamente já com todos os links de evidências encontrados.
         zf.writestr("00_Resumo_Fechamento_Mensal.txt", _gerar_resumo_txt(avaliacao, usuario, instante, evidencias))
@@ -760,10 +890,11 @@ def gerar_pacote_fechamento_mensal(ano: int, mes: int, usuario: str) -> dict[str
             {"periodo_inicio": e.get("periodo_inicio"), "periodo_fim": e.get("periodo_fim"),
              "arquivo_nome": e.get("arquivo_nome"), "usuario": e.get("usuario"),
              "criado_em": e.get("criado_em"),
+             "storage_path": (e.get("dados") or {}).get("storage_path", ""),
              "sharepoint_web_url": (e.get("dados") or {}).get("sharepoint_web_url", "")}
             for e in evidencias
         ]
-        zf.writestr("00_Indice_Prints_SharePoint.json", _json_bytes(linhas_evidencia))
+        zf.writestr("00_Indice_Evidencias.json", _json_bytes(linhas_evidencia))
 
     conteudo_zip = buffer.getvalue()
     digest = hashlib.sha256(conteudo_zip).hexdigest()
