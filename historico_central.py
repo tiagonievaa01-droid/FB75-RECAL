@@ -1343,11 +1343,23 @@ def sincronizar_snapshot_xlsm(
 
 
 def consultar_transacoes_periodo(data_inicio: dt.date, data_fim: dt.date, limite: int = 20000) -> list[dict[str, Any]]:
+    """Consulta vendas pela data real da transação, incluindo cargas incrementais.
+
+    O período de armazenamento pode refletir a janela do arquivo enviado (por exemplo,
+    11–13/12) e não a semana calendário à qual a venda pertence (07–13/12). Por isso,
+    a regra principal é data_venda dentro do intervalo. Registros legados sem data_venda
+    continuam recuperáveis quando seu período armazenado coincide exatamente.
+    """
     base_url, key = _supabase_config_local()
+    inicio_iso = data_inicio.isoformat()
+    fim_iso = data_fim.isoformat()
+    filtro_or = (
+        f"(and(data_venda.gte.{inicio_iso},data_venda.lte.{fim_iso}),"
+        f"and(data_venda.is.null,periodo_inicio.eq.{inicio_iso},periodo_fim.eq.{fim_iso}))"
+    )
     params = {
         "select": "*",
-        "periodo_inicio": f"eq.{data_inicio.isoformat()}",
-        "periodo_fim": f"eq.{data_fim.isoformat()}",
+        "or": filtro_or,
         "order": "data_venda.asc,adquirente.asc",
         "limit": str(max(1, min(int(limite), 50000))),
     }
@@ -1355,7 +1367,32 @@ def consultar_transacoes_periodo(data_inicio: dt.date, data_fim: dt.date, limite
     if not response.ok:
         raise RuntimeError(f"Não foi possível consultar as transações históricas (HTTP {response.status_code}).")
     resultado = response.json()
-    return resultado if isinstance(resultado, list) else []
+    if not isinstance(resultado, list):
+        return []
+
+    registros_validos: list[dict[str, Any]] = []
+    for registro in resultado:
+        if not isinstance(registro, dict):
+            continue
+        payload = registro.get("payload") if isinstance(registro.get("payload"), dict) else {}
+        data_txt = (
+            _date_iso(registro.get("data_venda"))
+            or _date_iso(payload.get("TRANSACAO"))
+            or _date_iso(payload.get("DATA VENDA"))
+            or _date_iso(payload.get("DATA DA VENDA"))
+        )
+        if data_txt:
+            if inicio_iso <= data_txt <= fim_iso:
+                registros_validos.append(registro)
+            continue
+
+        # Compatibilidade somente para linhas realmente sem data de venda.
+        periodo_ini = _date_iso(registro.get("periodo_inicio"))
+        periodo_fim = _date_iso(registro.get("periodo_fim"))
+        if periodo_ini == inicio_iso and periodo_fim == fim_iso:
+            registros_validos.append(registro)
+
+    return registros_validos
 
 
 def consultar_eventos_periodo(data_inicio: dt.date, data_fim: dt.date, limite: int = 2000) -> list[dict[str, Any]]:
